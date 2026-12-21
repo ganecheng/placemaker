@@ -25,6 +25,7 @@ file.
 ## Read first
 
 - `docs/ARCHITECTURE.md`, `docs/DESIGN.md`: how it is built and how it should feel.
+- `docs/CITY.md`: the whole-city generator roadmap (V0–V7; written in Simplified Chinese; one version at a time).
 - `docs/RESEARCH-NOTES.md`, `docs/RESEARCH-NOTES-ADDENDUM.md`: game engine rules (decompiled). A mandatory checklist.
 - `docs/refactor/GRADES.md`: the user's grades per category and the current refactor brief.
 - `suite/README.md`: the game runner (below).
