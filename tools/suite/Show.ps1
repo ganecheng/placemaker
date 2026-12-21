@@ -276,7 +276,7 @@ $perBuild = (@($Views).Count * $viewModes.Count) + $(if ($terrainMap) { 1 } else
 $where = if ($landSpec) { "on land " + ($landSpec | ConvertTo-Json -Compress -Depth 3) } else { "on a $Site grid block" }
 $about = if ($Direct) { "about $([math]::Round(60 + $builds.Count * (8 + 4.5 * $perBuild))) s" } else { 'the queue prints its ETA' }
 Write-Host ("Building {0} in the game {1}: {2}; {3} picture(s) each ({4})..." -f $builds.Count, $where, (($builds | ForEach-Object { $_.Id }) -join ', '), $perBuild, $about)
-$runArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'Run-Suite.ps1'), '-Set', $setFile, '-RunId', $runId)
+$runArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'Run-Suite.ps1'), '-Set', $setFile, '-RunId', $runId, '-ResultsRoot', $ResultsRoot)
 if ($AllMods) { $runArgs += '-AllMods' }
 if ($NoBuild) { $runArgs += '-NoBuild' }
 if ($Direct) { $runArgs += '-Direct' }
