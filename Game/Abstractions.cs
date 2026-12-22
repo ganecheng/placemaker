@@ -123,6 +123,26 @@ namespace Placemaker.Game
         int ResolveAutomatic(ComposedPlan plan);
     }
 
+    // ───────────────────────── City mode (V1) ─────────────────────────
+
+    /// <summary>
+    /// City mode service (implemented by Game.City.CityDirectorSystem): the tool asks whether the city page /
+    /// job keeps the panel open, the UI system reads the state JSON and drives the job through these calls.
+    /// </summary>
+    public interface ICityService
+    {
+        /// <summary>True while the player is on the city page (setup / progress / summary).</summary>
+        bool ViewOpen { get; }
+        /// <summary>True while a city job is preparing or building.</summary>
+        bool Busy { get; }
+        /// <summary>Bumped whenever the JSON state may have changed (events; elapsed time is throttled by the UI).</summary>
+        int Version { get; }
+        string StateJson();
+        void SetView(bool open);
+        bool StartJob();
+        void CancelJob();
+    }
+
     // ───────────────────────── Service locator ─────────────────────────
 
     /// <summary>
@@ -134,7 +154,8 @@ namespace Placemaker.Game
         public static IBuildService Build;
         public static IGroupRegistry Groups;
         public static IAssetCatalog Assets;
+        public static ICityService City;
 
-        public static void Reset() { Build = null; Groups = null; Assets = null; }
+        public static void Reset() { Build = null; Groups = null; Assets = null; City = null; }
     }
 }

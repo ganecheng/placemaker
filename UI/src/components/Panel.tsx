@@ -12,7 +12,7 @@ import { LeftOut } from "./LeftOut";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import classNames from "classnames";
 import { PROTOCOL, Stage, StepView, Summary, ToolState } from "../contract";
-import { act, useCatalog, useDesign, useManaged, useSummary, useToolState } from "../lib/bindings";
+import { act, useCatalog, useCity, useDesign, useManaged, useSummary, useToolState } from "../lib/bindings";
 import { area as fmtArea, compactMoney, formatValue } from "../lib/format";
 import { useT } from "../lib/l10n";
 import { ErrorBoundary } from "../lib/errorBoundary";
@@ -25,6 +25,7 @@ import { AreaStage, modeAvailability, modeOptions, toolOf } from "../stages/Area
 import { DesignStage, markerLabel } from "../stages/DesignStage";
 import { BuildingStage, ReviewStage } from "../stages/ReviewStage";
 import { ManageStage } from "../stages/ManageStage";
+import { CityStage } from "../stages/CityStage";
 import { Btn, Check, Icon, Keys, Segmented } from "./common";
 import { layoutFor, MAX_SHARE, MIN_REM, NARROW_REM, PanelLayoutContext, WIDE_DEFAULT_REM, WIDE_SCREEN_PX } from "../lib/layout";
 import { AssetPickerCard, PickerContext, PickerRequest } from "./picker";
@@ -655,6 +656,7 @@ export const PlacemakerPanel = () => {
     const design = useDesign();
     const summary = useSummary();
     const managed = useManaged();
+    const city = useCity();
     const rtl = useRtl();
     const { t, tl } = useT();
     const [picker, setPicker] = useState<PickerRequest | null>(null);
@@ -687,6 +689,10 @@ export const PlacemakerPanel = () => {
             }, close: closePicker, current: picker }), [picker, closePicker]);
 
     if (!state.open) return null;
+
+    // City mode (PROTOCOL 24): its own page inside the same panel frame while the player asked for it
+    // or a job is preparing / building.
+    const cityMode = city.view || city.stage === "preparing" || city.stage === "building";
 
     // s33: ground paint alone (permanentNeedsAck false) is information, not a gate.
     const ackShown =
@@ -743,7 +749,7 @@ export const PlacemakerPanel = () => {
             break;
     }
 
-    const collapsed = state.panelCollapsed;
+    const collapsed = cityMode ? false : state.panelCollapsed;
     const showPreviewToggle = state.stage === "design" || state.stage === "review";
     // Header tips open UPWARDS (over the game's top bar), so they never sit on the stage bar below.
     const header = (
@@ -796,6 +802,14 @@ export const PlacemakerPanel = () => {
                         testId="anarchy"
                     />
                 ) : null}
+                <Btn
+                    icon="building"
+                    iconSize={14}
+                    title={t("Placemaker.UI.City.Open", "City")}
+                    description={t("Placemaker.UI.City.OpenTip", "Build a whole city automatically (V1 demo: one 600 m tile, 4 blocks).")}
+                    onClick={() => act.setCityView(true)}
+                    testId="city-open"
+                />
                 <div className={s.headSep} />
                 {collapsed ? null : (
                     <Btn
@@ -806,6 +820,42 @@ export const PlacemakerPanel = () => {
                         testId="collapse"
                     />
                 )}
+                <Btn
+                    icon="close"
+                    iconSize={14}
+                    title={t("Placemaker.UI.Close", "Close")}
+                    description={<Keys keys={["Esc"]} />}
+                    onClick={act.close}
+                    testId="close"
+                />
+            </div>
+        </TipDirectionContext.Provider>
+    );
+
+    const cityHeader = (
+        <TipDirectionContext.Provider value="up">
+            <div
+                className={classNames(s.header, { [s.headerDragging]: position.dragging })}
+                data-testid="panel-header"
+                onMouseDown={position.onHeaderMouseDown}
+                onDoubleClick={(e) => {
+                    if (!isInsideButton(e.target as HTMLElement, e.currentTarget)) position.reset();
+                }}
+            >
+                <Tip title={t("Placemaker.UI.Move", "Move the panel")} description={t("Placemaker.UI.MoveTip", "Drag to move. Double-click to dock.")}>
+                    <div className={s.grip} data-testid="panel-grip">
+                        <Icon name="grip" size={12} tint="dim" />
+                    </div>
+                </Tip>
+                <Tip title={t("Placemaker.UI.City.Title", "City")}>
+                    <div className={s.logo}>
+                        <Icon name="building" size={16} tint="accent" />
+                    </div>
+                </Tip>
+                <div className={s.title} data-testid="city-title">
+                    {t("Placemaker.UI.City.Title", "City")}
+                </div>
+                <div className={s.flex} />
                 <Btn
                     icon="close"
                     iconSize={14}
@@ -867,7 +917,7 @@ export const PlacemakerPanel = () => {
                         )}
                         <div className={classNames(s.panel, { [s.panelCompact]: collapsed })} data-testid="placemaker-panel" data-stage={state.stage}>
                             <div className={s.panelTint}>
-                                {header}
+                                {cityMode ? cityHeader : header}
                                 {collapsed ? (
                                     <ErrorBoundary name="compact">
                                         <div className={s.compact} data-testid="panel-compact">
@@ -902,6 +952,14 @@ export const PlacemakerPanel = () => {
                                             <Footer state={state} summary={summary} blockedReason={blockedReason} lead={lead} compact />
                                         </div>
                                     </ErrorBoundary>
+                                ) : cityMode ? (
+                                    <div className={s.bodyWrap} data-testid="panel-body">
+                                        <div className={s.body} key="city">
+                                            <ErrorBoundary name="stage-city">
+                                                <CityStage city={city} />
+                                            </ErrorBoundary>
+                                        </div>
+                                    </div>
                                 ) : (
                                     <>
                                         {state.stage === "manage" ? null : (
@@ -924,7 +982,7 @@ export const PlacemakerPanel = () => {
                                 )}
                             </div>
                         </div>
-                        {!picker && !collapsed ? (
+                        {!picker && !collapsed && !cityMode ? (
                             <ErrorBoundary name="legend">
                                 <Legend state={state} summary={summary} side={position.side === "left" ? "left" : "right"} />
                             </ErrorBoundary>

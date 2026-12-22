@@ -42,7 +42,8 @@
     "redo": { "keys": ["via"], "enums": { "via": ["key", "panel"] } },
     "key": { "keys": ["key"], "enums": { "key": ["enter", "esc", "undo", "redo"] } },
     "anarchy": { "keys": ["on"] },
-    "setting": { "keys": ["name", "value"] }
+    "setting": { "keys": ["name", "value"] },
+    "city": { "keys": ["action", "name", "timeout", "seconds", "done", "speed"] }
   },
   "camera": {
     "keys": ["target", "view", "index", "yaw", "pitch", "distance", "fov", "at", "abs"],

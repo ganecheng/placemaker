@@ -10,6 +10,7 @@ import { bindValue, trigger, useValue, ValueBinding } from "cs2/api";
 import {
     AssetLists, Catalog, DesignState, FeatureFit, GROUP, ManagedGroup, Stage, StepView, Summary, ToolState, Triggers, Values,
     AreaMode, BrushShape, SettingValue, BrushRules, BucketWalls, LocText, NetLegendEntry, ResolvedAsset, LegendEntry,
+    CityState, CityStage, CityBlockPhase,
 } from "../contract";
 
 const LOG = "[Placemaker]";
@@ -30,6 +31,7 @@ export const bindings = {
     summary: bindRaw(Values.summary),
     assets: bindRaw(Values.assets),
     managed: bindRaw(Values.managed),
+    city: bindRaw(Values.city),
 };
 
 const NULL_BINDING: ValueBinding<unknown> = {
@@ -288,6 +290,77 @@ export function normalizeManaged(raw: unknown): ManagedGroup | null {
     } as ManagedGroup;
 }
 
+export const EMPTY_CITY: CityState = {
+    view: false,
+    stage: "idle",
+    plan: { kind: "tile", sizeM: 600, blocks: 4, blockSizeM: 288, recipeId: "roads" },
+    total: 0,
+    done: 0,
+    failed: 0,
+    remaining: 0,
+    percent: 0,
+    planned: 0,
+    elapsedSeconds: 0,
+    categories: [],
+    blocks: [],
+    sandbox: { unlockAll: false, unlimitedMoney: false, unlockMapTiles: false },
+};
+
+const CITY_STAGES: CityStage[] = ["idle", "preparing", "building", "done", "cancelled", "failed"];
+const CITY_BLOCK_PHASES: CityBlockPhase[] = ["waiting", "planning", "ready", "building", "done", "failed", "cancelled"];
+
+/** PROTOCOL 24: tolerant normaliser — a missing binding or partial payload renders the setup page. */
+export function normalizeCity(raw: unknown): CityState {
+    const v = parseJson(raw);
+    if (!isObj(v)) return EMPTY_CITY;
+    const p = isObj(v.plan) ? v.plan : {};
+    const plan: CityState["plan"] = {
+        kind: p.kind === "region" || p.kind === "map" ? p.kind : "tile",
+        sizeM: Number(p.sizeM) || EMPTY_CITY.plan.sizeM,
+        blocks: Number(p.blocks) || EMPTY_CITY.plan.blocks,
+        blockSizeM: Number(p.blockSizeM) || EMPTY_CITY.plan.blockSizeM,
+        recipeId: typeof p.recipeId === "string" && p.recipeId ? p.recipeId : EMPTY_CITY.plan.recipeId,
+        center: Array.isArray(p.center) && p.center.length >= 2 ? ([Number(p.center[0]) || 0, Number(p.center[1]) || 0] as [number, number]) : undefined,
+    };
+    const cur = isObj(v.current) ? v.current : null;
+    const sand = isObj(v.sandbox) ? v.sandbox : {};
+    return {
+        protocol: typeof v.protocol === "number" ? v.protocol : undefined,
+        view: v.view === true,
+        stage: CITY_STAGES.includes(v.stage) ? (v.stage as CityStage) : "idle",
+        plan,
+        total: Number(v.total) || 0,
+        done: Number(v.done) || 0,
+        failed: Number(v.failed) || 0,
+        remaining: Number(v.remaining) || 0,
+        percent: Math.max(0, Math.min(100, Number(v.percent) || 0)),
+        planned: Number(v.planned) || 0,
+        current:
+            cur && typeof cur.id === "string"
+                ? { index: Number(cur.index) || 0, id: String(cur.id), progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)) }
+                : undefined,
+        elapsedSeconds: Number(v.elapsedSeconds) || 0,
+        etaSeconds: typeof v.etaSeconds === "number" && isFinite(v.etaSeconds) ? v.etaSeconds : undefined,
+        categories: arr<any>(v.categories)
+            .filter((c) => isObj(c) && typeof c.id === "string")
+            .map((c) => ({ id: String(c.id), planned: Number(c.planned) || 0, built: Number(c.built) || 0, skipped: Number(c.skipped) || 0 })),
+        blocks: arr<any>(v.blocks)
+            .filter((b) => isObj(b) && typeof b.id === "string")
+            .map((b, i) => ({
+                index: Number(b.index) || i,
+                id: String(b.id),
+                phase: CITY_BLOCK_PHASES.includes(b.phase) ? (b.phase as CityBlockPhase) : "waiting",
+                itemsPlanned: Number(b.itemsPlanned) || 0,
+                itemsBuilt: Number(b.itemsBuilt) || 0,
+                groupId: typeof b.groupId === "number" ? b.groupId : undefined,
+                seconds: typeof b.seconds === "number" ? b.seconds : undefined,
+                error: normalizeLoc(b.error),
+            })),
+        message: normalizeLoc(v.message),
+        sandbox: { unlockAll: sand.unlockAll === true, unlimitedMoney: sand.unlimitedMoney === true, unlockMapTiles: sand.unlockMapTiles === true },
+    };
+}
+
 function useBound<T>(binding: ValueBinding<unknown> | null, normalize: (raw: unknown) => T): T {
     const raw = useValue(binding ?? NULL_BINDING);
     return useMemo(() => normalize(raw), [raw]);
@@ -299,6 +372,7 @@ export const useDesign = () => useBound(bindings.design, normalizeDesign);
 export const useSummary = () => useBound(bindings.summary, normalizeSummary);
 export const useAssets = () => useBound(bindings.assets, normalizeAssets);
 export const useManaged = () => useBound(bindings.managed, normalizeManaged);
+export const useCity = () => useBound(bindings.city, normalizeCity);
 
 // ───────────── triggers ─────────────
 
@@ -388,6 +462,12 @@ export const act = {
     resetLegend: () => fire(Triggers.resetLegend),
     /** s53: mark on the map where the pieces of one "Left out" reason would have been ("" = none). */
     hoverAudit: (reasonId: string) => fire(Triggers.hoverAudit, reasonId),
+    /** City mode (PROTOCOL 24): show / hide the city page (back to the area tool). */
+    setCityView: (open: boolean) => fire(Triggers.cityView, open),
+    /** City mode: start a job (V1 demo: one 600 m tile, 4 blocks, roads recipe). */
+    cityStart: () => fire(Triggers.cityStart),
+    /** City mode: cancel the running job (blocks already built stay). */
+    cityCancel: () => fire(Triggers.cityCancel),
 };
 
 /** Vanilla UI sound through the game's audio binding; silently ignored where it doesn't exist. */

@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 23;
+export const PROTOCOL = 24;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -490,6 +490,73 @@ export interface ManagedGroup {
   canEdit: boolean;
 }
 
+// ─────────────────────────── City mode (V1, PROTOCOL 24) ───────────────────────────
+// The city panel is a separate view inside the same panel frame: setup -> building progress -> summary.
+// Values: "city" (CityState). Triggers: cityView, cityStart, cityCancel.
+
+export type CityStage = "idle" | "preparing" | "building" | "done" | "cancelled" | "failed";
+export type CityBlockPhase = "waiting" | "planning" | "ready" | "building" | "done" | "failed" | "cancelled";
+
+export interface CityPlanView {
+  kind: "tile" | "region" | "map";
+  sizeM: number;             // the tile side, metres (600)
+  blocks: number;            // blocks the job builds (4 in the V1 demo)
+  blockSizeM: number;        // side of one block, metres (288)
+  recipeId: string;          // built-in recipe each block is planned with ("roads"); name from catalog.recipes
+  center?: [number, number]; // tile centre, set once the job has started
+}
+
+export interface CityCategoryView {
+  id: string;                // "roads" (V1); label key Placemaker.UI.City.Category.<id>
+  planned: number;           // items planned over all blocks
+  built: number;             // items built
+  skipped: number;           // planned - built (left out by the game, or in a failed block)
+}
+
+export interface CityBlockView {
+  index: number;
+  id: string;                // "A".."D"
+  phase: CityBlockPhase;
+  itemsPlanned: number;
+  itemsBuilt: number;
+  groupId?: number;          // built group
+  seconds?: number;          // build time
+  error?: LocText;           // why planning / building failed
+}
+
+export interface CityCurrentView {
+  index: number;
+  id: string;
+  progress: number;          // 0..1 inside the current block (planning or building)
+}
+
+export interface CitySandboxView {
+  unlockAll: boolean;
+  unlimitedMoney: boolean;
+  unlockMapTiles: boolean;
+}
+
+/** "city" binding — the whole city panel state. Absent fields are tolerated (older DLL). */
+export interface CityState {
+  protocol?: number;
+  view: boolean;             // the player asked for the city page (or a job opened it)
+  stage: CityStage;
+  plan: CityPlanView;
+  total: number;             // blocks
+  done: number;              // blocks built
+  failed: number;            // blocks failed (planning or building)
+  remaining: number;         // total - done - failed
+  percent: number;           // 0..100 over finished blocks (done + failed), monotonic
+  planned: number;           // blocks whose planning finished (preparing counter)
+  current?: CityCurrentView;
+  elapsedSeconds: number;
+  etaSeconds?: number;       // estimated seconds left (absent until one block finished)
+  categories: CityCategoryView[];
+  blocks: CityBlockView[];
+  message?: LocText;         // overall failure reason
+  sandbox: CitySandboxView;
+}
+
 export const Values = {
   state: "state",           // ToolState
   catalog: "catalog",       // Catalog
@@ -497,6 +564,7 @@ export const Values = {
   summary: "summary",       // Summary
   assets: "assets",         // AssetLists
   managed: "managed",       // ManagedGroup | null
+  city: "city",             // CityState (PROTOCOL 24)
 } as const;
 
 // ─────────────────────────── Triggers (UI → C#) ───────────────────────────
@@ -570,6 +638,10 @@ export const Triggers = {
   resetLegend: "resetLegend",               // () — every layer back to its default
   // s53 build audit: hover a "Left out" reason to mark where those pieces would have been ("" = none).
   hoverAudit: "hoverAudit",                 // (reasonId: string)
+  // City mode (V1, PROTOCOL 24)
+  cityView: "cityView",                     // (open: boolean) — show / hide the city page (back to the area tool)
+  cityStart: "cityStart",                   // () — start a city job (V1 demo: one 600 m tile, 4 blocks, roads recipe)
+  cityCancel: "cityCancel",                 // () — cancel the running city job (keeps the blocks already built)
 } as const;
 
 // ─────────────────────────── Localisation ───────────────────────────

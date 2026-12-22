@@ -1,0 +1,16 @@
+{
+  "Placemaker.Legend.paths": "步道",
+  "Placemaker.Legend.features": "特色设施",
+  "Placemaker.Legend.trees": "树木",
+  "Placemaker.Legend.planting": "绿化",
+  "Placemaker.Legend.water": "水景",
+  "Placemaker.Legend.surfaces": "铺面",
+  "Placemaker.Legend.objects": "长椅、路灯等",
+  "Placemaker.Legend.parking": "停车位",
+  "Placemaker.Legend.entrances": "出入口",
+  "Placemaker.Legend.terrain": "地形改动",
+  "Placemaker.Legend.cutouts": "分区缺口",
+  "Placemaker.Legend.blocked": "不可分区",
+  "Placemaker.Legend.decals": "贴花",
+  "Placemaker.Legend.issues": "问题（红色：未建成，橙色：警告）"
+}

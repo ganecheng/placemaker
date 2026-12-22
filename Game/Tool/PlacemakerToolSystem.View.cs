@@ -111,7 +111,7 @@ namespace Placemaker.Game.Tool
             var facts = Facts();
             var s = new ToolStateInput
             {
-                Open = IsActive || _building,
+                Open = IsActive || _building || (Services.City != null && (Services.City.Busy || (IsActive && Services.City.ViewOpen))),
                 Stage = _stage,
                 Reachable = StageMachine.Reachable(facts),
                 Mode = _mode,

@@ -171,6 +171,8 @@ namespace Placemaker.Game.Tool
         {
             // While a build runs the build service owns the tool slot; switching tools would abort it.
             if (m_ToolSystem == null || _building) return;
+            // A running city job holds the tool slot the same way (between its block builds too).
+            if (Services.City != null && Services.City.Busy) return;
             if (m_ToolSystem.activeTool == this) Close();
             else { _closeAfterGhost = 0; m_ToolSystem.activeTool = this; }
         }
@@ -178,6 +180,7 @@ namespace Placemaker.Game.Tool
         public void Close()
         {
             if (_building) return;
+            if (Services.City != null && Services.City.Busy) return;
             if (m_ToolSystem == null || m_ToolSystem.activeTool != this) return;
             // A visible ghost needs one Clear frame of ours to disappear: hide it and switch a frame later.
             if (BeginGhostHideForClose()) return;

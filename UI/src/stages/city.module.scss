@@ -1,0 +1,237 @@
+@use "../styles/tokens" as *;
+
+// City mode panel (V1): setup card, progress bar + counters, block list, summary. Gameface rules:
+// flexbox only, no gap (margins), rem units, no shorthand around var().
+
+.stage {
+    @include col;
+    min-width: 0;
+    padding: 2rem 0 4rem 0;
+    color: var(--menuText1Normal);
+    font-size: $fs;
+}
+
+.title {
+    font-size: 15rem;
+    font-weight: 600;
+    margin-bottom: 6rem;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.text {
+    font-size: $fs-s;
+    color: $c-text-dim;
+    margin-bottom: 8rem;
+    line-height: 1.4;
+}
+
+.card {
+    @include col;
+    min-width: 0;
+    padding: 5rem 8rem;
+    margin-bottom: 8rem;
+    border-radius: $radius;
+    background-color: rgba(0, 0, 0, 0.18);
+    @include border(1rem, $c-line-strong);
+}
+
+.row {
+    @include row;
+    justify-content: space-between;
+    min-width: 0;
+    min-height: $row-h;
+    padding: 1rem 0;
+}
+
+.rowLabel {
+    @include ellipsis;
+    color: $c-text-dim;
+    font-size: $fs-s;
+    margin-right: 8rem;
+}
+
+.rowValue {
+    @include ellipsis;
+    flex: 0 1 auto;
+    text-align: right;
+    font-size: $fs;
+}
+
+.note {
+    font-size: $fs-s;
+    color: $c-text-dim;
+    line-height: 1.4;
+    margin-bottom: 6rem;
+}
+
+.headRow {
+    @include row;
+    justify-content: space-between;
+    min-width: 0;
+    margin-bottom: 4rem;
+}
+
+.percent {
+    font-size: 26rem;
+    font-weight: 700;
+    color: $c-ok;
+    line-height: 1.1;
+}
+
+.phase {
+    @include ellipsis;
+    font-size: $fs;
+    color: $c-text-dim;
+    text-align: right;
+    margin-left: 8rem;
+}
+
+.bar {
+    height: 8rem;
+    min-width: 0;
+    border-radius: 4rem;
+    background-color: $c-surface-strong;
+    overflow: hidden;
+    margin-bottom: 8rem;
+}
+
+.barFill {
+    height: 8rem;
+    background-color: $c-ok;
+    transition-property: width;
+    transition-duration: $t-fast;
+}
+
+.counts {
+    @include row;
+    justify-content: space-between;
+    min-width: 0;
+    margin-bottom: 8rem;
+}
+
+.count {
+    @include col;
+    flex: 1 1 0;
+    min-width: 0;
+    align-items: center;
+    padding: 4rem 2rem;
+    margin-right: 4rem;
+    border-radius: $radius;
+    background-color: $c-surface;
+}
+
+.countBad {
+    background-color: rgba(255, 107, 91, 0.16);
+}
+
+.countLabel {
+    font-size: $fs-s;
+    color: $c-text-dim;
+    margin-bottom: 2rem;
+}
+
+.countValue {
+    font-size: 18rem;
+    font-weight: 600;
+}
+
+.countBad .countValue {
+    color: $c-danger;
+}
+
+.current {
+    font-size: $fs;
+    margin-bottom: 6rem;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.times {
+    @include row;
+    justify-content: space-between;
+    min-width: 0;
+    font-size: $fs-s;
+    color: $c-text-dim;
+    margin-bottom: 8rem;
+}
+
+.blockRow {
+    @include row;
+    min-width: 0;
+    min-height: 24rem;
+    padding: 1rem 0;
+    border-bottom-width: 1rem;
+    border-bottom-style: solid;
+    border-bottom-color: $c-line;
+}
+
+.blockId {
+    width: 18rem;
+    flex: 0 0 18rem;
+    font-weight: 600;
+}
+
+.blockPhase {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.blockInfo {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: $fs-s;
+    color: $c-text-dim;
+    margin-left: 6rem;
+    margin-right: 6rem;
+}
+
+.blockTime {
+    flex: 0 0 34rem;
+    text-align: right;
+    font-size: $fs-s;
+    color: $c-text-dim;
+}
+
+.blockDone .blockPhase {
+    color: $c-ok;
+}
+
+.blockBad .blockPhase {
+    color: $c-danger;
+}
+
+.blockError {
+    font-size: $fs-s;
+    color: $c-danger;
+    margin-top: 4rem;
+    line-height: 1.35;
+}
+
+.error {
+    font-size: $fs;
+    color: $c-danger;
+    margin-bottom: 8rem;
+    line-height: 1.35;
+}
+
+.actions {
+    @include row;
+    flex-wrap: wrap;
+    margin-top: 6rem;
+}
+
+.actionBtn {
+    margin-right: 6rem;
+    margin-bottom: 4rem;
+}

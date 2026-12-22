@@ -1,0 +1,42 @@
+{
+  "set": "city",
+  "description": "V1 city mode on a new sandbox game: city page -> setup -> start (4 blocks, roads recipe) -> progress invariants -> summary; then a run cancelled after its first block.",
+  "scenarios": [
+    {
+      "id": "city-v1",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [600, 600], "ground": "flat", "roads": "none", "gap": 10 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-setup", "shotMode": "ui" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "wait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-done", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "shot", "name": "city-built", "camera": { "target": "block", "view": "top" }, "shotMode": "render" },
+        { "do": "city", "action": "back" }
+      ]
+    },
+    {
+      "id": "city-cancel",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [600, 600], "ground": "flat", "roads": "none", "gap": 10 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "cancel", "done": 1 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-cancelled", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "shot", "name": "city-cancelled-built", "camera": { "target": "block", "view": "top" }, "shotMode": "render" }
+      ]
+    }
+  ]
+}

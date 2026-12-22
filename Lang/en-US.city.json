@@ -1,0 +1,9 @@
+{
+  "Placemaker.City.Error.AllFailed": "No block could be built. Check Placemaker.log for the reason.",
+  "Placemaker.City.Error.BuildInterrupted": "The build was interrupted because another tool was opened.",
+  "Placemaker.City.Error.BuildRefused": "The build could not be started.",
+  "Placemaker.City.Error.BuildUnavailable": "The build service is not available yet. Try again in a moment.",
+  "Placemaker.City.Error.CatalogNotReady": "Assets are still loading. Try again in a moment.",
+  "Placemaker.City.Error.Internal": "The city job stopped on an internal error (see Placemaker.log).",
+  "Placemaker.City.Error.NoRecipe": "Recipe \"{0}\" is missing, so the blocks cannot be planned."
+}

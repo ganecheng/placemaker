@@ -199,7 +199,7 @@ namespace Placemaker.Game.Suite
             return null;
         }
 
-        private static bool IsHard(string what) => what == "area" || what == "type" || what == "build" || what == "preview";
+        private static bool IsHard(string what) => what == "area" || what == "type" || what == "build" || what == "preview" || what == "city";
 
         /// <summary>The tool takes no new scene until nothing is building, planning or emitting a ghost (bounded).</summary>
         private IEnumerator Idle(JObject res)
@@ -270,6 +270,7 @@ namespace Placemaker.Game.Suite
                 case "key": yield return StepKey(st, step, rec); break;
                 case "anarchy": yield return StepAnarchy(st, step, rec); break;
                 case "setting": yield return StepSetting(st, step, rec); break;
+                case "city": yield return StepCity(st, step, rec); break;
                 case "preset": yield return StepPreset(st, step, rec); break;
                 default: rec["error"] = "unknown step '" + what + "' (suite/schema.json lists the steps)"; break;
             }

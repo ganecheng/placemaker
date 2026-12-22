@@ -21,7 +21,11 @@ namespace Placemaker.Game.UI
         public const string Group = "Placemaker";
 
         private PlacemakerToolSystem _tool;
-        private ValueBinding<string> _state, _catalog, _design, _summary, _assets, _managed;
+        private ValueBinding<string> _state, _catalog, _design, _summary, _assets, _managed, _city;
+        private global::Placemaker.Game.City.CityDirectorSystem _cityDir;
+        private string _cityJson = "";
+        private int _cityVersionStamp = int.MinValue;
+        private float _cityPushAt = -10f;
 
         private int _stateStamp = -1;
         private int _statePushFrame = -100;
@@ -39,6 +43,7 @@ namespace Placemaker.Game.UI
         {
             base.OnCreate();
             _tool = World.GetOrCreateSystemManaged<PlacemakerToolSystem>();
+            _cityDir = World.GetOrCreateSystemManaged<global::Placemaker.Game.City.CityDirectorSystem>();
             UiModels.IconFilter = IconPaths.Fix;
 
             AddBinding(_state = new ValueBinding<string>(Group, "state", "{}"));
@@ -47,6 +52,7 @@ namespace Placemaker.Game.UI
             AddBinding(_summary = new ValueBinding<string>(Group, "summary", UiModels.Summary(new SummaryInput()).ToString()));
             AddBinding(_assets = new ValueBinding<string>(Group, "assets", "{}"));
             AddBinding(_managed = new ValueBinding<string>(Group, "managed", "null"));
+            AddBinding(_city = new ValueBinding<string>(Group, "city", "{}"));
 
             Trigger("toggleTool", () => _tool.Toggle());
             Trigger("close", () => _tool.Close());
@@ -111,6 +117,10 @@ namespace Placemaker.Game.UI
             Trigger<string>("hoverAudit", id => _tool.HoverAudit(id));   // s53: "Left out" reason row hovered ("" = none)
             Trigger<string, bool>("setLegendVisible", (id, on) => _tool.SetLegendVisible(id, on));
             Trigger("resetLegend", () => _tool.ResetLegend());
+            // City mode (V1, PROTOCOL 24)
+            Trigger<bool>("cityView", open => { if (_cityDir != null) _cityDir.SetView(open); });
+            Trigger("cityStart", () => { if (_cityDir != null) _cityDir.StartJob(); });
+            Trigger("cityCancel", () => { if (_cityDir != null) _cityDir.CancelJob(); });
         }
 
         // Every trigger is wrapped: an exception from a UI call must never escape into the binding layer.
@@ -138,6 +148,7 @@ namespace Placemaker.Game.UI
             {
                 PollHotkey();
                 _tool.PollBuildWhileInactive();
+                PushCity();
                 // While the tool is closed only "open" changes; refresh rarely.
                 if (!_tool.IsActive && _stateStamp == _tool.ViewVersion && _frame % 30 != 0) return;
                 PushState();
@@ -322,6 +333,22 @@ namespace Placemaker.Game.UI
             }
             // Categories missing from the object = still loading (the panel shows "Asset catalog loading…").
             _assets.Update(o.ToString());
+        }
+
+        private void PushCity()
+        {
+            if (_cityDir == null) return;
+            int ver = _cityDir.Version;
+            bool changed = ver != _cityVersionStamp;
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            // Events push at once; while a job runs, elapsed / ETA refresh at most 4 times a second.
+            if (!changed && !(_cityDir.Busy && now - _cityPushAt >= 0.25f) && _frame % 30 != 0) return;
+            _cityVersionStamp = ver;
+            _cityPushAt = now;
+            string json = _cityDir.StateJson();
+            if (json == _cityJson) return;
+            _cityJson = json;
+            _city.Update(json);
         }
 
         private readonly Dictionary<int, bool> _canEdit = new Dictionary<int, bool>();
