@@ -1,6 +1,6 @@
 {
   "set": "city-map",
-  "description": "V2 city mode on the whole map: cancel a running plan (if it is still running) -> plan -> review the map preview -> build all 36 chunks in the paused game with live progress -> top and 45 degree pictures of the built map.",
+  "description": "V3 city mode on the whole map: cancel a running plan (if it is still running) -> plan roads, blocks and zoning -> review the map preview -> build all chunks in the paused game with live progress (road items + zone cells) -> top, 45 degree and zone-grid pictures of the built map.",
   "scenarios": [
     {
       "id": "city-map",
@@ -26,6 +26,7 @@
         { "do": "shot", "name": "city-map-done-ui", "shotMode": "ui" },
         { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-built-top", "shotMode": "render" },
         { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "yaw": 30, "pitch": 50, "fov": 70, "distance": 50000, "shot": "city-map-built-45", "shotMode": "render" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-zoning", "shotMode": "overlay", "zones": true },
         { "do": "city", "action": "back" }
       ]
     }

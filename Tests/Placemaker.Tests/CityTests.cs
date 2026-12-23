@@ -5,6 +5,7 @@ using System.Linq;
 using Placemaker.Core;
 using Placemaker.Core.Build;
 using Placemaker.Core.City;
+using Placemaker.Core.Layers.Common;
 using Placemaker.Core.Tool;
 using Unity.Mathematics;
 using Xunit;
@@ -51,6 +52,31 @@ namespace Placemaker.Tests
             Assert.Equal(layout.Chunks.Count, st.Chunks);
             Assert.True(st.SkippedWater >= 0 && st.SkippedSteep >= 0 && st.SkippedObstacle >= 0 && st.SkippedIsolated >= 0 && st.SkippedHighway >= 0);
             Assert.Equal(st.SkippedCells * st.CellSizeM * st.CellSizeM, st.SkippedAreaM2, 1);
+            // V3 land use: zoning strips sit inside their blocks, use real zone prefabs, and their cells add up
+            var lu = layout.LandUse;
+            Assert.NotNull(lu);
+            Assert.Equal(layout.Blocks.Count, lu.BlockClass.Length);
+            Assert.Equal(layout.Blocks.Count, lu.BlockFamily.Length);
+            Assert.Equal(st.ReservedBlocks, lu.BlockClass.Count(c => c == CityLandClass.Reserved));
+            Assert.Equal(st.ZoningQuads, lu.Quads.Count);
+            Assert.Equal(st.ZoningCells, lu.Quads.Sum(q => q.Cells));
+            Assert.Equal(st.ZoningCells, st.ZoneKindCells.Values.Sum());
+            int zoned = 0;
+            foreach (var q in lu.Quads)
+            {
+                Assert.True(q.Block >= 0 && q.Block < layout.Blocks.Count, "quad block");
+                Assert.True(q.Chunk >= 0 && q.Chunk < layout.Chunks.Count, "quad chunk");
+                Assert.True(q.DepthFrom >= 0 && q.DepthTo < LandUse.MaxRows && q.DepthFrom <= q.DepthTo, "quad rows");
+                Assert.NotEqual(CityLandClass.Reserved, lu.BlockClass[q.Block]);
+                Assert.Equal(ZoneKinds.PrefabId(q.Kind), q.ZoneId);
+                Assert.NotEqual(CityBlockFamily.None, LandUse.FamilyOfKind(q.Kind));
+                var b = layout.Blocks[q.Block];
+                float2 mn = math.min(math.min(b.Ring[0], b.Ring[1]), math.min(b.Ring[2], b.Ring[3]));
+                float2 mx = math.max(math.max(b.Ring[0], b.Ring[1]), math.max(b.Ring[2], b.Ring[3]));
+                Assert.True(math.all(q.Min >= mn - 0.05f) && math.all(q.Max <= mx + 0.05f), $"quad {q.Block} outside its block");
+                zoned += q.Cells;
+            }
+            Assert.Equal(zoned, st.ZoningCells);
         }
 
         private static string Fingerprint(CityLayout l)
@@ -159,7 +185,10 @@ namespace Placemaker.Tests
             }
             var job = CityJob.FromLayout(layout, plans);
             Assert.Equal(4, job.Total);
-            Assert.Equal(312, job.TotalItems);
+            Assert.Equal(312, job.TotalRoadItems);
+            Assert.Equal(plans.Sum(p => p.ZoneCells), job.TotalZoneCells);
+            Assert.True(job.TotalZoneCells > 0, "region zoning cells");
+            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells, job.TotalItems);
             Assert.Equal(new[] { "1", "2", "3", "4" }, job.Chunks.Select(c => c.Id));
             Assert.Equal(CityScopeKind.Region, job.Scope.Kind);
         }
@@ -204,7 +233,9 @@ namespace Placemaker.Tests
             Assert.Equal(layout.Roads.Count, plans.Sum(p => p.Items));
             var job = CityJob.FromLayout(layout, plans);
             Assert.Equal(36, job.Total);
-            Assert.Equal(layout.Roads.Count, job.TotalItems);
+            Assert.Equal(layout.Roads.Count, job.TotalRoadItems);
+            Assert.True(job.TotalZoneCells > 0, "whole-map zoning cells");
+            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells, job.TotalItems);
 
             // deterministic
             var again = CityLayout.Plan(site, CityScope.WholeMap());
@@ -321,11 +352,11 @@ namespace Placemaker.Tests
 
         // ───────────── job / progress / UI model ─────────────
 
-        private static CityJob FakeJob(int chunks = 4, int items = 10)
+        private static CityJob FakeJob(int chunks = 4, int items = 10, int zoneCells = 0)
         {
             var specs = new List<CityChunkSpec>();
             for (int i = 0; i < chunks; i++)
-                specs.Add(new CityChunkSpec { Index = i, Id = (i + 1).ToString(), ItemsPlanned = items, Center = new float2(i * 900f, 0f) });
+                specs.Add(new CityChunkSpec { Index = i, Id = (i + 1).ToString(), ItemsPlanned = items, ZoneCellsPlanned = zoneCells, Center = new float2(i * 900f, 0f) });
             return new CityJob(CityScope.Region(new float2(0f, 0f)), specs);
         }
 
@@ -359,7 +390,7 @@ namespace Placemaker.Tests
             p.UpdateChunkFraction(0.5);
             Assert.Equal(0.5, p.CurrentFraction, 3);
             Assert.Equal("1", p.CurrentId);
-            p.ChunkDone(0, 0, 9, 1.25);                    // one net left out by the game
+            p.ChunkDone(0, 0, 9, 0, 1.25);                    // one net left out by the game
             Assert.Equal(1, p.Done);
             Assert.Equal(3, p.Remaining);
             Assert.Equal(0.25, p.Percent, 6);
@@ -381,9 +412,9 @@ namespace Placemaker.Tests
             AssertProgressInvariants(p);
 
             p.BeginChunk(2);
-            p.ChunkDone(2, 0, 10, 0.9);
+            p.ChunkDone(2, 0, 10, 0, 0.9);
             p.BeginChunk(3);
-            p.ChunkDone(3, 0, 10, 0.3);
+            p.ChunkDone(3, 0, 10, 0, 0.3);
             Assert.Equal(3, p.Done);
             Assert.Equal(1, p.Failed);
             Assert.Equal(0, p.Remaining);
@@ -398,13 +429,53 @@ namespace Placemaker.Tests
         }
 
         [Fact]
+        public void ZoneCellsCountAsTasksWithTheirOwnCategory()
+        {
+            var job = FakeJob(4, 10, 100);
+            Assert.Equal(40, job.TotalRoadItems);
+            Assert.Equal(400, job.TotalZoneCells);
+            Assert.Equal(440, job.TotalItems);
+            var p = new CityProgress(job);
+            Assert.Equal(2, p.Categories.Count);
+            Assert.Equal(40, p.Category("roads").Planned);
+            Assert.Equal(400, p.Category("zones").Planned);
+
+            p.BeginBuild();
+            p.BeginChunk(0);
+            p.ChunkDone(0, 0, 10, 90, 1.25);
+            Assert.Equal(10, p.Category("roads").Built);
+            Assert.Equal(90, p.Category("zones").Built);
+            Assert.Equal(310, p.Category("zones").Skipped);
+            Assert.Equal(100, p.Chunks[0].ZoneCellsPlanned);
+            Assert.Equal(90, p.Chunks[0].ZoneCellsBuilt);
+            AssertProgressInvariants(p);
+
+            // zone built counts clamp to the chunk's planned cells
+            p.BeginChunk(1);
+            p.ChunkDone(1, 0, 10, 130, 1.0);
+            Assert.Equal(100, p.Chunks[1].ZoneCellsBuilt);
+            Assert.Equal(190, p.Category("zones").Built);
+            AssertProgressInvariants(p);
+
+            // a failed chunk leaves its zone cells skipped; cancelled chunks do not count as built either
+            p.BeginChunk(2);
+            p.ChunkFailed(2, "Placemaker.Build.Failed", null, 0.5);
+            Assert.Equal(190, p.Category("zones").Built);
+            Assert.Equal(210, p.Category("zones").Skipped);
+            p.BeginChunk(3);
+            p.CancelCurrent();
+            Assert.Equal(190, p.Category("zones").Built);
+            AssertProgressInvariants(p);
+        }
+
+        [Fact]
         public void CancelAndAllFailedAndAbortTransitions()
         {
             // cancel mid-chunk
             var p = new CityProgress(FakeJob(4, 10));
             p.BeginBuild();
             p.BeginChunk(0);
-            p.ChunkDone(0, 0, 10, 1.0);
+            p.ChunkDone(0, 0, 10, 0, 1.0);
             p.BeginChunk(1);
             p.UpdateChunkFraction(0.6);
             p.CancelCurrent();
@@ -414,7 +485,7 @@ namespace Placemaker.Tests
             Assert.Equal(0.25, p.Percent, 6);
             Assert.Equal(CityChunkPhase.Cancelled, p.Chunks[1].Phase);
             Assert.Equal(CityChunkPhase.Waiting, p.Chunks[2].Phase);
-            p.ChunkDone(1, 0, 10, 1.0);                    // late event ignored after cancel
+            p.ChunkDone(1, 0, 10, 0, 1.0);                    // late event ignored after cancel
             Assert.Equal(1, p.Done);
 
             // every chunk failed -> Finish ends Failed with the all-failed message
@@ -446,14 +517,14 @@ namespace Placemaker.Tests
             p.BeginChunk(0);
             p.Tick(4.0);
             Assert.Null(p.EtaSeconds);
-            p.ChunkDone(0, 0, 10, 4.0);
+            p.ChunkDone(0, 0, 10, 0, 4.0);
             p.Tick(1.0);
             Assert.Equal(5.0, p.ElapsedSeconds, 3);
             Assert.Equal(5.0, p.BuildElapsedSeconds, 3);
             Assert.Equal(15.0, p.EtaSeconds.Value, 3);
-            p.BeginChunk(1); p.ChunkDone(1, 0, 10, 1.0);
-            p.BeginChunk(2); p.ChunkDone(2, 0, 10, 1.0);
-            p.BeginChunk(3); p.ChunkDone(3, 0, 10, 1.0);
+            p.BeginChunk(1); p.ChunkDone(1, 0, 10, 0, 1.0);
+            p.BeginChunk(2); p.ChunkDone(2, 0, 10, 0, 1.0);
+            p.BeginChunk(3); p.ChunkDone(3, 0, 10, 0, 1.0);
             Assert.Equal(0.0, p.EtaSeconds.Value, 3);
             p.Finish();
             Assert.Null(p.EtaSeconds);
@@ -467,8 +538,8 @@ namespace Placemaker.Tests
         public void UiStateIdlePlanningPlannedAndBuilding()
         {
             // idle: setup page
-            var idle = CityUi.State(new CityUiInput { ScopeKind = CityScopeKind.SingleTile }, 25);
-            Assert.Equal(25, idle["protocol"].AsNumber());
+            var idle = CityUi.State(new CityUiInput { ScopeKind = CityScopeKind.SingleTile }, 26);
+            Assert.Equal(26, idle["protocol"].AsNumber());
             Assert.False(idle["view"].AsBool());
             Assert.Equal("idle", idle["stage"].AsString());
             Assert.Equal("tile", idle["scope"]["kind"].AsString());
@@ -482,7 +553,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "planning", ScopeKind = CityScopeKind.Region, HasScopeCenter = true, ScopeCenter = new float2(10f, 20f),
                 PlanningProgress = 0.42, PlanningSeconds = 3.5, PlanningPhase = "chunks",
-            }, 25);
+            }, 26);
             Assert.Equal("planning", planning["stage"].AsString());
             Assert.True(planning["view"].AsBool());
             Assert.Equal("region", planning["scope"]["kind"].AsString());
@@ -501,7 +572,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "planned", ScopeKind = CityScopeKind.SingleTile, HasScopeCenter = true, ScopeCenter = float2.zero,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), PlanMs = 123.4,
-            }, 25);
+            }, 26);
             Assert.Equal("planned", planned["stage"].AsString());
             var plan = planned["plan"];
             Assert.Equal("tile", plan["scopeKind"].AsString());
@@ -512,7 +583,14 @@ namespace Placemaker.Tests
             Assert.Equal(36, plan["blocks"].AsNumber());
             Assert.Equal(1, plan["chunks"].AsNumber());
             Assert.Equal(84, plan["items"].AsNumber());
-            Assert.Equal(0.3, plan["estimateSeconds"].AsNumber(), 1);
+            Assert.Equal(layout.Stats.ReservedBlocks, plan["reservedBlocks"].AsNumber());
+            Assert.True(plan["zoningCells"].AsNumber() > 1000, "planned zone cells " + plan["zoningCells"].AsNumber());
+            Assert.Equal(layout.Stats.ZoningQuads, plan["zoningQuads"].AsNumber());
+            var mix = plan["zoneMix"];
+            Assert.True(mix.Items.Count >= 2, "zone mix entries");
+            int mixSum = mix.Items.Sum(z => (int)z["cells"].AsNumber());
+            Assert.True(mixSum > 0 && mixSum <= plan["zoningCells"].AsNumber());
+            Assert.Equal(System.Math.Round(CityUi.EstimateBuildSeconds(1, 84, (int)plan["zoningCells"].AsNumber()), 1), plan["estimateSeconds"].AsNumber(), 3);
             Assert.Equal(45, plan["junctions"].AsNumber());
             Assert.True(plan["connected"].AsBool());
             Assert.Equal(0, plan["skippedWater"].AsNumber());
@@ -531,7 +609,7 @@ namespace Placemaker.Tests
                 View = true, Stage = "building", ScopeKind = CityScopeKind.SingleTile,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), Progress = progress,
                 UnlockAll = true, UnlimitedMoney = true, UnlockMapTiles = true,
-            }, 25);
+            }, 26);
             var build = building["build"];
             Assert.Equal("building", building["stage"].AsString());
             Assert.Equal(1, build["total"].AsNumber());
@@ -544,9 +622,15 @@ namespace Placemaker.Tests
             Assert.Equal(0.35, build["current"]["progress"].AsNumber(), 3);
             Assert.Equal(84, build["categories"].Items[0]["planned"].AsNumber());
             Assert.Equal("roads", build["categories"].Items[0]["id"].AsString());
+            Assert.Equal(2, build["categories"].Items.Count());
+            Assert.Equal("zones", build["categories"].Items[1]["id"].AsString());
+            Assert.Equal(layout.Stats.ZoningCells, build["categories"].Items[1]["planned"].AsNumber());
+            Assert.Equal(0, build["categories"].Items[1]["built"].AsNumber());
             Assert.Equal(0, build["chunks"].Items[0]["index"].AsNumber());
             Assert.Equal("1", build["chunks"].Items[0]["id"].AsString());
             Assert.Equal("building", build["chunks"].Items[0]["phase"].AsString());
+            Assert.Equal(plans[0].ZoneCells, build["chunks"].Items[0]["zoneCellsPlanned"].AsNumber());
+            Assert.Equal(0, build["chunks"].Items[0]["zoneCellsBuilt"].AsNumber());
             Assert.True(building["sandbox"]["unlockAll"].AsBool());
             Assert.True(building["sandbox"]["unlimitedMoney"].AsBool());
             Assert.True(building["sandbox"]["unlockMapTiles"].AsBool());
@@ -558,7 +642,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "failed", ScopeKind = CityScopeKind.SingleTile,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = 84, Progress = progress,
-            }, 25);
+            }, 26);
             Assert.Equal("failed", failed["stage"].AsString());
             Assert.Equal("failed", failed["build"]["chunks"].Items[0]["phase"].AsString());
             Assert.Equal("Placemaker.Issue.PlanFailed", failed["build"]["chunks"].Items[0]["error"]["key"].AsString());

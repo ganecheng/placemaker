@@ -145,10 +145,10 @@ namespace Placemaker.Game.Suite
             foreach (var id in new[]
                      {
                          "city-stage", "city-scope-size", "city-plan-progress", "city-plan-phase", "city-plan-elapsed", "city-plan-title",
-                         "city-sum-scope", "city-sum-center", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-chunks",
-                         "city-sum-items", "city-sum-estimate", "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connected", "city-sum-ms",
+                         "city-sum-scope", "city-sum-center", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
+                         "city-sum-items", "city-sum-zones", "city-sum-zones-by", "city-sum-estimate", "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connected", "city-sum-ms",
                          "city-percent", "city-phase", "city-total", "city-done", "city-remaining", "city-failed", "city-current",
-                         "city-cat-roads", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox",
+                         "city-cat-roads", "city-cat-zones", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox",
                      })
             {
                 JObject reply = null;
@@ -219,7 +219,10 @@ namespace Placemaker.Game.Suite
             rec["state"] = final;
             rec["plan"] = final["plan"];
             var p = final["plan"];
-            Say($"city planwait: planned in {Time.realtimeSinceStartup - t0:F2} s — roads {CityNum(p?["roadKm"]):F1} km (hwy {CityNum(p?["highwayKm"]):F1} / art {CityNum(p?["arterialKm"]):F1} / col {CityNum(p?["collectorKm"]):F1} / loc {CityNum(p?["localKm"]):F1}), blocks {CityNum(p?["blocks"])}, chunks {CityNum(p?["chunks"])}, items {CityNum(p?["items"])}, gates {CityNum(p?["gatesAttached"])}/{CityNum(p?["gates"])}, connected={p?["connected"]}, skipped {CityNum(p?["cells"])} cells (water {CityNum(p?["skippedWater"])} / steep {CityNum(p?["skippedSteep"])} / obstacle {CityNum(p?["skippedObstacle"])} / isolated {CityNum(p?["skippedIsolated"])} / highway {CityNum(p?["skippedHighway"])})");
+            string mix = "";
+            if (p?["zoneMix"] is JArray zm)
+                foreach (var z in zm) mix += (mix.Length > 0 ? " / " : "") + $"{CityStr(z["kind"])} {CityNum(z["cells"])}";
+            Say($"city planwait: planned in {Time.realtimeSinceStartup - t0:F2} s — roads {CityNum(p?["roadKm"]):F1} km (hwy {CityNum(p?["highwayKm"]):F1} / art {CityNum(p?["arterialKm"]):F1} / col {CityNum(p?["collectorKm"]):F1} / loc {CityNum(p?["localKm"]):F1}), blocks {CityNum(p?["blocks"])} (reserved {CityNum(p?["reservedBlocks"])}), chunks {CityNum(p?["chunks"])}, items {CityNum(p?["items"])}, zoning {CityNum(p?["zoningCells"])} cells in {CityNum(p?["zoningQuads"])} strips [{mix}], gates {CityNum(p?["gatesAttached"])}/{CityNum(p?["gates"])}, connected={p?["connected"]}, skipped {CityNum(p?["cells"])} cells (water {CityNum(p?["skippedWater"])} / steep {CityNum(p?["skippedSteep"])} / obstacle {CityNum(p?["skippedObstacle"])} / isolated {CityNum(p?["skippedIsolated"])} / highway {CityNum(p?["skippedHighway"])})");
         }
 
         private IEnumerator CityWait(JObject rec, double timeoutSeconds)
@@ -256,10 +259,12 @@ namespace Placemaker.Game.Suite
                     }
                     lastPercent = Math.Max(lastPercent, pct);
                     lastProcessed = Math.Max(lastProcessed, done + failed);
-                    var cat = b["categories"] is JArray cats && cats.Count > 0 ? cats[0] : null;
+                    string catsText = "";
+                    if (b["categories"] is JArray cats3)
+                        foreach (var c in cats3) catsText += $" {CityStr(c["id"])} {CityNum(c["built"])}/{CityNum(c["planned"])}(-{CityNum(c["skipped"])})";
                     string cur = b["current"] != null ? $"{(string)b["current"]["id"]} {CityNum(b["current"]["progress"]) * 100:F0}%" : "";
                     string eta = b["etaSeconds"] != null ? $"{CityNum(b["etaSeconds"]):F1}s" : "-";
-                    string line = $"stage {CityStr(s["stage"])} chunks {done}/{total} failed {failed} remaining {remaining} {pct:F0}% {CityStr(cat?["id"])} {CityNum(cat?["built"])}/{CityNum(cat?["planned"])}(-{CityNum(cat?["skipped"])}) eta {eta} {cur}";
+                    string line = $"stage {CityStr(s["stage"])} chunks {done}/{total} failed {failed} remaining {remaining} {pct:F0}%{catsText} eta {eta} {cur}";
                     if (line != lastLog)
                     {
                         Say("city wait: " + line);

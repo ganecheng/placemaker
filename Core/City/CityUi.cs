@@ -4,6 +4,8 @@
 // summary, build progress, sandbox flags, message) and this turns it into the binding string.
 
 using System;
+using System.Collections.Generic;
+using Placemaker.Core.Layers.Common;
 using Placemaker.Core.Tool;
 using Unity.Mathematics;
 
@@ -68,11 +70,22 @@ namespace Placemaker.Core.City
             return c;
         }
 
-        /// <summary>Rough build time for the review page: a base per chunk (BuildService passes) plus a cost per net item (measured ~0.2 s/chunk + 1.5 ms/item on flat land).</summary>
-        public static double EstimateBuildSeconds(int chunks, int items) => Math.Max(0.1, chunks * 0.2 + items * 0.0015);
+        /// <summary>Rough build time for the review page: road batches per chunk plus the zoning pass (measured constants, tuned in the game runner).</summary>
+        public static double EstimateBuildSeconds(int chunks, int items, int zoneCells) =>
+            Math.Max(0.1, chunks * 0.65 + items * 0.001 + zoneCells * 0.00002);
 
         private static JsonValue PlanSummary(CityLayoutStats st, int chunks, int items, double ms, float2 center)
         {
+            var mix = new int[6];
+            foreach (var kv in st.ZoneKindCells)
+            {
+                int f = (int)LandUse.FamilyOfKind(kv.Key);
+                if (f >= 1 && f < mix.Length) mix[f] += kv.Value;
+            }
+            var zoneMix = JsonValue.Arr();
+            for (int f = 1; f < mix.Length; f++)
+                if (mix[f] > 0)
+                    zoneMix.Add(JsonValue.Obj().Set("kind", LandUse.FamilyId((CityBlockFamily)f)).Set("cells", mix[f]));
             var o = JsonValue.Obj()
                 .Set("roadKm", Round(st.TotalKm, 2))
                 .Set("highwayKm", Round(st.HighwayKm, 2))
@@ -80,9 +93,13 @@ namespace Placemaker.Core.City
                 .Set("collectorKm", Round(st.CollectorKm, 2))
                 .Set("localKm", Round(st.LocalKm, 2))
                 .Set("blocks", st.Blocks)
+                .Set("reservedBlocks", st.ReservedBlocks)
                 .Set("chunks", chunks)
                 .Set("items", items)
-                .Set("estimateSeconds", Round(EstimateBuildSeconds(chunks, items), 1))
+                .Set("zoningCells", st.ZoningCells)
+                .Set("zoningQuads", st.ZoningQuads)
+                .Set("zoneMix", zoneMix)
+                .Set("estimateSeconds", Round(EstimateBuildSeconds(chunks, items, st.ZoningCells), 1))
                 .Set("junctions", st.Junctions)
                 .Set("gates", st.Gates)
                 .Set("gatesAttached", st.GatesAttached)
@@ -110,7 +127,9 @@ namespace Placemaker.Core.City
                 .Set("id", c.Id ?? "")
                 .Set("phase", ChunkPhaseId(c.Phase))
                 .Set("itemsPlanned", c.ItemsPlanned)
-                .Set("itemsBuilt", c.ItemsBuilt);
+                .Set("itemsBuilt", c.ItemsBuilt)
+                .Set("zoneCellsPlanned", c.ZoneCellsPlanned)
+                .Set("zoneCellsBuilt", c.ZoneCellsBuilt);
             if (c.GroupId > 0) o.Set("groupId", c.GroupId);
             if (c.Seconds > 0) o.Set("seconds", Round(c.Seconds, 2));
             if (!string.IsNullOrEmpty(c.ErrorKey)) o.Set("error", new LocText(c.ErrorKey, c.ErrorArgs).ToJson());

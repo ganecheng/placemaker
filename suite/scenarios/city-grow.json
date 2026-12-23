@@ -1,0 +1,32 @@
+{
+  "set": "city-grow",
+  "description": "V3 land use and zoning: a 1.8 km region is planned and built (roads + zoning), then grown for 15 minutes at speed 4 with fast spawn (stable 0 = the full 900 s). Grow facts are logged every 5 s: buildings, zoned cells, citizens, abandoned/condemned buildings and the residential/commercial/industrial/office demands; screenshots before and after growth, plus the game's zone grid.",
+  "scenarios": [
+    {
+      "id": "city-grow",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [1900, 1900], "ground": "flat", "roads": "none", "gap": 10 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "region" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-grow-plan-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-grow-preview", "shotMode": "overlay" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "wait", "timeout": 1800 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-grow-built-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-grow-zoning", "shotMode": "overlay", "zones": true },
+        { "do": "grow", "seconds": 900, "fast": true, "stable": 0 },
+        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-grow-grown-top", "shotMode": "render" },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 40, "distance": 2600, "shot": "city-grow-grown-45", "shotMode": "render" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-grow-grown-zoning", "shotMode": "overlay", "zones": true },
+        { "do": "city", "action": "back" }
+      ]
+    }
+  ]
+}

@@ -14,16 +14,21 @@
 
 using System;
 using System.Collections.Generic;
+using Colossal.Mathematics;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.City;
+using Game.Common;
 using Game.Rendering;
 using Game.Simulation;
+using Game.Tools;
 using Placemaker.Core;
 using Placemaker.Core.City;
+using Placemaker.Core.Layers.Common;
 using Placemaker.Core.Tool;
 using Placemaker.Game.Build;
 using Placemaker.Game.Tool;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine.Scripting;
@@ -315,7 +320,31 @@ namespace Placemaker.Game.City
                 _messageKey = "";
                 _previewVersion++;
                 var st = layout.Stats;
-                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks, {_planChunks} chunks, {items} items, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} road classes have no resolvable prefab" : ""));
+                var zoneIds = new HashSet<string>(StringComparer.Ordinal);
+                if (layout.LandUse?.Quads != null)
+                    foreach (var q in layout.LandUse.Quads)
+                        if (q.Cells > 0 && !string.IsNullOrEmpty(q.ZoneId)) zoneIds.Add(q.ZoneId);
+                foreach (var id in zoneIds)
+                {
+                    var prefab = Services.Assets?.Resolve(new AssetRef(id), AssetCategories.Zone);
+                    if (prefab == null || prefab == Entity.Null)
+                    {
+                        missing++;
+                        Mod.Log.Warn($"Placemaker city: no resolvable zone prefab for '{id}'");
+                    }
+                }
+                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
+                if (st.ZoneKindCells.Count > 0)
+                {
+                    var parts = new List<string>();
+                    for (int f = 1; f <= 5; f++)
+                    {
+                        int cells = 0;
+                        foreach (var kv in st.ZoneKindCells) if ((int)LandUse.FamilyOfKind(kv.Key) == f) cells += kv.Value;
+                        if (cells > 0) parts.Add($"{LandUse.FamilyId((CityBlockFamily)f)} {cells}");
+                    }
+                    Mod.Log.Info($"Placemaker city: zoning mix — {string.Join(" / ", parts)} cells (8 m zone cells, planned on the block lattice)");
+                }
                 if (!string.IsNullOrEmpty(layout.HighwayNote)) Mod.Log.Info("Placemaker city: highway — " + layout.HighwayNote);
                 Touch();
             }
@@ -357,7 +386,7 @@ namespace Placemaker.Game.City
             _joinAttaches = 0;
             ApplySandbox();
             PauseSimulation();
-            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalItems} items, sandbox on, speed {_savedSpeed:F0} -> 0");
+            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalRoadItems} road items + {job.TotalZoneCells} zone cells = {job.TotalItems} tasks, sandbox on, speed {_savedSpeed:F0} -> 0");
             _heartbeatAt = Now() + HeartbeatSeconds;
             Touch();
             return true;
@@ -533,12 +562,18 @@ namespace Placemaker.Game.City
             }
         }
 
+        private static string CatLine(CityProgress p)
+        {
+            var s = "";
+            foreach (var c in p.Categories) s += $" {c.Id} {c.Built}/{c.Planned}(-{c.Skipped})";
+            return s;
+        }
+
         private void LogHeartbeat()
         {
             var p = _progress;
             if (p == null) return;
-            var c = p.Categories.Count > 0 ? p.Categories[0] : null;
-            string cat = c != null ? $" {c.Id} {c.Built}/{c.Planned}(-{c.Skipped})" : "";
+            string cat = CatLine(p);
             string cur = p.CurrentIndex >= 0 ? $" chunk {p.CurrentId}({p.CurrentIndex + 1}/{p.Total}) {p.CurrentFraction * 100:F0}%" : "";
             var eta = p.EtaSeconds;
             Mod.Log.Info($"Placemaker city: heartbeat stage={CityUi.StageId(p.Stage)} chunks {p.Done}/{p.Total} failed {p.Failed} remaining {p.Remaining} {p.Percent * 100:F0}%{cur}{cat} elapsed {p.ElapsedSeconds:F1}s" + (eta.HasValue ? $" eta {eta.Value:F1}s" : ""));
@@ -698,12 +733,87 @@ namespace Placemaker.Game.City
             int planned = cp.Items;
             int built = st.Audit != null ? st.Audit.Built : planned;
             built = math.clamp(built, 0, planned);
-            _progress.ChunkDone(idx, st.GroupId, built, sec);
+            int liveZones = cp.ZoneQuads > 0 ? CountZonedCells(cp) : 0;
+            int zonesBuilt = math.clamp(liveZones, 0, cp.ZoneCells);
+            _progress.ChunkDone(idx, st.GroupId, built, zonesBuilt, sec);
             try { Services.Build.Acknowledge(); } catch (Exception) { }
             _buildActive = false;
             _buildIndex = -1;
-            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} items, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
+            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} road items, {zonesBuilt}/{cp.ZoneCells} zone cells (live {liveZones} in {cp.ZoneQuads} strips), {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
             Touch();
+        }
+
+        private struct CityZoneBlockIterator : global::Colossal.Collections.INativeQuadTreeIterator<Entity, Bounds2>
+        {
+            public Bounds2 Bounds;
+            public NativeList<Entity> Results;
+            public bool Intersect(Bounds2 bounds) => MathUtils.Intersect(bounds, Bounds);
+            public void Iterate(Bounds2 bounds, Entity e)
+            {
+                if (MathUtils.Intersect(bounds, Bounds)) Results.Add(e);
+            }
+        }
+
+        /// <summary>Live visible zone cells (m_Zone != None) whose centre lies inside one of the chunk's planned zoning strips.</summary>
+        private int CountZonedCells(CityChunkPlan cp)
+        {
+            try
+            {
+                var layers = cp?.Plan?.Layers;
+                if (layers == null || layers.Count == 0) return 0;
+                var zoning = layers[0].Zoning;
+                if (zoning == null || zoning.Count == 0) return 0;
+                var qmin = new float2[zoning.Count];
+                var qmax = new float2[zoning.Count];
+                float2 min = new float2(float.MaxValue), max = new float2(float.MinValue);
+                for (int q = 0; q < zoning.Count; q++)
+                {
+                    var z = zoning[q];
+                    float2 a = math.min(math.min(z.A.xz, z.B.xz), math.min(z.C.xz, z.D.xz));
+                    float2 b = math.max(math.max(z.A.xz, z.B.xz), math.max(z.C.xz, z.D.xz));
+                    qmin[q] = a;
+                    qmax[q] = b;
+                    min = math.min(min, a);
+                    max = math.max(max, b);
+                }
+                var search = World.GetOrCreateSystemManaged<global::Game.Zones.SearchSystem>();
+                var tree = search.GetSearchTree(true, out var deps);
+                deps.Complete();
+                var results = new NativeList<Entity>(64, Allocator.Temp);
+                int zoned = 0;
+                try
+                {
+                    var it = new CityZoneBlockIterator { Bounds = new Bounds2(min - 8f, max + 8f), Results = results };
+                    tree.Iterate(ref it);
+                    var seen = new HashSet<Entity>();
+                    for (int i = 0; i < results.Length; i++)
+                    {
+                        var e = results[i];
+                        if (!seen.Add(e) || EntityManager.HasComponent<Temp>(e) || EntityManager.HasComponent<Deleted>(e)) continue;
+                        if (!EntityManager.HasComponent<global::Game.Zones.Block>(e) || !EntityManager.HasBuffer<global::Game.Zones.Cell>(e)) continue;
+                        var block = EntityManager.GetComponentData<global::Game.Zones.Block>(e);
+                        var cells = EntityManager.GetBuffer<global::Game.Zones.Cell>(e, true);
+                        int count = math.min(cells.Length, block.m_Size.x * block.m_Size.y);
+                        for (int k = 0; k < count; k++)
+                        {
+                            var cell = cells[k];
+                            if ((cell.m_State & global::Game.Zones.CellFlags.Visible) == 0) continue;
+                            if (cell.m_Zone.m_Index == 0) continue;
+                            int x = k % block.m_Size.x, y = k / block.m_Size.x;
+                            float2 at = global::Game.Zones.ZoneUtils.GetCellPosition(block, new int2(x, y)).xz;
+                            for (int q = 0; q < zoning.Count; q++)
+                                if (math.all(at >= qmin[q]) && math.all(at <= qmax[q])) { zoned++; break; }
+                        }
+                    }
+                }
+                finally { results.Dispose(); }
+                return zoned;
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warn("Placemaker city: zone cell count failed: " + e.Message);
+                return 0;
+            }
         }
 
         private void FailChunk(int idx, string key, object[] args, double now)
@@ -725,9 +835,8 @@ namespace Placemaker.Game.City
             var p = _progress;
             if (p != null)
             {
-                var cat = p.Categories.Count > 0 ? p.Categories[0] : null;
-                Mod.Log.Info($"Placemaker city: job {how} — chunks done {p.Done}/{p.Total}, failed {p.Failed}, remaining {p.Remaining}, elapsed {p.ElapsedSeconds:F1} s"
-                    + (cat != null ? $", {cat.Id} items built {cat.Built}/{cat.Planned} (skipped {cat.Skipped})" : "") + $", joins {_joinAttaches}");
+                string tasks = p.Categories.Count > 0 ? CatLine(p) : "";
+                Mod.Log.Info($"Placemaker city: job {how} — chunks done {p.Done}/{p.Total}, failed {p.Failed}, remaining {p.Remaining}, tasks{tasks}, elapsed {p.ElapsedSeconds:F1} s, joins {_joinAttaches}");
             }
             _cancelPending = false;
             _mode = Mode.Planned;

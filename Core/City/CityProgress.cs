@@ -50,6 +50,8 @@ namespace Placemaker.Core.City
         public CityChunkPhase Phase = CityChunkPhase.Waiting;
         public int ItemsPlanned;
         public int ItemsBuilt;
+        public int ZoneCellsPlanned;
+        public int ZoneCellsBuilt;
         public int GroupId;
         public string ErrorKey = "";
         public object[] ErrorArgs;
@@ -107,8 +109,14 @@ namespace Placemaker.Core.City
         {
             _job = job ?? throw new ArgumentNullException(nameof(job));
             foreach (var c in job.Chunks)
-                _chunks.Add(new CityChunkResult { Index = c.Index, Id = c.Id ?? "", ItemsPlanned = Math.Max(0, c.ItemsPlanned) });
-            _categories.Add(new CityCategoryCount { Id = job.CategoryId, Planned = job.TotalItems });
+                _chunks.Add(new CityChunkResult
+                {
+                    Index = c.Index, Id = c.Id ?? "", ItemsPlanned = Math.Max(0, c.ItemsPlanned),
+                    ZoneCellsPlanned = Math.Max(0, c.ZoneCellsPlanned),
+                });
+            _categories.Add(new CityCategoryCount { Id = CityJob.RoadsCategoryId, Planned = job.TotalRoadItems });
+            if (job.TotalZoneCells > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.ZonesCategoryId, Planned = job.TotalZoneCells });
         }
 
         public CityCategoryCount Category(string id)
@@ -157,7 +165,7 @@ namespace Placemaker.Core.City
             CurrentFraction = Math.Max(0, Math.Min(1, fraction));
         }
 
-        public void ChunkDone(int index, int groupId, int itemsBuilt, double seconds)
+        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, double seconds)
         {
             if (Finished || Bad(index)) return;
             var c = _chunks[index];
@@ -165,10 +173,13 @@ namespace Placemaker.Core.City
             c.Phase = CityChunkPhase.Done;
             c.GroupId = groupId;
             c.ItemsBuilt = Math.Max(0, Math.Min(c.ItemsPlanned, itemsBuilt));
+            c.ZoneCellsBuilt = Math.Max(0, Math.Min(c.ZoneCellsPlanned, zoneCellsBuilt));
             c.Seconds = Math.Max(0, seconds);
             Done++;
-            var cat = Category(_job.CategoryId);
-            if (cat != null) cat.Built += c.ItemsBuilt;
+            var roads = Category(CityJob.RoadsCategoryId);
+            if (roads != null) roads.Built += c.ItemsBuilt;
+            var zones = Category(CityJob.ZonesCategoryId);
+            if (zones != null) zones.Built += c.ZoneCellsBuilt;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 

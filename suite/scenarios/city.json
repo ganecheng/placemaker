@@ -1,6 +1,6 @@
 {
   "set": "city",
-  "description": "V2 city mode on a new sandbox game: tile scope plan -> review preview (map + panel) -> build in the paused game (progress invariants) -> summary; region scope build cancelled after its first chunk; hills tile skips steep cells and still builds.",
+  "description": "V3 city mode on a new sandbox game: tile scope plan with land use -> review preview (map + panel) -> build roads + zoning in the paused game (progress invariants) -> zoning view -> fast grow -> grown screenshots; region scope build cancelled after its first chunk; hills tile skips steep cells, zones only the kept blocks and builds.",
   "scenarios": [
     {
       "id": "city-tile",
@@ -19,11 +19,16 @@
         { "do": "shot", "name": "city-plan-ui", "shotMode": "ui" },
         { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-preview", "shotMode": "overlay" },
         { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "wait", "timeout": 300 },
+        { "do": "city", "action": "wait", "timeout": 600 },
         { "do": "city", "action": "read" },
         { "do": "shot", "name": "city-done-ui", "shotMode": "ui" },
         { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-built-top", "shotMode": "render" },
         { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-tile-built-45", "shotMode": "render" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-zoning", "shotMode": "overlay", "zones": true },
+        { "do": "grow", "seconds": 60, "fast": true },
+        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-grown-top", "shotMode": "render" },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-tile-grown-45", "shotMode": "render" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-grown-zoning", "shotMode": "overlay", "zones": true },
         { "do": "city", "action": "back" }
       ]
     },
@@ -66,9 +71,10 @@
         { "do": "shot", "name": "city-hills-plan-ui", "shotMode": "ui" },
         { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-hills-preview", "shotMode": "overlay" },
         { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "wait", "timeout": 300 },
+        { "do": "city", "action": "wait", "timeout": 600 },
         { "do": "city", "action": "read" },
         { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-hills-built-45", "shotMode": "render" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-hills-zoning", "shotMode": "overlay", "zones": true },
         { "do": "city", "action": "back" }
       ]
     }

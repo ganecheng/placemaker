@@ -46,6 +46,23 @@ export const CityStage = ({ city }: { city: CityState }) => {
 
     const km = (v: number): string => t("Placemaker.UI.City.KmValue", "{0} km", [dec(v)]);
 
+    const familyLabel = (id: string): string => {
+        switch (id) {
+            case "residential":
+                return t("Placemaker.UI.City.ZoneGroup.residential", "Homes");
+            case "commercial":
+                return t("Placemaker.UI.City.ZoneGroup.commercial", "Shops");
+            case "office":
+                return t("Placemaker.UI.City.ZoneGroup.office", "Offices");
+            case "mixed":
+                return t("Placemaker.UI.City.ZoneGroup.mixed", "Mixed");
+            case "industrial":
+                return t("Placemaker.UI.City.ZoneGroup.industrial", "Industry");
+            default:
+                return id;
+        }
+    };
+
     const scopeChooser = (
         <div className={s.scopeBlock}>
             <div className={s.scopeLabel}>{t("Placemaker.UI.City.ScopeLabel", "Area to plan")}</div>
@@ -127,6 +144,14 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     {num(p.blocks)}
                 </span>
             </div>
+            {p.reservedBlocks > 0 ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanReserved", "Reserved for parks / services")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-reserved">
+                        {t("Placemaker.UI.City.ReservedBlocksValue", "{0} blocks", [num(p.reservedBlocks)])}
+                    </span>
+                </div>
+            ) : null}
             <div className={s.row}>
                 <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanChunks", "Build chunks")}</span>
                 <span className={s.rowValue} data-testid="city-sum-chunks">
@@ -139,6 +164,27 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     {t("Placemaker.UI.City.ItemsValue", "{0} items", [num(p.items)])}
                 </span>
             </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanZoning", "Zoning")}</span>
+                <span className={s.rowValue} data-testid="city-sum-zones">
+                    {t("Placemaker.UI.City.ZoneCellsValue", "{0} cells", [num(p.zoningCells)])}
+                </span>
+            </div>
+            {p.zoneMix && p.zoneMix.length > 0
+                ? (() => {
+                      const total = p.zoneMix.reduce((a, z) => a + z.cells, 0) || 1;
+                      return (
+                          <div className={s.subRow} data-testid="city-sum-zones-by">
+                              {p.zoneMix.map((z, i) => (
+                                  <span key={z.kind}>
+                                      {i > 0 ? " · " : ""}
+                                      {t("Placemaker.UI.City.ZoneShare", "{0} {1}%", [familyLabel(z.kind), dec((z.cells / total) * 100, 0)])}
+                                  </span>
+                              ))}
+                          </div>
+                      );
+                  })()
+                : null}
             {typeof p.estimateSeconds === "number" ? (
                 <div className={s.row}>
                     <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanEstimate", "Estimated build")}</span>
@@ -211,12 +257,21 @@ export const CityStage = ({ city }: { city: CityState }) => {
         </div>
     );
 
+    const catLabel = (id: string): string =>
+        id === "roads"
+            ? t("Placemaker.UI.City.Category.roads", "Roads")
+            : id === "zones"
+              ? t("Placemaker.UI.City.Category.zones", "Zoning")
+              : id;
+
     const catRows = (b: CityBuildView) =>
         b.categories.map((c) => (
             <div className={s.row} key={c.id} data-testid={`city-cat-${c.id}`}>
-                <span className={s.rowLabel}>{c.id === "roads" ? t("Placemaker.UI.City.Category.roads", "Roads") : c.id}</span>
+                <span className={s.rowLabel}>{catLabel(c.id)}</span>
                 <span className={s.rowValue}>
-                    {t("Placemaker.UI.City.CatCount", "{0} / {1} built", [c.built, c.planned])}
+                    {c.id === "zones"
+                        ? t("Placemaker.UI.City.CatCellsCount", "{0} / {1} zone cells", [num(c.built), num(c.planned)])
+                        : t("Placemaker.UI.City.CatCount", "{0} / {1} built", [c.built, c.planned])}
                     {c.skipped > 0 ? " · " + t("Placemaker.UI.City.CatSkipped", "{0} skipped", [c.skipped]) : ""}
                 </span>
             </div>
@@ -256,7 +311,10 @@ export const CityStage = ({ city }: { city: CityState }) => {
         >
             <span className={s.blockId}>#{c.id}</span>
             <span className={s.blockPhase}>{chunkPhaseLabel(c.phase)}</span>
-            <span className={s.blockInfo}>{c.itemsPlanned > 0 ? t("Placemaker.UI.City.BlockItems", "{0} / {1}", [c.itemsBuilt, c.itemsPlanned]) : ""}</span>
+            <span className={s.blockInfo}>
+                {c.itemsPlanned > 0 ? t("Placemaker.UI.City.BlockItems", "{0} / {1}", [c.itemsBuilt, c.itemsPlanned]) : ""}
+                {c.zoneCellsPlanned > 0 ? " · " + c.zoneCellsBuilt + "/" + num(c.zoneCellsPlanned) + " " + t("Placemaker.UI.City.ZoneCellsUnit", "cells") : ""}
+            </span>
             <span className={s.blockTime}>{c.seconds ? clock(c.seconds) : ""}</span>
         </div>
     );
@@ -306,11 +364,11 @@ export const CityStage = ({ city }: { city: CityState }) => {
 
             {stage === "idle" ? (
                 <>
-                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V2 road skeleton")}</div>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V3 roads, blocks and zoning")}</div>
                     <div className={s.text}>
                         {t(
                             "Placemaker.UI.City.SetupIntro",
-                            "Plan the road skeleton (highway, arterials, collectors, local streets) and the blocks of an area, review the map preview and the numbers, then build. Roads only — land use, utilities and services come in later versions.",
+                            "Plan the road skeleton (highway, arterials, collectors, local streets), the blocks and their land use (homes, shops, offices, industry; some blocks are kept for parks and services), review the map preview and the numbers, then build roads and zoning. Zoning lets the vanilla simulation grow buildings; utilities, services and actual parks come in later versions.",
                         )}
                     </div>
                     <div className={s.note}>
@@ -377,7 +435,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     <div className={s.note}>
                         {t(
                             "Placemaker.UI.City.PlanPreviewNote",
-                            "On the map: orange highway, blue arterials, green collectors, grey local streets, blue blocks.",
+                            "On the map: orange highway, blue arterials, green collectors, grey local streets; blocks shaded by land use — green homes, blue shops, purple offices, teal mixed, yellow industry, grey reserved.",
                         )}
                     </div>
                     <div className={s.actions}>

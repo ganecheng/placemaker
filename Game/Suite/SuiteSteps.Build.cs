@@ -274,7 +274,8 @@ namespace Placemaker.Game.Suite
         private IEnumerator StepGrow(ScenarioState st, JObject step, JObject rec)
         {
             bool fast = (bool?)step["fast"] ?? true;
-            yield return Grow((float?)step["seconds"] ?? 30f, "grow-" + st.S.Id + "-" + st.StepIndex, fast);
+            float stable = (float?)step["stable"] ?? 8f;
+            yield return Grow((float?)step["seconds"] ?? 30f, "grow-" + st.S.Id + "-" + st.StepIndex, fast, stable);
             rec["grow"] = _summary["grow-" + st.S.Id + "-" + st.StepIndex];
             if (st.Built && !st.Deleted && st.Ring != null && st.Ring.Length >= 3)
             {

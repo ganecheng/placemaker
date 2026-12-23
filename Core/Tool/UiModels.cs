@@ -102,7 +102,7 @@ namespace Placemaker.Core.Tool
         /// the UI needs something a previous DLL does not send or handle. The game reloads the UI file from disk but the
         /// DLL only on restart, so after an update they can disagree until the player restarts.
         /// </summary>
-        public const int Protocol = 25;   // 25: city mode V2 (scope, planning progress, plan review, chunk build progress); 24: city mode (V1); 23 = s43 brush.rules.walls
+        public const int Protocol = 26;   // 26: city mode V3 (land use / zoning strips, zone cells in tasks, zone mix); 25: city mode V2; 24: city mode V1
         // 22 = s45: summary.costBuckets (cost bar by friendly category)
         // 21 = s33: summary.permanentNeedsAck (ground paint alone is one info line, no checkbox)
 

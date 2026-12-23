@@ -22,7 +22,11 @@ namespace Placemaker.Core.City
         public ComposedPlan Plan;
         public int[] EdgeIndices = Array.Empty<int>();
         public CityRoadEdge[] Edges = Array.Empty<CityRoadEdge>();
+        /// <summary>Road net items (PlanWork.Flatten definition count).</summary>
         public int Items;
+        /// <summary>Planned zone cells (8 m) of this chunk's zoning strips; counted in the job's task total.</summary>
+        public int ZoneCells;
+        public int ZoneQuads;
         public float RoadM;
     }
 
@@ -50,6 +54,13 @@ namespace Placemaker.Core.City
                 if (e.Chunk >= 0 && e.Chunk < byChunk.Length)
                     (byChunk[e.Chunk] ?? (byChunk[e.Chunk] = new List<CityRoadEdge>())).Add(e);
 
+            // Zoning strips grouped by chunk (layout.LandUse.Quads is already ordered: chunk, class, front rows).
+            var quadsByChunk = new List<CityZoneQuad>[layout.Chunks.Count];
+            if (layout.LandUse?.Quads != null)
+                foreach (var q in layout.LandUse.Quads)
+                    if (q.Chunk >= 0 && q.Chunk < quadsByChunk.Length)
+                        (quadsByChunk[q.Chunk] ?? (quadsByChunk[q.Chunk] = new List<CityZoneQuad>())).Add(q);
+
             var result = new List<CityChunkPlan>(layout.Chunks.Count);
             var settings = layout.Settings;
             for (int ci = 0; ci < layout.Chunks.Count; ci++)
@@ -74,6 +85,15 @@ namespace Placemaker.Core.City
                         EndAttach = e.EndAttach,
                     });
                 }
+                int zoneCells = 0, zoneQuads = 0;
+                var zq = quadsByChunk[ci];
+                if (zq != null)
+                    foreach (var q in zq)
+                    {
+                        area.Zoning.Add(new PlannedZoning { A = q.A, B = q.B, C = q.C, D = q.D, ZoneId = q.ZoneId });
+                        zoneCells += q.Cells;
+                        zoneQuads++;
+                    }
                 plan.Layers.Add(area);
                 int items = 0;
                 try { items = PlanWork.Flatten(plan, null).DefinitionCount; } catch (Exception) { }
@@ -88,6 +108,8 @@ namespace Placemaker.Core.City
                     EdgeIndices = indices,
                     Edges = edges.ToArray(),
                     Items = items,
+                    ZoneCells = zoneCells,
+                    ZoneQuads = zoneQuads,
                     RoadM = roadM,
                 });
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);

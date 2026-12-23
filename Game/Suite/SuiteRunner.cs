@@ -17,6 +17,7 @@ using Colossal.Logging;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.City;
+using Game.Common;
 using Game.SceneFlow;
 using Game.Simulation;
 using Game.Tools;
@@ -26,6 +27,7 @@ using Placemaker.Core;
 using Placemaker.Core.Suite;
 using Placemaker.Core.Tool;
 using Placemaker.Game.Tool;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
@@ -782,10 +784,70 @@ namespace Placemaker.Game.Suite
             Say($"settle {what}: {sec:F1} s (worst frame {worst:F0} ms){(ok < count ? " — still slow" : "")}");
         }
 
+        /// <summary>City facts for the grow log: buildings, live zoned cells, citizens, abandoned/condemned buildings, zone demands.</summary>
+        private JObject GrowFacts()
+        {
+            var em = _world.EntityManager;
+            int citizens, abandoned, condemned, zoneCells = 0;
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Citizens.Citizen>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                citizens = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.Abandoned>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                abandoned = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.Condemned>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                condemned = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Zones.Block>(), ComponentType.ReadOnly<global::Game.Zones.Cell>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+            using (var ents = q.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < ents.Length; i++)
+                {
+                    var cells = em.GetBuffer<global::Game.Zones.Cell>(ents[i]);
+                    for (int k = 0; k < cells.Length; k++)
+                        if ((cells[k].m_State & global::Game.Zones.CellFlags.Visible) != 0 && cells[k].m_Zone.m_Index != 0) zoneCells++;
+                }
+            }
+            var demand = new JObject();
+            try
+            {
+                var rd = _world.GetOrCreateSystemManaged<global::Game.Simulation.ResidentialDemandSystem>();
+                if (rd != null)
+                {
+                    var bd = rd.buildingDemand;
+                    demand["residentialBuildings"] = new JArray(bd.x, bd.y, bd.z);
+                    demand["households"] = rd.householdDemand;
+                }
+                var cd = _world.GetOrCreateSystemManaged<global::Game.Simulation.CommercialDemandSystem>();
+                if (cd != null)
+                {
+                    demand["commercialBuilding"] = cd.buildingDemand;
+                    demand["commercialCompany"] = cd.companyDemand;
+                }
+                var id = _world.GetOrCreateSystemManaged<global::Game.Simulation.IndustrialDemandSystem>();
+                if (id != null)
+                {
+                    demand["industrialBuilding"] = id.industrialBuildingDemand;
+                    demand["storageBuilding"] = id.storageBuildingDemand;
+                    demand["officeBuilding"] = id.officeBuildingDemand;
+                    demand["officeCompany"] = id.officeCompanyDemand;
+                }
+            }
+            catch (Exception e) { demand["error"] = e.Message; }
+            return new JObject
+            {
+                ["buildings"] = _fixture.CountAllBuildings(),
+                ["zoneCells"] = zoneCells,
+                ["citizens"] = citizens,
+                ["abandoned"] = abandoned,
+                ["condemned"] = condemned,
+                ["demand"] = demand,
+            };
+        }
+
         /// <summary>
         /// Grows the city: fast spawn at the configured speed (or plain speed 1 with real demand), until the building count
-        /// has not changed for <paramref name="stableSec"/> s, at most <paramref name="seconds"/>. Notes it when the
-        /// simulation did not run (fewer sim frames than the minimum).
+        /// has not changed for <paramref name="stableSec"/> s, at most <paramref name="seconds"/>. A non-positive
+        /// <paramref name="stableSec"/> runs the full <paramref name="seconds"/> (long stability runs). Logs the city
+        /// facts (buildings, zoned cells, citizens, abandoned/condemned, demand) every 5 s. Notes it when the simulation
+        /// did not run (fewer sim frames than the minimum).
         /// </summary>
         private IEnumerator Grow(float seconds, string what, bool fast = true, float stableSec = 8f)
         {
@@ -798,28 +860,40 @@ namespace Placemaker.Game.Suite
             int last = start;
             uint f0 = sim.frameIndex;
             int polls = 0;
+            JObject facts = null;
             while (Time.realtimeSinceStartup - t0 < seconds)
             {
                 yield return Seconds(0.5f);
                 int n = _fixture.CountAllBuildings();
-                if (polls++ % 10 == 0) Say($"{what}: sim frame {sim.frameIndex} (+{sim.frameIndex - f0}), speed {sim.selectedSpeed}/{sim.smoothSpeed:F2}, buildings {n}");
+                if (polls % 10 == 0)
+                {
+                    facts = GrowFacts();
+                    string line = $"{what}: sim frame {sim.frameIndex} (+{sim.frameIndex - f0}), speed {sim.selectedSpeed}/{sim.smoothSpeed:F2}, {facts.ToString(Formatting.None)}";
+                    Say(line);
+                    if (polls % 120 == 0) Mod.Log.Info("Placemaker suite " + line);
+                }
+                polls++;
                 if (n != last) { last = n; lastChange = Time.realtimeSinceStartup; }
-                if (Time.realtimeSinceStartup - lastChange > stableSec && Time.realtimeSinceStartup - t0 > stableSec && sim.frameIndex - f0 >= (uint)Math.Max(0, _cfg.growMinSimFrames)) break;
+                if (stableSec > 0f && Time.realtimeSinceStartup - lastChange > stableSec && Time.realtimeSinceStartup - t0 > stableSec && sim.frameIndex - f0 >= (uint)Math.Max(0, _cfg.growMinSimFrames)) break;
             }
             sim.selectedSpeed = 0f;
             spawn.debugFastSpawn = false;
             yield return Frames(10);
             Event("grow");
             uint frames = sim.frameIndex - f0;
+            var endFacts = GrowFacts();
             var g = new JObject
             {
-                ["seconds"] = Math.Round(Time.realtimeSinceStartup - t0, 1), ["buildingsBefore"] = start, ["buildingsAfter"] = _fixture.CountAllBuildings(),
+                ["seconds"] = Math.Round(Time.realtimeSinceStartup - t0, 1), ["buildingsBefore"] = start, ["buildingsAfter"] = (int)endFacts["buildings"],
                 ["simFrames"] = frames, ["speed"] = fast ? _cfg.speed : 1f, ["fastSpawn"] = fast, ["demand"] = fast ? "bypassed (debug fast spawn: every zone grows regardless of demand)" : "real",
+                ["factsAfter"] = endFacts,
             };
             if (frames < (uint)Math.Max(0, _cfg.growMinSimFrames)) g["failed"] = $"the simulation advanced only {frames} frames (minimum {_cfg.growMinSimFrames})";
-            if (_fixture.CountAllBuildings() == start) g["nothingGrew"] = true;
+            if ((int)endFacts["buildings"] == start) g["nothingGrew"] = true;
             _summary[what] = g;
-            Say($"{what}: {g.ToString(Formatting.None)}");
+            string summary = $"{what}: {g.ToString(Formatting.None)}";
+            Say(summary);
+            Mod.Log.Info("Placemaker suite " + summary);
         }
 
         // ───────────── scenario sets ─────────────

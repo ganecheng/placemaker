@@ -52,6 +52,8 @@ namespace Placemaker.Core.City
         public int Chunk = -1;
         public float2 Mid;
         public float LengthM;
+        /// <summary>Grid side this edge was cut from: 0 = vertical line GridI over cell row GridJ; 1 = horizontal line GridJ over cell col GridI; -1 = highway chain.</summary>
+        public int GridKind = -1, GridI = -1, GridJ = -1;
         public float2 StartXZ => A.xz;
         public float2 EndXZ => D.xz;
     }
@@ -93,6 +95,11 @@ namespace Placemaker.Core.City
         public int SkippedWater, SkippedSteep, SkippedObstacle, SkippedIsolated, SkippedHighway;
         public double SkippedAreaM2;
         public double CellSizeM;
+        // V3 land use: planned zone cells per ZoneKinds id, zoning quads (marquee strips), blocks kept unzoned for parks/services.
+        public Dictionary<string, int> ZoneKindCells = new Dictionary<string, int>(StringComparer.Ordinal);
+        public int ZoningCells;
+        public int ZoningQuads;
+        public int ReservedBlocks;
 
         public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway;
         public double HighwayKm => RoadMHighway / 1000.0;
@@ -148,6 +155,15 @@ namespace Placemaker.Core.City
         public string AssetOf(CityRoadClass c) =>
             c == CityRoadClass.Highway ? Highway.Asset : c == CityRoadClass.Arterial ? "Large Road" : c == CityRoadClass.Collector ? "Medium Road" : "Small Road";
 
+        /// <summary>Road class of a grid line (0..LocalCells): arterials first, then collectors, then local.</summary>
+        public CityRoadClass LineClass(int k)
+        {
+            int art = ArtStep;
+            if (art > 0 && k % art == 0) return CityRoadClass.Arterial;
+            if (CollectorEvery > 0 && k % CollectorEvery == 0) return CityRoadClass.Collector;
+            return CityRoadClass.Local;
+        }
+
         public string[] FallbacksOf(CityRoadClass c)
         {
             switch (c)
@@ -174,6 +190,11 @@ namespace Placemaker.Core.City
         public List<CityBlock> Blocks = new List<CityBlock>();
         public List<CityChunkInfo> Chunks = new List<CityChunkInfo>();
         public CityLayoutStats Stats = new CityLayoutStats();
+        /// <summary>Land use of the blocks and the zoning strips (V3); filled by <see cref="LandUse.Apply"/>.</summary>
+        public CityLandUse LandUse = new CityLandUse();
+        /// <summary>Grid origin (cell 0,0 corner) and cell size; cells are indexed Row (z) / Col (x).</summary>
+        public float2 GridMin, GridStep;
+        public int GridN;
         /// <summary>What the highway router did on the whole map (empty when not a whole-map plan); logged by the game.</summary>
         public string HighwayNote = "";
 
@@ -272,6 +293,9 @@ namespace Placemaker.Core.City
             float2 S2 = (gMax - gMin) / n;
             if (S <= 1f) return layout;
             stats.CellSizeM = S;
+            layout.GridMin = gMin;
+            layout.GridStep = S2;
+            layout.GridN = n;
 
             int n1 = n + 1;
             var nodes = new List<float2>(n1 * n1 + 64);
@@ -282,13 +306,7 @@ namespace Placemaker.Core.City
             int AddNode(float2 p) { nodes.Add(p); return nodes.Count - 1; }
 
             // line classes: 0..n; wider classes win at a node
-            CityRoadClass ClassOf(int k)
-            {
-                int art = settings.ArtStep;
-                if (art > 0 && k % art == 0) return CityRoadClass.Arterial;
-                if (settings.CollectorEvery > 0 && k % settings.CollectorEvery == 0) return CityRoadClass.Collector;
-                return CityRoadClass.Local;
-            }
+            CityRoadClass ClassOf(int k) => settings.LineClass(k);
             bool EdgePassable(float2 a, float2 b, CityRoadClass cl)
             {
                 float half = settings.WidthOf(cl) * 0.5f + settings.Clearance;
@@ -634,6 +652,7 @@ namespace Placemaker.Core.City
                     StartNode = e.NodeA, EndNode = e.NodeB,
                     Mid = mid,
                     LengthM = e.Length,
+                    GridKind = e.BaseKind, GridI = e.BaseI, GridJ = e.BaseJ,
                 };
                 int ck = ChunkCellAt(mid);
                 edge.Chunk = ck;
@@ -742,6 +761,12 @@ namespace Placemaker.Core.City
             foreach (var e in layout.Roads) e.Chunk = chunkIndex[e.Chunk];
             foreach (var bl in layout.Blocks) bl.Chunk = chunkIndex[bl.Chunk];
             stats.Chunks = layout.Chunks.Count;
+
+            progress?.Invoke(0.94);
+            cancel.ThrowIfCancellationRequested();
+
+            // ── 7. land use: zone kinds per block side / depth band and the zoning strips (V3) ──
+            Placemaker.Core.City.LandUse.Apply(layout);
 
             progress?.Invoke(1.0);
             return layout;

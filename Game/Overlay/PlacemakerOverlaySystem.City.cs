@@ -1,6 +1,7 @@
-// Placemaker — City mode (V2): map preview of a reviewed plan on the existing overlay (GPL-3.0).
+// Placemaker — City mode (V2/V3): map preview of a reviewed plan on the existing overlay (GPL-3.0).
 //
-// Blocks are drawn as a faint blue tint (FilledPreviewSystem, rebuilt only when the plan changes);
+// Blocks are drawn as a faint fill coloured by their land-use family (V3: green homes, blue shops,
+// purple offices, teal mixed, yellow industry, grey reserved), rebuilt only when the plan changes;
 // each planned road is one line coloured by class and width: highway orange, arterial blue,
 // collector green, local grey. Drawn only while the city page shows a reviewed plan.
 
@@ -17,8 +18,19 @@ namespace Placemaker.Game.Overlay
     {
         private int _cityVersion = int.MinValue;
         private CityLayout _cityLayout;
-        private List<float3[]> _cityBlockRings = new List<float3[]>();
-        private long _cityBlockSig;
+        private List<float3[]>[] _cityRings = new List<float3[]>[0];
+        private long[] _citySigs = new long[0];
+
+        private static readonly Color[] CityFamilyColors =
+        {
+            new Color(0.55f, 0.78f, 1f, 0.14f),    // None
+            new Color(0.42f, 0.86f, 0.45f, 0.26f), // Residential
+            new Color(0.38f, 0.62f, 1.00f, 0.26f), // Commercial
+            new Color(0.68f, 0.52f, 1.00f, 0.26f), // Office
+            new Color(0.30f, 0.86f, 0.82f, 0.26f), // Mixed
+            new Color(0.96f, 0.80f, 0.34f, 0.26f), // Industrial
+            new Color(0.85f, 0.87f, 0.90f, 0.14f), // Reserved
+        };
 
         private void DrawCityPreview(OverlayRenderSystem.Buffer buffer, float w)
         {
@@ -30,13 +42,18 @@ namespace Placemaker.Game.Overlay
             {
                 _cityVersion = ver;
                 _cityLayout = layout;
-                _cityBlockRings = new List<float3[]>(layout.Blocks.Count);
+                _cityRings = new List<float3[]>[CityFamilyColors.Length];
+                for (int k = 0; k < _cityRings.Length; k++) _cityRings[k] = new List<float3[]>();
+                _citySigs = new long[_cityRings.Length];
                 var site = layout.Site;
+                var fam = layout.LandUse?.BlockFamily;
                 foreach (var b in layout.Blocks)
                 {
                     var r = b.Ring;
                     float y = site.HeightAt(b.Center) + 0.35f;
-                    _cityBlockRings.Add(new[]
+                    int f = fam != null && b.Index >= 0 && b.Index < fam.Length ? (int)fam[b.Index] : 0;
+                    if (f < 0 || f >= _cityRings.Length) f = 0;
+                    _cityRings[f].Add(new[]
                     {
                         new float3(r[0].x, y, r[0].y),
                         new float3(r[1].x, y, r[1].y),
@@ -44,10 +61,11 @@ namespace Placemaker.Game.Overlay
                         new float3(r[3].x, y, r[3].y),
                     });
                 }
-                _cityBlockSig = FilledPreviewSystem.Signature(_cityBlockRings);
+                for (int k = 0; k < _cityRings.Length; k++) _citySigs[k] = FilledPreviewSystem.Signature(_cityRings[k]);
             }
-            if (_cityBlockRings.Count > 0)
-                _fill.SetLayer("cityBlocks", _cityBlockRings, new Color(0.55f, 0.78f, 1f, 0.14f), -92.5f, _cityBlockSig);
+            for (int k = 0; k < _cityRings.Length; k++)
+                if (_cityRings[k].Count > 0)
+                    _fill.SetLayer("cityBlocks" + k, _cityRings[k], CityFamilyColors[k], -92.5f, _citySigs[k]);
 
             foreach (var e in layout.Roads)
             {

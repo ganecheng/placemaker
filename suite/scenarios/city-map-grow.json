@@ -1,0 +1,27 @@
+{
+  "set": "city-map-grow",
+  "description": "V3 land use and zoning on the whole map: build the connected city (11 chunks, roads + 96k zone cells, highway to the 4 outside road connections), then fast grow for 3 minutes at speed 4 (stable 0 = full duration): buildings, zoned cells, citizens, abandoned/condemned, demand are logged every 5 s; pictures after growth and the zone grid.",
+  "scenarios": [
+    {
+      "id": "city-map-grow",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72 },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "map" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "wait", "timeout": 1800 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "grow", "seconds": 180, "fast": true, "stable": 0 },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-grow-top", "shotMode": "render" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "yaw": 30, "pitch": 50, "fov": 70, "distance": 50000, "shot": "city-map-grow-45", "shotMode": "render" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-grow-zoning", "shotMode": "overlay", "zones": true }
+      ]
+    }
+  ]
+}
