@@ -1,15 +1,14 @@
-// Placemaker — City mode: job progress model (GPL-3.0).
+// Placemaker — City mode: build progress model (GPL-3.0).
 //
-// Pure state machine over one CityJob: stages, the top-level numbers the panel shows (total,
-// done, failed, remaining, percent), per-category item counters, per-block results, elapsed /
-// ETA. The game layer feeds events; the UI only ever sees a snapshot built from this by CityUi.
+// Pure state machine over one CityJob: the units are chunks (superblocks) built one at a time;
+// items (road nets) are the category counters. The game layer feeds events; the UI only sees a
+// snapshot built by CityUi.
 //
 // Invariants (unit-tested):
 //   * Total == Done + Failed + Remaining, always; Total is fixed when the job is created.
-//   * Done, Failed and Planned never go down; Percent only goes up and ends at 1.0.
-//   * A failed block is counted once (Failed) and is never also Done; a block that failed while
-//     planning never appears in the category totals (it planned no items).
-//   * Category items: Skipped == Planned - Built (left out by the game or lost in a failed block).
+//   * Done, Failed and item counters never go down; Percent only goes up and ends at 1.0.
+//   * A failed chunk is counted once (Failed) and is never also Done.
+//   * Category items: Skipped == Planned - Built (left out by the game or lost in a failed chunk).
 
 using System;
 using System.Collections.Generic;
@@ -19,25 +18,22 @@ namespace Placemaker.Core.City
     public enum CityJobStage
     {
         Idle = 0,
-        Preparing = 1,
-        Building = 2,
-        Done = 3,
-        Cancelled = 4,
-        Failed = 5,
+        Building = 1,
+        Done = 2,
+        Cancelled = 3,
+        Failed = 4,
     }
 
-    public enum CityBlockPhase
+    public enum CityChunkPhase
     {
         Waiting = 0,
-        Planning = 1,
-        Ready = 2,
-        Building = 3,
-        Done = 4,
-        Failed = 5,
-        Cancelled = 6,
+        Building = 1,
+        Done = 2,
+        Failed = 3,
+        Cancelled = 4,
     }
 
-    /// <summary>Planned / built / skipped item counts for one category ("roads" in V1).</summary>
+    /// <summary>Planned / built / skipped item counts for one category ("roads" in V2).</summary>
     public sealed class CityCategoryCount
     {
         public string Id = "";
@@ -46,12 +42,12 @@ namespace Placemaker.Core.City
         public int Skipped => Math.Max(0, Planned - Built);
     }
 
-    /// <summary>One block's live phase and, once finished, its result (for the panel's block list).</summary>
-    public sealed class CityBlockResult
+    /// <summary>One chunk's live phase and, once finished, its result (for the panel's chunk list).</summary>
+    public sealed class CityChunkResult
     {
         public int Index;
         public string Id = "";
-        public CityBlockPhase Phase = CityBlockPhase.Waiting;
+        public CityChunkPhase Phase = CityChunkPhase.Waiting;
         public int ItemsPlanned;
         public int ItemsBuilt;
         public int GroupId;
@@ -63,7 +59,7 @@ namespace Placemaker.Core.City
     public sealed class CityProgress
     {
         private readonly CityJob _job;
-        private readonly List<CityBlockResult> _blocks = new List<CityBlockResult>();
+        private readonly List<CityChunkResult> _chunks = new List<CityChunkResult>();
         private readonly List<CityCategoryCount> _categories = new List<CityCategoryCount>();
 
         public CityJob Job => _job;
@@ -74,22 +70,18 @@ namespace Placemaker.Core.City
         public int Failed { get; private set; }
         public int Remaining => Math.Max(0, Total - Done - Failed);
 
-        /// <summary>Blocks whose planning step has finished (ready or failed) — the preparing-stage counter.</summary>
-        public int PlannedCount { get; private set; }
-
-        /// <summary>0..1 over finished blocks (done + failed): monotonic, 1.0 when every block is processed.</summary>
+        /// <summary>0..1 over finished chunks (done + failed): monotonic, 1.0 when every chunk is processed.</summary>
         public double Percent => Total <= 0 ? 1.0 : Math.Min(1.0, (Done + Failed) / (double)Total);
 
         public int CurrentIndex { get; private set; } = -1;
-        /// <summary>0..1 inside the current block (planning or building) as reported by the game.</summary>
+        /// <summary>0..1 inside the current chunk as reported by the build service.</summary>
         public double CurrentFraction { get; private set; }
-        public string CurrentId => CurrentIndex >= 0 && CurrentIndex < _blocks.Count ? _blocks[CurrentIndex].Id : "";
+        public string CurrentId => CurrentIndex >= 0 && CurrentIndex < _chunks.Count ? _chunks[CurrentIndex].Id : "";
 
         public double ElapsedSeconds { get; private set; }
-        /// <summary>Seconds spent in the building stage (the base of the ETA; planning time is excluded).</summary>
         public double BuildElapsedSeconds { get; private set; }
 
-        /// <summary>Estimated seconds left from the average time per finished block; null until one block is finished.</summary>
+        /// <summary>Estimated seconds left from the average time per finished chunk; null until one finished.</summary>
         public double? EtaSeconds
         {
             get
@@ -105,37 +97,35 @@ namespace Placemaker.Core.City
         public string MessageKey { get; private set; } = "";
         public object[] MessageArgs { get; private set; }
 
-        public IReadOnlyList<CityBlockResult> Blocks => _blocks;
+        public IReadOnlyList<CityChunkResult> Chunks => _chunks;
         public IReadOnlyList<CityCategoryCount> Categories => _categories;
 
-        public bool Active => Stage == CityJobStage.Preparing || Stage == CityJobStage.Building;
+        public bool Active => Stage == CityJobStage.Building;
         public bool Finished => Stage == CityJobStage.Done || Stage == CityJobStage.Cancelled || Stage == CityJobStage.Failed;
 
         public CityProgress(CityJob job)
         {
             _job = job ?? throw new ArgumentNullException(nameof(job));
-            foreach (var b in job.Blocks)
-                _blocks.Add(new CityBlockResult { Index = b.Index, Id = b.Id ?? "" });
-            foreach (var c in job.Categories)
-                _categories.Add(new CityCategoryCount { Id = c });
+            foreach (var c in job.Chunks)
+                _chunks.Add(new CityChunkResult { Index = c.Index, Id = c.Id ?? "", ItemsPlanned = Math.Max(0, c.ItemsPlanned) });
+            _categories.Add(new CityCategoryCount { Id = job.CategoryId, Planned = job.TotalItems });
         }
 
         public CityCategoryCount Category(string id)
         {
             if (string.IsNullOrEmpty(id)) return null;
-            for (int i = 0; i < _categories.Count; i++)
-                if (_categories[i].Id == id) return _categories[i];
+            for (int i = 0; i < _categories.Count; i++) if (_categories[i].Id == id) return _categories[i];
             return null;
         }
 
-        private bool Bad(int index) => index < 0 || index >= _blocks.Count;
+        private bool Bad(int index) => index < 0 || index >= _chunks.Count;
 
         // ───────────── transitions ─────────────
 
-        public void Begin()
+        public void BeginBuild()
         {
             if (Stage != CityJobStage.Idle) return;
-            Stage = CityJobStage.Preparing;
+            Stage = CityJobStage.Building;
             ElapsedSeconds = 0;
             BuildElapsedSeconds = 0;
             CurrentIndex = -1;
@@ -146,111 +136,70 @@ namespace Placemaker.Core.City
         {
             if (!Active || !(seconds > 0)) return;
             ElapsedSeconds += seconds;
-            if (Stage == CityJobStage.Building) BuildElapsedSeconds += seconds;
+            BuildElapsedSeconds += seconds;
         }
 
-        public void BeginPlan(int index)
-        {
-            if (Stage != CityJobStage.Preparing || Bad(index)) return;
-            CurrentIndex = index;
-            CurrentFraction = 0;
-            if (_blocks[index].Phase == CityBlockPhase.Waiting) _blocks[index].Phase = CityBlockPhase.Planning;
-        }
-
-        public void UpdatePlanFraction(int index, double fraction)
-        {
-            if (Stage != CityJobStage.Preparing || Bad(index) || index != CurrentIndex) return;
-            CurrentFraction = Math.Max(0, Math.Min(1, fraction));
-        }
-
-        public void PlanDone(int index, int items)
-        {
-            if (Stage != CityJobStage.Preparing || Bad(index)) return;
-            if (_blocks[index].Phase != CityBlockPhase.Planning && _blocks[index].Phase != CityBlockPhase.Waiting) return;
-            items = Math.Max(0, items);
-            _blocks[index].Phase = CityBlockPhase.Ready;
-            _blocks[index].ItemsPlanned = items;
-            var cat = Category(_job.Blocks[index].CategoryId);
-            if (cat != null) cat.Planned += items;
-            PlannedCount++;
-            CurrentIndex = -1;
-            CurrentFraction = 0;
-        }
-
-        public void PlanFailed(int index, string errorKey = "", object[] errorArgs = null)
-        {
-            if (Stage != CityJobStage.Preparing || Bad(index)) return;
-            if (_blocks[index].Phase != CityBlockPhase.Planning && _blocks[index].Phase != CityBlockPhase.Waiting) return;
-            _blocks[index].Phase = CityBlockPhase.Failed;
-            _blocks[index].ErrorKey = errorKey ?? "";
-            _blocks[index].ErrorArgs = errorArgs;
-            Failed++;
-            PlannedCount++;
-            CurrentIndex = -1;
-            CurrentFraction = 0;
-        }
-
-        public void BeginBuild(int index)
+        public void BeginChunk(int index)
         {
             if (Finished || Bad(index)) return;
-            if (Stage == CityJobStage.Preparing) Stage = CityJobStage.Building;
+            if (Stage == CityJobStage.Idle) Stage = CityJobStage.Building;
             if (Stage != CityJobStage.Building) return;
+            var c = _chunks[index];
+            if (c.Phase != CityChunkPhase.Waiting) return;
             CurrentIndex = index;
             CurrentFraction = 0;
-            if (_blocks[index].Phase == CityBlockPhase.Ready || _blocks[index].Phase == CityBlockPhase.Waiting)
-                _blocks[index].Phase = CityBlockPhase.Building;
+            c.Phase = CityChunkPhase.Building;
         }
 
-        public void UpdateBuildFraction(double fraction)
+        public void UpdateChunkFraction(double fraction)
         {
             if (Stage != CityJobStage.Building || CurrentIndex < 0) return;
             CurrentFraction = Math.Max(0, Math.Min(1, fraction));
         }
 
-        public void BlockDone(int index, int groupId, int itemsBuilt, double seconds)
+        public void ChunkDone(int index, int groupId, int itemsBuilt, double seconds)
         {
             if (Finished || Bad(index)) return;
-            var b = _blocks[index];
-            if (b.Phase == CityBlockPhase.Done || b.Phase == CityBlockPhase.Failed || b.Phase == CityBlockPhase.Cancelled) return;
-            b.Phase = CityBlockPhase.Done;
-            b.GroupId = groupId;
-            b.ItemsBuilt = Math.Max(0, Math.Min(b.ItemsPlanned, itemsBuilt));
-            b.Seconds = Math.Max(0, seconds);
+            var c = _chunks[index];
+            if (c.Phase == CityChunkPhase.Done || c.Phase == CityChunkPhase.Failed || c.Phase == CityChunkPhase.Cancelled) return;
+            c.Phase = CityChunkPhase.Done;
+            c.GroupId = groupId;
+            c.ItemsBuilt = Math.Max(0, Math.Min(c.ItemsPlanned, itemsBuilt));
+            c.Seconds = Math.Max(0, seconds);
             Done++;
-            var cat = Category(_job.Blocks[index].CategoryId);
-            if (cat != null) cat.Built += b.ItemsBuilt;
+            var cat = Category(_job.CategoryId);
+            if (cat != null) cat.Built += c.ItemsBuilt;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 
-        public void BlockFailed(int index, string errorKey, object[] errorArgs, double seconds)
+        public void ChunkFailed(int index, string errorKey, object[] errorArgs, double seconds)
         {
             if (Finished || Bad(index)) return;
-            var b = _blocks[index];
-            if (b.Phase == CityBlockPhase.Done || b.Phase == CityBlockPhase.Failed || b.Phase == CityBlockPhase.Cancelled) return;
-            b.Phase = CityBlockPhase.Failed;
-            b.ErrorKey = errorKey ?? "";
-            b.ErrorArgs = errorArgs;
-            b.Seconds = Math.Max(0, seconds);
+            var c = _chunks[index];
+            if (c.Phase == CityChunkPhase.Done || c.Phase == CityChunkPhase.Failed || c.Phase == CityChunkPhase.Cancelled) return;
+            c.Phase = CityChunkPhase.Failed;
+            c.ErrorKey = errorKey ?? "";
+            c.ErrorArgs = errorArgs;
+            c.Seconds = Math.Max(0, seconds);
             Failed++;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 
-        /// <summary>Cancelled while a block is in planning or building: that block is marked cancelled (not failed).</summary>
+        /// <summary>Cancelled while a chunk is being built: that chunk is marked cancelled (not failed).</summary>
         public void CancelCurrent()
         {
             if (Finished) return;
-            if (CurrentIndex >= 0 && CurrentIndex < _blocks.Count)
+            if (CurrentIndex >= 0 && CurrentIndex < _chunks.Count)
             {
-                var b = _blocks[CurrentIndex];
-                if (b.Phase == CityBlockPhase.Planning || b.Phase == CityBlockPhase.Building)
-                    b.Phase = CityBlockPhase.Cancelled;
+                var c = _chunks[CurrentIndex];
+                if (c.Phase == CityChunkPhase.Building) c.Phase = CityChunkPhase.Cancelled;
             }
             Stage = CityJobStage.Cancelled;
             CurrentIndex = -1;
             CurrentFraction = 0;
         }
 
-        /// <summary>All blocks processed: Done (even with failed blocks), or Failed when every block failed.</summary>
+        /// <summary>All chunks processed: Done (even with failed chunks), or Failed when every chunk failed.</summary>
         public void Finish()
         {
             if (Finished) return;
@@ -260,7 +209,7 @@ namespace Placemaker.Core.City
             CurrentFraction = 0;
         }
 
-        /// <summary>The job could not run at all (tools / catalog missing, no recipe, ...).</summary>
+        /// <summary>The job could not run at all (build service missing, nothing planned, ...).</summary>
         public void Abort(string key, params object[] args)
         {
             if (Finished) return;

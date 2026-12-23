@@ -1,0 +1,33 @@
+{
+  "set": "city-map",
+  "description": "V2 city mode on the whole map: cancel a running plan (if it is still running) -> plan -> review the map preview -> build all 36 chunks in the paused game with live progress -> top and 45 degree pictures of the built map.",
+  "scenarios": [
+    {
+      "id": "city-map",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-before", "shotMode": "render" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "map" },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-map-setup", "shotMode": "ui" },
+        { "do": "city", "action": "plancancel" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-map-plan-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-preview-top", "shotMode": "overlay" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "yaw": 30, "pitch": 50, "fov": 70, "distance": 50000, "shot": "city-map-preview-45", "shotMode": "overlay" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "wait", "timeout": 7200 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-map-done-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-built-top", "shotMode": "render" },
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "yaw": 30, "pitch": 50, "fov": 70, "distance": 50000, "shot": "city-map-built-45", "shotMode": "render" },
+        { "do": "city", "action": "back" }
+      ]
+    }
+  ]
+}

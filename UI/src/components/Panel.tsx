@@ -690,9 +690,9 @@ export const PlacemakerPanel = () => {
 
     if (!state.open) return null;
 
-    // City mode (PROTOCOL 24): its own page inside the same panel frame while the player asked for it
-    // or a job is preparing / building.
-    const cityMode = city.view || city.stage === "preparing" || city.stage === "building";
+    // City mode (PROTOCOL 25): its own page inside the same panel frame while the player asked for it
+    // or a plan / build is live.
+    const cityMode = city.view || city.stage === "planning" || city.stage === "building";
 
     // s33: ground paint alone (permanentNeedsAck false) is information, not a gate.
     const ackShown =

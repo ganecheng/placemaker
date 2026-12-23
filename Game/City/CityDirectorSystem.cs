@@ -1,12 +1,14 @@
-// Placemaker — City mode (V1): the director that runs one city job (GPL-3.0).
+// Placemaker — City mode (V2): plan a city layout, review it, build it chunk by chunk (GPL-3.0).
 //
-// A job = a CityJob (V1 demo: one 600 m tile -> 4 blocks, each built with the existing roads
-// recipe). The director:
-//   * switches the sandbox on (all unlocked, unlimited money, all map tiles; docs/CITY-RESEARCH.md §2);
-//   * pauses the simulation and remembers the previous speed (restored on done / cancel / failure);
-//   * plans each block on the PreviewWorker (Composer), counts its items (PlanWork.Flatten);
-//   * builds the blocks one at a time through the existing BuildService, isolating failures;
-//   * keeps CityProgress (Core) current and logs a heartbeat + per-block times in Placemaker.log.
+// V2 flow:
+//   * StartPlanning(): capture the site (main thread), plan CityLayout + chunk plans on the worker
+//     thread with progress; a newer request supersedes the old one; cancelling stops the plan.
+//   * Reviewed plan: the layout drives the map preview (PlacemakerOverlaySystem) and the summary
+//     numbers (roads km by class, blocks, skipped areas, gates, items, chunks).
+//   * StartJob(): switch the sandbox on (all unlocked, unlimited money, all map tiles), pause the
+//     simulation (previous speed restored afterwards), then build one chunk per BuildService run
+//     (loose roads), isolating failed chunks; before a chunk starts its junction ends attach to
+//     roads an earlier chunk already built so the whole network is one connected city.
 //
 // Phase: UIUpdate before PlacemakerUISystem — runs every frame, also while the simulation is paused.
 
@@ -15,15 +17,12 @@ using System.Collections.Generic;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.City;
-using Game.Prefabs;
 using Game.Rendering;
 using Game.Simulation;
 using Placemaker.Core;
-using Placemaker.Core.Build;
 using Placemaker.Core.City;
 using Placemaker.Core.Tool;
 using Placemaker.Game.Build;
-using Placemaker.Game.Preview;
 using Placemaker.Game.Tool;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -33,45 +32,51 @@ namespace Placemaker.Game.City
 {
     public sealed partial class CityDirectorSystem : GameSystemBase, ICityService
     {
+        private enum Mode { Idle, Planning, Planned, Building }
+
         private const double HeartbeatSeconds = 1.0;
-        private const double PlanTimeoutSeconds = 12.0;
-        private const float MapHalfExtent = 7168f;   // 14 336 m map: -7168 .. +7168 (docs/CITY-RESEARCH.md §6)
 
         private CityConfigurationSystem _cityConfig;
         private global::Game.Prefabs.UnlockAllSystem _unlockAll;
         private CitySystem _citySystem;
         private MapTilePurchaseSystem _mapTilePurchase;
         private SimulationSystem _sim;
-        private PlacemakerToolSystem _tool;
-        private SiteCapture _site;
-        private PreviewWorker _worker;
+        private CameraUpdateSystem _camera;
+        private CitySiteCaptureService _citySite;
+        private CityPlanWorker _planWorker;
 
+        private Mode _mode;
         private bool _view;
-        private CityJob _job;
-        private CityProgress _progress;
+        private CityScopeKind _selectedScope = CityScopeKind.SingleTile;
         private int _version;
 
         // planning
-        private readonly Dictionary<int, ComposedPlan> _plans = new Dictionary<int, ComposedPlan>();
-        private readonly Dictionary<int, Recipe> _recipes = new Dictionary<int, Recipe>();
-        private readonly Dictionary<int, AreaShape> _shapes = new Dictionary<int, AreaShape>();
-        private readonly Dictionary<int, int> _planItems = new Dictionary<int, int>();
-        private int _nextPlanIndex;
-        private int _planningIndex = -1;
-        private int _planRevision;
+        private bool _planning;
+        private int _planRequestId;
+        private CityScope _pendingScope;
         private double _planStartedAt;
-        private double _lastPlanMs;
-        private bool _planBusy;
+        private double _siteMs;
+        private CityLayout _layout;
+        private List<CityChunkPlan> _chunkPlans;
+        private int _planChunks;
+        private int _planItems;
+        private double _planMs;
+        private string _planFailureKey = "";
+        private string _messageKey = "";
+        private object[] _messageArgs;
+        private int _previewVersion;
 
         // building
+        private CityJob _job;
+        private CityProgress _progress;
+        private int _nextBuildChunk;
         private int _buildIndex = -1;
         private bool _buildActive;
-        private double _blockStartedAt;
+        private double _chunkStartedAt;
         private bool _cancelPending;
-
-        // simulation speed
         private float _savedSpeed;
         private bool _paused;
+        private int _joinAttaches;
 
         private double _heartbeatAt;
         private double _lastFrameAt;
@@ -79,158 +84,309 @@ namespace Placemaker.Game.City
         // ───────────────────────── ICityService ─────────────────────────
 
         public bool ViewOpen => _view;
-        public bool Busy => _progress != null && _progress.Active;
+        public bool Busy => _mode == Mode.Building && _progress != null && _progress.Active;
+        public bool Planning => _planning;
         public int Version => _version;
+
+        public CityLayout PreviewLayout =>
+            _mode == Mode.Planned && _view && !_planning && _layout != null && _progress == null ? _layout : null;
+
+        public int PreviewVersion => _previewVersion;
 
         public string StateJson()
         {
             try
             {
-                return CityUi.State(_progress, _view,
-                    _cityConfig != null && _cityConfig.unlockAll,
-                    _cityConfig != null && _cityConfig.unlimitedMoney,
-                    _cityConfig != null && _cityConfig.unlockMapTiles,
-                    UiModels.Protocol).ToString();
+                double now = Now();
+                var input = new CityUiInput
+                {
+                    View = _view,
+                    ScopeKind = _selectedScope,
+                    PlanningProgress = _planning ? _planWorker.Progress : 0.0,
+                    PlanningSeconds = _planning ? now - _planStartedAt : 0.0,
+                    PlanningPhase = _planning && _planWorker.Progress >= 0.8f ? "chunks" : "layout",
+                    Plan = _layout?.Stats,
+                    PlanChunks = _planChunks,
+                    PlanItems = _planItems,
+                    PlanMs = _planMs,
+                    PlanCenter = _layout != null ? _layout.Scope.Center : _pendingScope != null ? _pendingScope.Center : float2.zero,
+                    Progress = _progress,
+                    UnlockAll = _cityConfig != null && _cityConfig.unlockAll,
+                    UnlimitedMoney = _cityConfig != null && _cityConfig.unlimitedMoney,
+                    UnlockMapTiles = _cityConfig != null && _cityConfig.unlockMapTiles,
+                };
+                if (_layout != null)
+                {
+                    input.HasScopeCenter = true;
+                    input.ScopeCenter = _layout.Scope.Center;
+                }
+                else if (_pendingScope != null && (_mode == Mode.Planning || _mode == Mode.Idle))
+                {
+                    input.HasScopeCenter = true;
+                    input.ScopeCenter = _pendingScope.Center;
+                }
+                input.Stage = StageString();
+                input.MessageKey = MessageForState();
+                input.MessageArgs = _messageArgs;
+                return CityUi.State(input, UiModels.Protocol).ToString();
             }
             catch (Exception e)
             {
                 Mod.Log.Warn("Placemaker city: state JSON failed: " + e.Message);
-                return "{\"protocol\":" + UiModels.Protocol + ",\"view\":" + (_view ? "true" : "false") + ",\"stage\":\"idle\",\"total\":0,\"done\":0,\"failed\":0,\"remaining\":0,\"percent\":0,\"blocks\":[],\"categories\":[]}";
+                return "{\"protocol\":" + UiModels.Protocol + ",\"view\":" + (_view ? "true" : "false") + ",\"stage\":\"idle\",\"scope\":{\"kind\":\"tile\",\"sizeM\":600}}";
             }
+        }
+
+        private string StageString()
+        {
+            if (_planning) return "planning";
+            if (_progress != null && _progress.Finished) return CityUi.StageId(_progress.Stage);
+            if (_mode == Mode.Building && _progress != null && _progress.Active) return "building";
+            if (_mode == Mode.Planned && _layout != null) return "planned";
+            if (!string.IsNullOrEmpty(_planFailureKey)) return "failed";
+            return "idle";
+        }
+
+        private string MessageForState()
+        {
+            if (_progress != null && _progress.Finished && !string.IsNullOrEmpty(_progress.MessageKey)) return _progress.MessageKey;
+            if (_mode == Mode.Planned && _progress == null && !string.IsNullOrEmpty(_messageKey)) return _messageKey;
+            if (!string.IsNullOrEmpty(_planFailureKey)) return _planFailureKey;
+            return "";
         }
 
         public void SetView(bool open)
         {
             if (_view == open) return;
             _view = open;
+            if (!open && _planning) CancelPlanningInternal();
             Touch();
+        }
+
+        public void SetScope(CityScopeKind kind)
+        {
+            if (Busy) return;
+            if (_selectedScope == kind) return;
+            if (_planning) CancelPlanningInternal();
+            if (_mode == Mode.Planned) ClearPlan();
+            _selectedScope = kind;
+            _messageKey = "";
+            _messageArgs = null;
+            _planFailureKey = "";
+            Touch();
+        }
+
+        private void ClearPlan()
+        {
+            _layout = null;
+            _chunkPlans = null;
+            _job = null;
+            _progress = null;
+            _planChunks = 0;
+            _planItems = 0;
+            _planMs = 0;
+            _mode = Mode.Idle;
+            _previewVersion++;
+        }
+
+        // ───────────────────────── planning ─────────────────────────
+
+        public void StartPlanning()
+        {
+            if (Busy) return;
+            if (_planning)
+            {
+                _planWorker.Cancel();
+                _planRequestId++;
+            }
+            CityScope scope = _selectedScope == CityScopeKind.WholeMap ? CityScope.WholeMap() : CityScope.Of(_selectedScope, CameraCenter());
+            CitySite site;
+            double siteMs;
+            int nets, obstacles, gates;
+            try
+            {
+                site = _citySite.Capture(scope, out siteMs, out nets, out obstacles, out gates);
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Error(e, "Placemaker city: site capture failed");
+                FailPlanning("Placemaker.City.Error.SiteCaptureFailed", e.Message);
+                return;
+            }
+            _planRequestId++;
+            _pendingScope = scope;
+            _planning = true;
+            _mode = Mode.Planning;
+            _view = true;
+            _planStartedAt = Now();
+            _siteMs = siteMs;
+            _layout = null;
+            _chunkPlans = null;
+            _job = null;
+            _progress = null;
+            _planChunks = 0;
+            _planItems = 0;
+            _planMs = 0;
+            _planFailureKey = "";
+            _messageKey = "";
+            _messageArgs = null;
+            _previewVersion++;
+            _planWorker.Start(_planRequestId, scope, site, CityLayoutSettings.For(scope.Kind));
+            Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — site captured in {siteMs:F0} ms: grid {site.NX}x{site.NZ} cell {site.Cell:F0} m, {nets} existing nets, {obstacles} obstacles, {gates} road gates");
+            Touch();
+        }
+
+        public void CancelPlanning()
+        {
+            if (!_planning) return;
+            CancelPlanningInternal();
+        }
+
+        private void CancelPlanningInternal()
+        {
+            if (!_planning) return;
+            _planWorker.Cancel();
+            _planning = false;
+            _planRequestId++;
+            if (_mode == Mode.Planning) _mode = Mode.Idle;
+            Mod.Log.Info("Placemaker city: planning cancelled");
+            Touch();
+        }
+
+        private void FailPlanning(string key, string detail)
+        {
+            _planning = false;
+            _mode = Mode.Idle;
+            _layout = null;
+            _chunkPlans = null;
+            _job = null;
+            _progress = null;
+            _planChunks = 0;
+            _planItems = 0;
+            _planFailureKey = string.IsNullOrEmpty(key) ? "Placemaker.City.Error.PlanFailed" : key;
+            _messageKey = "";
+            Mod.Log.Warn($"Placemaker city: planning failed — {_planFailureKey}{(string.IsNullOrEmpty(detail) ? "" : " (" + detail + ")")}");
+            Touch();
+        }
+
+        private void AdvancePlanning()
+        {
+            var r = _planWorker.TryTake();
+            if (r == null) return;
+            if (r.Id != _planRequestId) return;    // superseded by a newer request
+            _planning = false;
+            if (r.Cancelled)
+            {
+                if (_mode == Mode.Planning) _mode = Mode.Idle;
+                Touch();
+                return;
+            }
+            if (!string.IsNullOrEmpty(r.FailureKey) || r.Layout == null || r.Chunks == null)
+            {
+                FailPlanning(string.IsNullOrEmpty(r.FailureKey) ? "Placemaker.City.Error.PlanFailed" : r.FailureKey, r.FailureDetail);
+                return;
+            }
+            try
+            {
+                var layout = r.Layout;
+                int missing = 0;
+                foreach (CityRoadClass c in new[] { CityRoadClass.Highway, CityRoadClass.Arterial, CityRoadClass.Collector, CityRoadClass.Local })
+                {
+                    bool used = false;
+                    foreach (var e in layout.Roads) if (e.Class == c) { used = true; break; }
+                    if (!used) continue;
+                    string asset = layout.Settings.AssetOf(c);
+                    var prefab = Services.Assets?.Resolve(new AssetRef(asset, layout.Settings.FallbacksOf(c)), "net.road");
+                    if (prefab == null || prefab == Entity.Null)
+                    {
+                        missing++;
+                        Mod.Log.Warn($"Placemaker city: no resolvable prefab for {c} (asset '{asset}' and its fallbacks)");
+                    }
+                }
+                _layout = layout;
+                _chunkPlans = r.Chunks;
+                _planMs = r.Ms;
+                _planChunks = r.Chunks.Count;
+                int items = 0;
+                foreach (var cp in r.Chunks) items += cp.Items;
+                _planItems = items;
+                _mode = Mode.Planned;
+                _planFailureKey = "";
+                _messageKey = "";
+                _previewVersion++;
+                var st = layout.Stats;
+                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks, {_planChunks} chunks, {items} items, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} road classes have no resolvable prefab" : ""));
+                if (!string.IsNullOrEmpty(layout.HighwayNote)) Mod.Log.Info("Placemaker city: highway — " + layout.HighwayNote);
+                Touch();
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Error(e, "Placemaker city: plan result failed");
+                FailPlanning("Placemaker.City.Error.PlanFailed", e.Message);
+            }
+        }
+
+        // ───────────────────────── building ─────────────────────────
+
+        private void Refuse(string key)
+        {
+            _messageKey = key;
+            _messageArgs = null;
+            Mod.Log.Warn("Placemaker city: cannot start the build — " + key);
+            Touch();
+        }
+
+        public bool StartJob()
+        {
+            if (_planning || _mode != Mode.Planned || _layout == null || _chunkPlans == null || _chunkPlans.Count == 0) return false;
+            if (_progress != null && _progress.Active) return false;
+            if (Services.Build == null) { Refuse("Placemaker.City.Error.BuildUnavailable"); return false; }
+            if (Services.Assets == null || !Services.Assets.Ready) { Refuse("Placemaker.City.Error.CatalogNotReady"); return false; }
+            _messageKey = "";
+            _messageArgs = null;
+            var job = CityJob.FromLayout(_layout, _chunkPlans);
+            _job = job;
+            _progress = new CityProgress(job);
+            _progress.BeginBuild();
+            _mode = Mode.Building;
+            _view = true;
+            _nextBuildChunk = 0;
+            _buildIndex = -1;
+            _buildActive = false;
+            _cancelPending = false;
+            _joinAttaches = 0;
+            ApplySandbox();
+            PauseSimulation();
+            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalItems} items, sandbox on, speed {_savedSpeed:F0} -> 0");
+            _heartbeatAt = Now() + HeartbeatSeconds;
+            Touch();
+            return true;
         }
 
         public void CancelJob()
         {
-            if (!Busy) return;
-            if (_cancelPending) return;
+            if (!Busy || _cancelPending) return;
             _cancelPending = true;
-            Mod.Log.Info($"Placemaker city: cancel requested ({StageName()} done {_progress.Done}/{_progress.Total})");
-            if (_progress.Stage == CityJobStage.Preparing)
-            {
-                try { _worker?.Cancel(); } catch (Exception e) { Mod.Log.Warn("Placemaker city: cancel plan failed: " + e.Message); }
-                _planBusy = false;
-                _planningIndex = -1;
-                _progress.CancelCurrent();
-                FinishJob("cancelled");
-                return;
-            }
+            Mod.Log.Info($"Placemaker city: cancel requested (chunks done {_progress.Done}/{_progress.Total})");
             if (_buildActive)
             {
-                try { Services.Build?.Cancel(); } catch (Exception e) { Mod.Log.Warn("Placemaker city: cancel build failed: " + e.Message); }
+                try { Services.Build.Cancel(); } catch (Exception e) { Mod.Log.Warn("Placemaker city: cancel build failed: " + e.Message); }
             }
             else
             {
-                // between blocks: nothing is running, finish at once
                 _progress.CancelCurrent();
                 FinishJob("cancelled");
             }
         }
 
-        // ───────────────────────── lifecycle ─────────────────────────
-
-        [Preserve]
-        protected override void OnCreate()
-        {
-            base.OnCreate();
-            _cityConfig = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
-            _unlockAll = World.GetOrCreateSystemManaged<global::Game.Prefabs.UnlockAllSystem>();
-            _citySystem = World.GetOrCreateSystemManaged<CitySystem>();
-            _mapTilePurchase = World.GetOrCreateSystemManaged<MapTilePurchaseSystem>();
-            _sim = World.GetOrCreateSystemManaged<SimulationSystem>();
-            _tool = World.GetOrCreateSystemManaged<PlacemakerToolSystem>();
-            _site = new SiteCapture(EntityManager, World);
-            _worker = new PreviewWorker { TimeoutSeconds = PlanTimeoutSeconds };
-            Services.City = this;
-        }
-
-        [Preserve]
-        protected override void OnDestroy()
-        {
-            try { _worker?.Dispose(); } catch (Exception) { }
-            if (ReferenceEquals(Services.City, this)) Services.City = null;
-            base.OnDestroy();
-        }
-
-        protected override void OnGamePreload(Purpose purpose, GameMode mode)
-        {
-            base.OnGamePreload(purpose, mode);
-            // The world is being replaced: forget the job, do not touch the simulation / tool systems.
-            try { _worker?.Cancel(); } catch (Exception) { }
-            _job = null;
-            _progress = null;
-            _plans.Clear(); _recipes.Clear(); _shapes.Clear(); _planItems.Clear();
-            _planBusy = false; _planningIndex = -1; _nextPlanIndex = 0;
-            _buildActive = false; _buildIndex = -1; _cancelPending = false;
-            _paused = false;
-            _lastFrameAt = 0;
-            _version++;
-        }
-
-        private void Touch() => _version++;
-
-        // ───────────────────────── start ─────────────────────────
-
-        public bool StartJob()
-        {
-            if (Busy) return false;
-            var job = CityJob.CreateDemo(CityScope.Tile(CameraCenter()));
-            _job = job;
-            _progress = new CityProgress(job);
-            _progress.Begin();
-            _plans.Clear(); _recipes.Clear(); _shapes.Clear(); _planItems.Clear();
-            _nextPlanIndex = 0; _planningIndex = -1; _planBusy = false; _lastPlanMs = 0;
-            _buildActive = false; _buildIndex = -1; _cancelPending = false;
-            _view = true;
-            _version++;
-
-            try { _worker?.Cancel(); } catch (Exception) { }
-            if (Services.Build == null)
-            {
-                AbortJob("Placemaker.City.Error.BuildUnavailable");
-                return false;
-            }
-            if (Services.Assets == null || !Services.Assets.Ready)
-            {
-                AbortJob("Placemaker.City.Error.CatalogNotReady");
-                return false;
-            }
-            if (RecipeFor(0) == null)
-            {
-                AbortJob("Placemaker.City.Error.NoRecipe", CityJob.DemoRecipeId);
-                return false;
-            }
-
-            ApplySandbox();
-            PauseSimulation();
-            Mod.Log.Info($"Placemaker city: job started — tile 600 m at ({job.Scope.Center.x:F0},{job.Scope.Center.y:F0}), {job.Total} blocks, recipe '{CityJob.DemoRecipeId}', sandbox on, speed {_savedSpeed:F0} -> 0");
-            _heartbeatAt = Now() + HeartbeatSeconds;
-            return true;
-        }
-
-        private void AbortJob(string key, params object[] args)
-        {
-            _progress?.Abort(key, args);
-            _view = true;
-            Touch();
-            Mod.Log.Warn("Placemaker city: job refused — " + key);
-        }
-
-        private static double Now() => UnityEngine.Time.realtimeSinceStartup;
+        private double Now() => UnityEngine.Time.realtimeSinceStartupAsDouble;
 
         private float2 CameraCenter()
         {
             float2 c = float2.zero;
             try
             {
-                var cams = World.GetExistingSystemManaged<CameraUpdateSystem>();
-                var p = cams?.gamePlayController;
+                var p = _camera?.gamePlayController;
                 if (p != null)
                 {
                     var v = p.pivot;
@@ -238,8 +394,9 @@ namespace Placemaker.Game.City
                 }
             }
             catch (Exception e) { Mod.Log.Warn("Placemaker city: camera centre failed: " + e.Message); }
-            const float limit = MapHalfExtent - CityScope.TileSizeMeters * 0.5f;
-            return math.clamp(c, new float2(-limit), new float2(-limit) * -1f);
+            float half = CityScope.Of(_selectedScope, float2.zero).SizeMeters * 0.5f;
+            float limit = math.max(0f, CityScope.MapHalfExtent - half);
+            return math.clamp(c, new float2(-limit), new float2(limit));
         }
 
         private void ApplySandbox()
@@ -275,7 +432,6 @@ namespace Placemaker.Game.City
                 _savedSpeed = _sim.selectedSpeed;
                 _sim.selectedSpeed = 0f;
                 _paused = true;
-                _cancelPending = false;
             }
             catch (Exception e) { Mod.Log.Warn("Placemaker city: pause failed: " + e.Message); _paused = false; }
         }
@@ -292,6 +448,54 @@ namespace Placemaker.Game.City
             _paused = false;
         }
 
+        [Preserve]
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            _cityConfig = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+            _unlockAll = World.GetOrCreateSystemManaged<global::Game.Prefabs.UnlockAllSystem>();
+            _citySystem = World.GetOrCreateSystemManaged<CitySystem>();
+            _mapTilePurchase = World.GetOrCreateSystemManaged<MapTilePurchaseSystem>();
+            _sim = World.GetOrCreateSystemManaged<SimulationSystem>();
+            _camera = World.GetExistingSystemManaged<CameraUpdateSystem>();
+            _citySite = new CitySiteCaptureService(EntityManager, World);
+            _planWorker = new CityPlanWorker();
+            Services.City = this;
+        }
+
+        [Preserve]
+        protected override void OnDestroy()
+        {
+            try { _planWorker?.Dispose(); } catch (Exception) { }
+            if (ReferenceEquals(Services.City, this)) Services.City = null;
+            base.OnDestroy();
+        }
+
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            try { _planWorker?.Cancel(); } catch (Exception) { }
+            _planning = false;
+            _mode = Mode.Idle;
+            _layout = null;
+            _chunkPlans = null;
+            _job = null;
+            _progress = null;
+            _planChunks = 0;
+            _planItems = 0;
+            _planFailureKey = "";
+            _messageKey = "";
+            _buildActive = false;
+            _buildIndex = -1;
+            _cancelPending = false;
+            _paused = false;
+            _pendingScope = null;
+            _lastFrameAt = 0;
+            _version++;
+        }
+
+        private void Touch() => _version++;
+
         // ───────────────────────── frame ─────────────────────────
 
         [Preserve]
@@ -300,12 +504,16 @@ namespace Placemaker.Game.City
             double now = Now();
             double dt = _lastFrameAt > 0 ? now - _lastFrameAt : 0.0;
             _lastFrameAt = now;
-            if (_progress == null) return;
+            if (_planning)
+            {
+                AdvancePlanning();
+                return;
+            }
+            if (_mode != Mode.Building || _progress == null) return;
             try
             {
                 if (_progress.Active && dt > 0) _progress.Tick(dt);
-                if (_progress.Stage == CityJobStage.Preparing) AdvancePreparing(now);
-                else if (_progress.Stage == CityJobStage.Building) AdvanceBuilding(now);
+                if (!_progress.Finished) AdvanceBuilding(now);
                 if (_progress.Active && now >= _heartbeatAt)
                 {
                     LogHeartbeat();
@@ -317,7 +525,6 @@ namespace Placemaker.Game.City
                 Mod.Log.Error(e, "Placemaker city: update failed");
                 try
                 {
-                    _worker?.Cancel();
                     if (_buildActive) Services.Build?.Cancel();
                     _progress?.Abort("Placemaker.City.Error.Internal");
                     FinishJob("failed");
@@ -326,168 +533,15 @@ namespace Placemaker.Game.City
             }
         }
 
-        private string StageName()
-        {
-            if (_progress == null) return "idle";
-            return CityUi.StageId(_progress.Stage);
-        }
-
         private void LogHeartbeat()
         {
-            if (_progress == null) return;
             var p = _progress;
+            if (p == null) return;
             var c = p.Categories.Count > 0 ? p.Categories[0] : null;
             string cat = c != null ? $" {c.Id} {c.Built}/{c.Planned}(-{c.Skipped})" : "";
+            string cur = p.CurrentIndex >= 0 ? $" chunk {p.CurrentId}({p.CurrentIndex + 1}/{p.Total}) {p.CurrentFraction * 100:F0}%" : "";
             var eta = p.EtaSeconds;
-            string cur = p.CurrentIndex >= 0 ? $" block {p.CurrentId}({p.CurrentIndex + 1}/{p.Total}) {p.CurrentFraction * 100:F0}%" : "";
-            Mod.Log.Info($"Placemaker city: heartbeat stage={StageName()} done {p.Done}/{p.Total} failed {p.Failed} remaining {p.Remaining} {p.Percent * 100:F0}%{cur}{cat} elapsed {p.ElapsedSeconds:F1}s" + (eta.HasValue ? $" eta {eta.Value:F1}s" : ""));
-        }
-
-        // ───────────────────────── preparing ─────────────────────────
-
-        private Recipe RecipeFor(int index)
-        {
-            if (_job == null || index < 0 || index >= _job.Total) return null;
-            try
-            {
-                var store = _tool?.Recipes;
-                if (store == null) return null;
-                if (store.Entries.Count == 0) _tool.ReloadRecipes();
-                var spec = _job.Blocks[index];
-                uint seed = (uint)(9176 + spec.Index * 7919);
-                return store.Instantiate(spec.RecipeId, seed);
-            }
-            catch (Exception e)
-            {
-                Mod.Log.Warn("Placemaker city: recipe failed: " + e.Message);
-                return null;
-            }
-        }
-
-        private AreaShape ShapeFor(CityBlockSpec b)
-        {
-            float2 min = b.Min, max = b.Max;
-            var pts = new[]
-            {
-                new float2(min.x, min.y), new float2(max.x, min.y), new float2(max.x, max.y), new float2(min.x, max.y),
-            };
-            var ring = new float3[4];
-            for (int i = 0; i < 4; i++) ring[i] = new float3(pts[i].x, _site.SampleHeight(pts[i]), pts[i].y);
-            return new AreaShape { Ring = ring, Source = AreaSource.Drawn };
-        }
-
-        private void AdvancePreparing(double now)
-        {
-            // 1. a finished plan?
-            if (_planningIndex >= 0)
-            {
-                var r = _worker.Pump();
-                if (r != null && r.Revision == _planRevision)
-                {
-                    _planBusy = false;
-                    int idx = _planningIndex;
-                    _planningIndex = -1;
-                    _lastPlanMs = r.Milliseconds;
-                    var block = _job.Blocks[idx];
-                    if (r.FailureKey != null || r.Plan == null || r.Plan.HasErrors)
-                    {
-                        string key = r.FailureKey ?? "Placemaker.Issue.PlanFailed";
-                        object[] args = null;
-                        if (r.Plan != null)
-                        {
-                            foreach (var issue in r.Plan.Issues)
-                            {
-                                if (issue != null && issue.Severity == IssueSeverity.Error && !string.IsNullOrEmpty(issue.Key)) { key = issue.Key; args = issue.Args; break; }
-                            }
-                        }
-                        _progress.PlanFailed(idx, key, args);
-                        Mod.Log.Warn($"Placemaker city: block {block.Id} plan failed ({key}) in {r.Milliseconds:F0} ms");
-                        Touch();
-                    }
-                    else
-                    {
-                        try { Services.Assets?.ResolveAutomatic(r.Plan); } catch (Exception e) { Mod.Log.Warn("Placemaker city: resolve assets: " + e.Message); }
-                        int items = 0;
-                        try { items = PlanWork.Flatten(r.Plan, null).DefinitionCount; } catch (Exception e) { Mod.Log.Warn("Placemaker city: item count: " + e.Message); }
-                        _plans[idx] = r.Plan;
-                        _planItems[idx] = items;
-                        _progress.PlanDone(idx, items);
-                        Mod.Log.Info($"Placemaker city: block {block.Id} planned — {items} items in {r.Milliseconds:F0} ms ({idx + 1}/{_job.Total})");
-                        Touch();
-                    }
-                }
-                else if (_planBusy)
-                {
-                    // coarse estimate for the panel's current-block progress
-                    double exp = _lastPlanMs > 5 ? _lastPlanMs : 120.0;
-                    _progress.UpdatePlanFraction(_planningIndex, Math.Min(0.95, (now - _planStartedAt) * 1000.0 / exp * 0.9));
-                    return;
-                }
-                else return;
-            }
-
-            // 2. next block to plan?
-            if (_nextPlanIndex < _job.Total)
-            {
-                int idx = _nextPlanIndex++;
-                var block = _job.Blocks[idx];
-                var recipe = RecipeFor(idx);
-                if (recipe == null)
-                {
-                    _progress.BeginPlan(idx);
-                    _progress.PlanFailed(idx, "Placemaker.City.Error.NoRecipe", new object[] { block.RecipeId });
-                    Mod.Log.Warn($"Placemaker city: block {block.Id} has no recipe '{block.RecipeId}'");
-                    Touch();
-                    return;
-                }
-                AreaShape shape = ShapeFor(block);
-                SiteContext site;
-                try { _site.Assets(); site = _site.Capture(shape); }
-                catch (Exception e)
-                {
-                    Mod.Log.Warn("Placemaker city: site capture failed: " + e.Message);
-                    site = new SiteContext();
-                }
-                _recipes[idx] = recipe;
-                _shapes[idx] = shape;
-                _progress.BeginPlan(idx);
-                _planRevision++;
-                _planningIndex = idx;
-                _planBusy = true;
-                _planStartedAt = now;
-                try { _worker.Request(_planRevision, recipe, shape, site); }
-                catch (Exception e)
-                {
-                    Mod.Log.Warn("Placemaker city: plan request failed: " + e.Message);
-                    _planBusy = false; _planningIndex = -1;
-                    _progress.PlanFailed(idx, "Placemaker.Issue.PlanFailed", new object[] { e.GetType().Name });
-                }
-                Touch();
-                return;
-            }
-
-            // 3. preparing finished: build the blocks that planned cleanly
-            bool anyReady = false;
-            for (int i = 0; i < _progress.Blocks.Count; i++) if (_progress.Blocks[i].Phase == CityBlockPhase.Ready) { anyReady = true; break; }
-            if (!anyReady)
-            {
-                _progress.Finish();
-                FinishJob(_progress.Stage == CityJobStage.Failed ? "failed" : "done");
-                return;
-            }
-            if (_cancelPending) { _progress.CancelCurrent(); FinishJob("cancelled"); return; }
-            _progress.BeginBuild(NextReadyBlock(-1));
-            if (_progress.CurrentIndex >= 0) StartBuild(_progress.CurrentIndex);
-        }
-
-        // ───────────────────────── building ─────────────────────────
-
-        private int NextReadyBlock(int after)
-        {
-            if (_progress == null) return -1;
-            for (int i = after + 1; i < _progress.Blocks.Count; i++)
-                if (_progress.Blocks[i].Phase == CityBlockPhase.Ready) return i;
-            return -1;
+            Mod.Log.Info($"Placemaker city: heartbeat stage={CityUi.StageId(p.Stage)} chunks {p.Done}/{p.Total} failed {p.Failed} remaining {p.Remaining} {p.Percent * 100:F0}%{cur}{cat} elapsed {p.ElapsedSeconds:F1}s" + (eta.HasValue ? $" eta {eta.Value:F1}s" : ""));
         }
 
         private void AdvanceBuilding(double now)
@@ -499,20 +553,21 @@ namespace Placemaker.Game.City
                     var st = Services.Build.Status;
                     if (st.Phase == BuildPhase.Done)
                     {
-                        CompleteBlock(_buildIndex, st, now);
+                        CompleteChunk(_buildIndex, st, now);
                         _progress.CancelCurrent();
                         FinishJob("cancelled");
                     }
                     else if (st.Phase == BuildPhase.Failed)
                     {
-                        FailBlock(_buildIndex, st.MessageKey, st.MessageArgs, now);
+                        FailChunk(_buildIndex, st.MessageKey, st.MessageArgs, now);
                         _progress.CancelCurrent();
                         FinishJob("cancelled");
                     }
                     else if (st.Phase == BuildPhase.Cancelled || st.Phase == BuildPhase.Idle)
                     {
                         try { Services.Build.Acknowledge(); } catch (Exception) { }
-                        _buildActive = false; _buildIndex = -1;
+                        _buildActive = false;
+                        _buildIndex = -1;
                         _progress.CancelCurrent();
                         FinishJob("cancelled");
                     }
@@ -531,112 +586,174 @@ namespace Placemaker.Game.City
                 switch (st.Phase)
                 {
                     case BuildPhase.Done:
-                        CompleteBlock(_buildIndex, st, now);
+                        CompleteChunk(_buildIndex, st, now);
                         break;
                     case BuildPhase.Failed:
-                        FailBlock(_buildIndex, st.MessageKey, st.MessageArgs, now);
+                        FailChunk(_buildIndex, st.MessageKey, st.MessageArgs, now);
                         break;
                     case BuildPhase.Cancelled:
                         try { Services.Build.Acknowledge(); } catch (Exception) { }
-                        _progress.BlockFailed(_buildIndex, "Placemaker.Build.Cancelled", null, Math.Max(0, now - _blockStartedAt));
-                        _buildActive = false; _buildIndex = -1;
+                        _progress.ChunkFailed(_buildIndex, "Placemaker.Build.Cancelled", null, Math.Max(0, now - _chunkStartedAt));
+                        _buildActive = false;
+                        _buildIndex = -1;
                         Touch();
                         break;
                     case BuildPhase.Idle:
-                        FailBlock(_buildIndex, "Placemaker.City.Error.BuildInterrupted", null, now);
+                        FailChunk(_buildIndex, "Placemaker.City.Error.BuildInterrupted", null, now);
                         break;
                     default:
-                        _progress.UpdateBuildFraction(st.Progress);
+                        _progress.UpdateChunkFraction(st.Progress);
                         break;
                 }
             }
 
             if (_buildActive || _progress.Finished) return;
 
-            int next = NextReadyBlock(_buildIndex);
-            if (next < 0)
+            while (_nextBuildChunk < _job.Total)
             {
-                _progress.Finish();
-                FinishJob(_progress.Stage == CityJobStage.Failed ? "failed" : "done");
-                return;
+                int idx = _nextBuildChunk++;
+                _progress.BeginChunk(idx);
+                if (TryStartChunk(idx))
+                {
+                    _buildActive = true;
+                    _buildIndex = idx;
+                    _chunkStartedAt = Now();
+                    Touch();
+                    return;
+                }
             }
-            _progress.BeginBuild(next);
-            StartBuild(next);
+            _progress.Finish();
+            FinishJob(_progress.Stage == CityJobStage.Failed ? "failed" : "done");
         }
 
-        private void StartBuild(int idx)
+        private int ResolveChunkJoins(CityChunkPlan cp)
         {
-            var block = _job.Blocks[idx];
-            var plan = _plans[idx];
-            var recipe = _recipes[idx];
-            var shape = _shapes[idx];
-            BuildRequest request = new BuildRequest
+            var layers = cp.Plan?.Layers;
+            if (layers == null || layers.Count == 0) return 0;
+            var nets = layers[0].Nets;
+            if (nets == null || cp.EdgeIndices == null || cp.EdgeIndices.Length != nets.Count) return 0;
+            List<CitySiteNet> live = null;
+            int joins = 0;
+            float2 pad = new float2(4f);
+            for (int k = 0; k < nets.Count; k++)
             {
-                Plan = plan,
-                Recipe = recipe?.Clone(),
-                Area = shape,
-                ReplaceGroup = 0,
-            };
+                var net = nets[k];
+                var edge = cp.Edges[k];
+                if (net.StartAttach < 0 && edge.StartNode >= 0)
+                {
+                    if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000);
+                    long hit = NearestRoad(live, net.A.xz, 2.5f);
+                    if (hit >= 0) { net.StartAttach = hit; joins++; }
+                }
+                if (net.EndAttach < 0 && edge.EndNode >= 0)
+                {
+                    if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000);
+                    long hit = NearestRoad(live, net.D.xz, 2.5f);
+                    if (hit >= 0) { net.EndAttach = hit; joins++; }
+                }
+            }
+            _joinAttaches += joins;
+            return joins;
+        }
+
+        private static long NearestRoad(List<CitySiteNet> nets, float2 p, float maxDist)
+        {
+            if (nets == null) return -1;
+            long id = -1;
+            float best = maxDist;
+            foreach (var n in nets)
+            {
+                if (!n.IsRoad) continue;
+                CitySiteCaptureService.NearestOnCubic(n.A, n.B, n.C, n.D, p, out float d, 12);
+                if (d < best) { best = d; id = n.Id; }
+            }
+            return id;
+        }
+
+        private bool TryStartChunk(int idx)
+        {
+            var cp = _chunkPlans[idx];
+            int joins = ResolveChunkJoins(cp);
+            var req = new BuildRequest { Plan = cp.Plan, ReplaceGroup = 0 };
             bool started = false;
-            try { started = Services.Build.Start(request); }
-            catch (Exception e) { Mod.Log.Error(e, "Placemaker city: build start failed"); }
+            try { started = Services.Build.Start(req); }
+            catch (Exception e) { Mod.Log.Error(e, "Placemaker city: chunk build start failed"); }
             if (!started)
             {
                 var st = Services.Build.Status;
                 string key = string.IsNullOrEmpty(st.MessageKey) ? "Placemaker.City.Error.BuildRefused" : st.MessageKey;
-                _progress.BlockFailed(idx, key, st.MessageArgs, 0);
-                _buildActive = false; _buildIndex = -1;
-                Mod.Log.Warn($"Placemaker city: block {block.Id} build refused ({key})");
+                _progress.ChunkFailed(idx, key, st.MessageArgs, 0);
+                Mod.Log.Warn($"Placemaker city: chunk {idx + 1}/{_job.Total} build refused ({key})");
                 Touch();
-                return;
+                return false;
             }
-            _buildIndex = idx;
-            _buildActive = true;
-            _blockStartedAt = Now();
-            Mod.Log.Info($"Placemaker city: building block {block.Id} ({_progress.Done + _progress.Failed + 1}/{_job.Total}) — {_planItems[idx]} items planned");
-            Touch();
+            Mod.Log.Info($"Placemaker city: building chunk {idx + 1}/{_job.Total} — {cp.Items} items, {cp.Edges.Length} roads, bounds ({cp.Min.x:F0},{cp.Min.y:F0})..({cp.Max.x:F0},{cp.Max.y:F0}), joins {joins}");
+            return true;
         }
 
-        private void CompleteBlock(int idx, BuildStatus st, double now)
+        private void CompleteChunk(int idx, BuildStatus st, double now)
         {
-            double sec = Math.Max(0, now - _blockStartedAt);
-            int planned = _planItems.ContainsKey(idx) ? _planItems[idx] : 0;
+            double sec = Math.Max(0, now - _chunkStartedAt);
+            var cp = _chunkPlans[idx];
+            int planned = cp.Items;
             int built = st.Audit != null ? st.Audit.Built : planned;
-            if (built < 0) built = 0;
-            if (built > planned) built = planned;
-            _progress.BlockDone(idx, st.GroupId, built, sec);
+            built = math.clamp(built, 0, planned);
+            _progress.ChunkDone(idx, st.GroupId, built, sec);
             try { Services.Build.Acknowledge(); } catch (Exception) { }
-            _buildActive = false; _buildIndex = -1;
-            var block = _job.Blocks[idx];
-            Mod.Log.Info($"Placemaker city: block {block.Id} built — group {st.GroupId}, items {built}/{planned}, {sec:F2} s; done {_progress.Done}/{_progress.Total}");
+            _buildActive = false;
+            _buildIndex = -1;
+            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} items, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
             Touch();
         }
 
-        private void FailBlock(int idx, string key, object[] args, double now)
+        private void FailChunk(int idx, string key, object[] args, double now)
         {
-            double sec = Math.Max(0, now - _blockStartedAt);
+            double sec = Math.Max(0, now - _chunkStartedAt);
             if (string.IsNullOrEmpty(key)) key = "Placemaker.Build.Failed";
-            _progress.BlockFailed(idx, key, args, sec);
+            _progress.ChunkFailed(idx, key, args, sec);
             try { Services.Build.Acknowledge(); } catch (Exception) { }
-            _buildActive = false; _buildIndex = -1;
-            var block = _job.Blocks[idx];
-            Mod.Log.Warn($"Placemaker city: block {block.Id} FAILED ({key}) after {sec:F2} s — continuing with the next block; failed {_progress.Failed}/{_progress.Total}");
+            _buildActive = false;
+            _buildIndex = -1;
+            Mod.Log.Warn($"Placemaker city: chunk {idx + 1}/{_job.Total} FAILED ({key}) after {sec:F2} s — continuing; failed {_progress.Failed}/{_progress.Total}");
             Touch();
         }
 
         private void FinishJob(string how)
         {
             RestoreSimulation();
+            if (how == "done") VerifyGateLinks();
             var p = _progress;
             if (p != null)
             {
-                Mod.Log.Info($"Placemaker city: job {how} — done {p.Done}/{p.Total}, failed {p.Failed}, remaining {p.Remaining}, elapsed {p.ElapsedSeconds:F1} s" +
-                    (p.Categories.Count > 0 && p.Categories[0] != null ? $", {p.Categories[0].Id} built {p.Categories[0].Built}/{p.Categories[0].Planned}, skipped {p.Categories[0].Skipped}" : ""));
+                var cat = p.Categories.Count > 0 ? p.Categories[0] : null;
+                Mod.Log.Info($"Placemaker city: job {how} — chunks done {p.Done}/{p.Total}, failed {p.Failed}, remaining {p.Remaining}, elapsed {p.ElapsedSeconds:F1} s"
+                    + (cat != null ? $", {cat.Id} items built {cat.Built}/{cat.Planned} (skipped {cat.Skipped})" : "") + $", joins {_joinAttaches}");
             }
             _cancelPending = false;
-            _planBusy = false;
-            _planningIndex = -1;
+            _mode = Mode.Planned;
             Touch();
+        }
+
+        /// <summary>After a full build: count the road outside connections that now have a new road edge beside them.</summary>
+        private void VerifyGateLinks()
+        {
+            try
+            {
+                if (_layout == null) return;
+                int linked = 0, total = 0;
+                foreach (var g in _layout.Site.Gates)
+                {
+                    if (g.AttachId < 0) continue;
+                    total++;
+                    var near = _citySite.QueryNets(g.Point - new float2(12f), g.Point + new float2(12f), 200);
+                    bool ours = false;
+                    foreach (var n in near)
+                        if (n.IsRoad && n.Id != g.AttachId) { ours = true; break; }
+                    if (ours) linked++;
+                }
+                Mod.Log.Info($"Placemaker city: gate links in game — {linked}/{total} road outside connections have a new road beside them (plan attach ids {_layout.Stats.GatesAttached}/{_layout.Stats.Gates})");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: gate link check failed: " + e.Message); }
         }
     }
 }

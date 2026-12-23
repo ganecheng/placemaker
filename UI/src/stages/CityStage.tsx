@@ -1,14 +1,14 @@
-// City mode (V1) panel — setup -> building progress -> summary (PROTOCOL 24, contract: CityState).
-// Shown inside the Placemaker panel frame when the player opens the city page or a job is running.
+// City mode (V2) panel — choose scope -> plan (background) -> review plan -> build -> summary.
+// Shown inside the Placemaker panel frame while the player is on the city page or a plan/build runs.
 import React from "react";
 import classNames from "classnames";
-import { CityBlockView, CityCategoryView, CityState } from "../contract";
-import { act, useCatalog } from "../lib/bindings";
+import { CityBuildView, CityChunkView, CityPlanView, CityScopeKind, CityState } from "../contract";
+import { act } from "../lib/bindings";
 import { useT } from "../lib/l10n";
-import { Btn } from "../components/common";
+import { Btn, Segmented } from "../components/common";
 import s from "./city.module.scss";
 
-/** Seconds -> "m:ss" (the panel's elapsed / ETA clock). */
+/** Seconds -> "m:ss". */
 function clock(seconds: number): string {
     const total = Math.max(0, Math.floor((seconds || 0) + 0.0001));
     const m = Math.floor(total / 60);
@@ -16,243 +16,463 @@ function clock(seconds: number): string {
     return `${m}:${ss < 10 ? "0" : ""}${ss}`;
 }
 
+function num(v: number): string {
+    return Math.round(v || 0).toLocaleString("en-US");
+}
+
+function dec(v: number, digits = 1): string {
+    const k = Math.pow(10, digits);
+    return (Math.round((v || 0) * k) / k).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function scopeSizeM(kind: CityScopeKind): number {
+    return kind === "map" ? 14336 : kind === "region" ? 1800 : 600;
+}
+
 export const CityStage = ({ city }: { city: CityState }) => {
     const { t, tl } = useT();
-    const catalog = useCatalog();
+    const stage = city.stage;
     const plan = city.plan;
-    const recipe = catalog.recipes.find((r) => r.id === plan.recipeId);
-    const recipeName = recipe ? t(recipe.name, plan.recipeId === "roads" ? "Roads" : plan.recipeId) : t("Placemaker.Recipe.Roads", "Roads");
-    const busy = city.stage === "preparing" || city.stage === "building";
-    const done = city.stage === "done" || city.stage === "cancelled" || city.stage === "failed";
+    const build = city.build;
+    const planning = city.planning;
+    const scope = city.scope;
 
-    const phaseLabel = (p: CityBlockView["phase"]): string => {
-        switch (p) {
-            case "planning":
-                return t("Placemaker.UI.City.BlockPhase.planning", "Planning…");
-            case "ready":
-                return t("Placemaker.UI.City.BlockPhase.ready", "Ready");
-            case "building":
-                return t("Placemaker.UI.City.BlockPhase.building", "Building…");
-            case "done":
-                return t("Placemaker.UI.City.BlockPhase.done", "Built");
-            case "failed":
-                return t("Placemaker.UI.City.BlockPhase.failed", "Failed");
-            case "cancelled":
-                return t("Placemaker.UI.City.BlockPhase.cancelled", "Cancelled");
-            default:
-                return t("Placemaker.UI.City.BlockPhase.waiting", "Waiting");
-        }
+    const scopeLabel = (k: CityScopeKind): string =>
+        k === "map"
+            ? t("Placemaker.UI.City.Scope.mapLabel", "Whole map")
+            : k === "region"
+              ? t("Placemaker.UI.City.Scope.regionLabel", "Region")
+              : t("Placemaker.UI.City.Scope.tileLabel", "One tile");
+
+    const km = (v: number): string => t("Placemaker.UI.City.KmValue", "{0} km", [dec(v)]);
+
+    const scopeChooser = (
+        <div className={s.scopeBlock}>
+            <div className={s.scopeLabel}>{t("Placemaker.UI.City.ScopeLabel", "Area to plan")}</div>
+            <Segmented
+                value={scope.kind}
+                stretch
+                testId="city-scope"
+                options={[
+                    { value: "tile", label: t("Placemaker.UI.City.Scope.tile", "One tile"), description: t("Placemaker.UI.City.Scope.tileTip", "600 m square around the current view.") },
+                    { value: "region", label: t("Placemaker.UI.City.Scope.region", "Region"), description: t("Placemaker.UI.City.Scope.regionTip", "1,800 m square around the current view.") },
+                    { value: "map", label: t("Placemaker.UI.City.Scope.map", "Whole map"), description: t("Placemaker.UI.City.Scope.mapTip", "The whole 14.3 km map; highway to the road connections at the map edge.") },
+                ]}
+                onChange={(v) => act.setCityScope(v as CityScopeKind)}
+            />
+            <div className={s.scopeHint} data-testid="city-scope-size">
+                {t("Placemaker.UI.City.ScopeSize", "Selected: {0} × {1} m", [num(scope.sizeM), num(scope.sizeM)])}
+                {scope.kind !== "map" ? " · " + t("Placemaker.UI.City.ScopeCenter", "centred on the current view") : ""}
+            </div>
+        </div>
+    );
+
+    const roadsRow = (p: CityPlanView) => (
+        <>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanRoads", "Roads")}</span>
+                <span className={s.rowValue} data-testid="city-sum-roads">
+                    {km(p.roadKm)}
+                </span>
+            </div>
+            <div className={s.subRow} data-testid="city-sum-roads-by">
+                {t("Placemaker.UI.City.PlanRoadsBy", "highway {0} / arterial {1} / collector {2} / local {3}", [
+                    km(p.highwayKm),
+                    km(p.arterialKm),
+                    km(p.collectorKm),
+                    km(p.localKm),
+                ])}
+            </div>
+        </>
+    );
+
+    const skipText = (p: CityPlanView): string => {
+        if (p.cells <= 0) return t("Placemaker.UI.City.SkippedNone", "nothing skipped");
+        const area =
+            p.skippedAreaM2 >= 1e6
+                ? t("Placemaker.UI.City.AreaKm2", "{0} km²", [dec(p.skippedAreaM2 / 1e6, 2)])
+                : p.skippedAreaM2 >= 1e4
+                  ? t("Placemaker.UI.City.AreaHa", "{0} ha", [dec(p.skippedAreaM2 / 1e4, 1)])
+                  : t("Placemaker.UI.City.AreaM2", "{0} m²", [num(p.skippedAreaM2)]);
+        return t("Placemaker.UI.City.PlanSkippedDetail", "water {0} · steep {1} · obstacle {2} · isolated {3} · highway {4} cells ({5})", [
+            p.skippedWater,
+            p.skippedSteep,
+            p.skippedObstacle,
+            p.skippedIsolated,
+            p.skippedHighway,
+            area,
+        ]);
     };
 
-    const catLabel = (id: string): string => {
-        if (id === "roads") return t("Placemaker.UI.City.Category.roads", "Roads");
-        return t("Placemaker.UI.City.Category." + id, id);
-    };
+    const planCard = (p: CityPlanView) => (
+        <div className={s.card} data-testid="city-plan-summary">
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanScope", "Scope")}</span>
+                <span className={s.rowValue} data-testid="city-sum-scope">
+                    {scopeLabel(p.scopeKind) + " · " + t("Placemaker.UI.City.ScopeValue", "{0} × {1} m", [num(scopeSizeM(p.scopeKind)), num(scopeSizeM(p.scopeKind))])}
+                </span>
+            </div>
+            {p.center ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanCenter", "Centre")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-center">
+                        ({num(p.center[0])}, {num(p.center[1])})
+                    </span>
+                </div>
+            ) : null}
+            {roadsRow(p)}
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanBlocks", "Blocks")}</span>
+                <span className={s.rowValue} data-testid="city-sum-blocks">
+                    {num(p.blocks)}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanChunks", "Build chunks")}</span>
+                <span className={s.rowValue} data-testid="city-sum-chunks">
+                    {num(p.chunks)}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanItems", "Road items")}</span>
+                <span className={s.rowValue} data-testid="city-sum-items">
+                    {t("Placemaker.UI.City.ItemsValue", "{0} items", [num(p.items)])}
+                </span>
+            </div>
+            {typeof p.estimateSeconds === "number" ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanEstimate", "Estimated build")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-estimate">
+                        {t("Placemaker.UI.City.EstimateValue", "about {0} s", [dec(p.estimateSeconds, 1)])}
+                    </span>
+                </div>
+            ) : null}
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanJunctions", "Junctions")}</span>
+                <span className={s.rowValue} data-testid="city-sum-junctions">
+                    {num(p.junctions)}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanSkipped", "Skipped")}</span>
+                <span className={s.rowValueWrap} data-testid="city-sum-skipped">
+                    {skipText(p)}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanGates", "Outside roads")}</span>
+                <span className={classNames(s.rowValue, p.gates > 0 && p.gatesAttached > 0 ? s.good : "")} data-testid="city-sum-gates">
+                    {p.gates <= 0
+                        ? t("Placemaker.UI.City.GatesNone", "none in range")
+                        : t("Placemaker.UI.City.GatesLinked", "{0} / {1} linked", [p.gatesAttached, p.gates])}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanConnected", "Connected")}</span>
+                <span className={classNames(s.rowValue, p.connected ? s.good : s.bad)} data-testid="city-sum-connected">
+                    {p.connected ? t("Placemaker.UI.City.ConnectedYes", "yes — every block reaches the network") : t("Placemaker.UI.City.ConnectedNo", "no — disconnected pieces were dropped")}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanMs", "Planning time")}</span>
+                <span className={s.rowValue} data-testid="city-sum-ms">
+                    {t("Placemaker.UI.City.MsValue", "{0} ms", [num(p.ms)])}
+                </span>
+            </div>
+        </div>
+    );
 
-    const countRow = (
+    const countsRow = (b: CityBuildView) => (
         <div className={s.counts}>
             <div className={s.count}>
                 <span className={s.countLabel}>{t("Placemaker.UI.City.Total", "Total")}</span>
-                <span className={s.countValue} data-testid="city-total">{city.total}</span>
+                <span className={s.countValue} data-testid="city-total">
+                    {b.total}
+                </span>
             </div>
             <div className={s.count}>
                 <span className={s.countLabel}>{t("Placemaker.UI.City.Done", "Built")}</span>
-                <span className={s.countValue} data-testid="city-done">{city.done}</span>
+                <span className={s.countValue} data-testid="city-done">
+                    {b.done}
+                </span>
             </div>
             <div className={s.count}>
                 <span className={s.countLabel}>{t("Placemaker.UI.City.Remaining", "Left")}</span>
-                <span className={s.countValue} data-testid="city-remaining">{city.remaining}</span>
+                <span className={s.countValue} data-testid="city-remaining">
+                    {b.remaining}
+                </span>
             </div>
-            <div className={classNames(s.count, city.failed > 0 ? s.countBad : "")}>
+            <div className={classNames(s.count, b.failed > 0 ? s.countBad : "")}>
                 <span className={s.countLabel}>{t("Placemaker.UI.City.Failed", "Failed")}</span>
-                <span className={s.countValue} data-testid="city-failed">{city.failed}</span>
+                <span className={s.countValue} data-testid="city-failed">
+                    {b.failed}
+                </span>
             </div>
         </div>
     );
 
-    const categoryRow = (c: CityCategoryView) => (
-        <div className={s.row} key={c.id} data-testid={`city-cat-${c.id}`}>
-            <span className={s.rowLabel}>{catLabel(c.id)}</span>
-            <span className={s.rowValue}>
-                {t("Placemaker.UI.City.CatCount", "{0} / {1} built", [c.built, c.planned])}
-                {c.skipped > 0 ? " · " + t("Placemaker.UI.City.CatSkipped", "{0} skipped", [c.skipped]) : ""}
-            </span>
-        </div>
-    );
-
-    const blockRow = (b: CityBlockView) => (
-        <div className={classNames(s.blockRow, b.phase === "failed" ? s.blockBad : b.phase === "done" ? s.blockDone : "")} key={b.index} data-testid={`city-block-${b.id}`}>
-            <span className={s.blockId}>{b.id}</span>
-            <span className={s.blockPhase}>{phaseLabel(b.phase)}</span>
-            <span className={s.blockInfo}>
-                {b.itemsPlanned > 0
-                    ? t("Placemaker.UI.City.BlockItems", "{0} / {1}", [b.itemsBuilt, b.itemsPlanned])
-                    : b.phase === "failed" && b.error
-                      ? tl(b.error)
-                      : ""}
-            </span>
-            <span className={s.blockTime}>{b.seconds ? clock(b.seconds) : ""}</span>
-        </div>
-    );
-
-    // ───────────── setup page (no job yet) ─────────────
-    if (city.stage === "idle") {
-        return (
-            <div className={s.stage} data-testid="city-stage" data-city-stage="idle">
-                <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "Build a city — V1 demo")}</div>
-                <div className={s.text}>
-                    {t(
-                        "Placemaker.UI.City.SetupIntro",
-                        "One 600 m tile is split into 4 blocks; each block is planned and built with the existing roads recipe.",
-                    )}
-                </div>
-                <div className={s.card}>
-                    <div className={s.row}>
-                        <span className={s.rowLabel}>{t("Placemaker.UI.City.Tile", "Tile")}</span>
-                        <span className={s.rowValue}>
-                            {plan.sizeM} × {plan.sizeM} m
-                        </span>
-                    </div>
-                    <div className={s.row}>
-                        <span className={s.rowLabel}>{t("Placemaker.UI.City.Blocks", "Blocks")}</span>
-                        <span className={s.rowValue}>
-                            {plan.blocks} × {plan.blockSizeM} m
-                        </span>
-                    </div>
-                    <div className={s.row}>
-                        <span className={s.rowLabel}>{t("Placemaker.UI.City.Recipe", "Recipe")}</span>
-                        <span className={s.rowValue}>{recipeName}</span>
-                    </div>
-                </div>
-                <div className={s.note}>
-                    {t("Placemaker.UI.City.CenterNote", "The tile is centred on the current view. Move the camera first if you want it elsewhere.")}
-                </div>
-                <div className={s.note}>
-                    {t(
-                        "Placemaker.UI.City.SandboxNote",
-                        "Sandbox is switched on for you: everything unlocked, unlimited money, all map tiles. The game pauses while it builds and returns to its previous speed afterwards.",
-                    )}
-                </div>
-                <div className={s.actions}>
-                    <Btn className={s.actionBtn} variant="solid" icon="building" iconSize={14} label={t("Placemaker.UI.City.Start", "Start building")} onClick={act.cityStart} testId="city-start" />
-                    <Btn className={s.actionBtn} label={t("Placemaker.UI.City.Back", "Back to the area tool")} onClick={() => act.setCityView(false)} testId="city-back" />
-                </div>
+    const catRows = (b: CityBuildView) =>
+        b.categories.map((c) => (
+            <div className={s.row} key={c.id} data-testid={`city-cat-${c.id}`}>
+                <span className={s.rowLabel}>{c.id === "roads" ? t("Placemaker.UI.City.Category.roads", "Roads") : c.id}</span>
+                <span className={s.rowValue}>
+                    {t("Placemaker.UI.City.CatCount", "{0} / {1} built", [c.built, c.planned])}
+                    {c.skipped > 0 ? " · " + t("Placemaker.UI.City.CatSkipped", "{0} skipped", [c.skipped]) : ""}
+                </span>
             </div>
-        );
-    }
+        ));
 
-    // ───────────── building progress / summary ─────────────
-    const stageText =
-        city.stage === "preparing"
-            ? t("Placemaker.UI.City.PhasePreparing", "Planning…")
-            : city.stage === "building"
-              ? t("Placemaker.UI.City.PhaseBuilding", "Building…")
-              : city.stage === "done"
-                ? t("Placemaker.UI.City.ResultDone", "City built")
-                : city.stage === "cancelled"
-                  ? t("Placemaker.UI.City.ResultCancelled", "Cancelled")
-                  : t("Placemaker.UI.City.ResultFailed", "Failed");
+    const timesRow = (b: CityBuildView, live: boolean) => (
+        <div className={s.times}>
+            <span data-testid="city-elapsed">{t("Placemaker.UI.City.Elapsed", "Elapsed {0}", [clock(b.elapsedSeconds)])}</span>
+            {live ? (
+                <span data-testid="city-eta">
+                    {b.etaSeconds != null ? t("Placemaker.UI.City.Eta", "about {0} left", [clock(b.etaSeconds)]) : t("Placemaker.UI.City.EtaEstimating", "estimating…")}
+                </span>
+            ) : null}
+        </div>
+    );
 
-    let currentText = "";
-    if (city.stage === "preparing") {
-        currentText = city.current
-            ? t("Placemaker.UI.City.PreparingBlock", "Planning block {0} ({1} of {2}) · {3}%", [
-                  city.current.id,
-                  city.current.index + 1,
-                  city.total,
-                  Math.round(city.current.progress * 100),
-              ])
-            : t("Placemaker.UI.City.PlannedCount", "{0} of {1} blocks planned", [city.planned, city.total]);
-    } else if (city.stage === "building" && city.current) {
-        currentText = t("Placemaker.UI.City.BuildingBlock", "Building block {0} ({1} of {2}) · {3}%", [
-            city.current.id,
-            city.current.index + 1,
-            city.total,
-            Math.round(city.current.progress * 100),
-        ]);
-    } else if (busy) {
-        currentText = t("Placemaker.UI.City.PlannedCount", "{0} of {1} blocks planned", [city.planned, city.total]);
-    }
+    const chunkPhaseLabel = (phase: CityChunkView["phase"]): string => {
+        switch (phase) {
+            case "building":
+                return t("Placemaker.UI.City.ChunkPhase.building", "Building…");
+            case "done":
+                return t("Placemaker.UI.City.ChunkPhase.done", "Built");
+            case "failed":
+                return t("Placemaker.UI.City.ChunkPhase.failed", "Failed");
+            case "cancelled":
+                return t("Placemaker.UI.City.ChunkPhase.cancelled", "Cancelled");
+            default:
+                return t("Placemaker.UI.City.ChunkPhase.waiting", "Waiting");
+        }
+    };
 
-    const etaText =
-        city.etaSeconds != null
-            ? t("Placemaker.UI.City.Eta", "about {0} left", [clock(city.etaSeconds)])
-            : busy
-              ? t("Placemaker.UI.City.EtaEstimating", "estimating…")
-              : "";
+    const chunkRow = (c: CityChunkView) => (
+        <div
+            className={classNames(s.blockRow, c.phase === "failed" ? s.blockBad : c.phase === "done" ? s.blockDone : "")}
+            key={c.index}
+            data-testid={`city-chunk-${c.id}`}
+        >
+            <span className={s.blockId}>#{c.id}</span>
+            <span className={s.blockPhase}>{chunkPhaseLabel(c.phase)}</span>
+            <span className={s.blockInfo}>{c.itemsPlanned > 0 ? t("Placemaker.UI.City.BlockItems", "{0} / {1}", [c.itemsBuilt, c.itemsPlanned]) : ""}</span>
+            <span className={s.blockTime}>{c.seconds ? clock(c.seconds) : ""}</span>
+        </div>
+    );
+
+    const chunkErrors = (b: CityBuildView) =>
+        b.chunks
+            .filter((c) => c.phase === "failed" && c.error)
+            .map((c) => (
+                <div className={s.blockError} key={`e${c.index}`}>
+                    #{c.id}: {tl(c.error)}
+                </div>
+            ));
+
+    const sandboxNote = (
+        <div className={s.note} data-testid="city-sandbox">
+            {t("Placemaker.UI.City.SandboxOn", "Sandbox on · game paused")}
+            {city.sandbox.unlockAll ? " · " + t("Placemaker.UI.City.SandboxUnlocked", "all unlocked") : ""}
+            {city.sandbox.unlimitedMoney ? " · " + t("Placemaker.UI.City.SandboxMoney", "unlimited money") : ""}
+        </div>
+    );
+
+    const backBtn = (
+        <Btn className={s.actionBtn} label={t("Placemaker.UI.City.Back", "Back to the area tool")} onClick={() => act.setCityView(false)} testId="city-back" />
+    );
+    const planBtn = (solid: boolean, label?: string) => (
+        <Btn
+            className={s.actionBtn}
+            variant={solid ? "solid" : "ghost"}
+            icon={solid ? "building" : undefined}
+            iconSize={14}
+            label={label ?? t("Placemaker.UI.City.Plan", "Plan roads")}
+            onClick={act.cityPlan}
+            testId="city-plan"
+        />
+    );
+
+    const resultTitle =
+        stage === "done"
+            ? t("Placemaker.UI.City.ResultDone", "City built")
+            : stage === "cancelled"
+              ? t("Placemaker.UI.City.ResultCancelled", "Cancelled")
+              : t("Placemaker.UI.City.ResultFailed", "Failed");
 
     return (
-        <div className={s.stage} data-testid="city-stage" data-city-stage={city.stage}>
-            {busy ? (
+        <div className={s.stage} data-testid="city-stage" data-city-stage={stage}>
+            {stage !== "building" ? scopeChooser : null}
+
+            {stage === "idle" ? (
+                <>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V2 road skeleton")}</div>
+                    <div className={s.text}>
+                        {t(
+                            "Placemaker.UI.City.SetupIntro",
+                            "Plan the road skeleton (highway, arterials, collectors, local streets) and the blocks of an area, review the map preview and the numbers, then build. Roads only — land use, utilities and services come in later versions.",
+                        )}
+                    </div>
+                    <div className={s.note}>
+                        {t(
+                            "Placemaker.UI.City.CenterNote",
+                            "Tiles and regions are centred on the current view; the whole map is centred on the map. Move the camera before planning to pick another spot.",
+                        )}
+                    </div>
+                    <div className={s.note}>
+                        {t(
+                            "Placemaker.UI.City.BuildSandboxNote",
+                            "Building starts the sandbox (all unlocked, unlimited money, all map tiles), pauses the game and builds chunk by chunk; the previous game speed comes back afterwards.",
+                        )}
+                    </div>
+                    <div className={s.actions}>
+                        {planBtn(true, t("Placemaker.UI.City.Plan", "Plan roads"))}
+                        {backBtn}
+                    </div>
+                </>
+            ) : null}
+
+            {stage === "planning" ? (
                 <>
                     <div className={s.headRow}>
-                        <div className={s.percent} data-testid="city-percent">
-                            {Math.round(city.percent)}%
+                        <div className={s.percent} data-testid="city-plan-progress">
+                            {Math.round((planning?.progress ?? 0) * 100)}%
                         </div>
-                        <div className={s.phase} data-testid="city-phase">
-                            {stageText}
+                        <div className={s.phase} data-testid="city-plan-phase">
+                            {planning?.phase === "chunks"
+                                ? t("Placemaker.UI.City.PlanningChunks", "Writing the build plans…")
+                                : t("Placemaker.UI.City.PlanningLayout", "Planning roads and blocks…")}
                         </div>
                     </div>
                     <div className={s.bar}>
-                        <div className={s.barFill} style={{ width: `${Math.max(0, Math.min(100, city.percent))}%` }} />
+                        <div className={s.barFill} style={{ width: `${Math.max(0, Math.min(100, (planning?.progress ?? 0) * 100))}%` }} />
                     </div>
-                    {countRow}
-                    <div className={s.current} data-testid="city-current">
-                        {currentText}
+                    <div className={s.times}>
+                        <span data-testid="city-plan-elapsed">{t("Placemaker.UI.City.Elapsed", "Elapsed {0}", [clock(planning?.elapsedSeconds ?? 0)])}</span>
+                    </div>
+                    <div className={s.note}>
+                        {t(
+                            "Placemaker.UI.City.PlanningNote",
+                            "Planning runs in the background. Choosing another area or planning again replaces this request (the latest wins).",
+                        )}
+                    </div>
+                    <div className={s.actions}>
+                        {planBtn(false, t("Placemaker.UI.City.PlanAgain", "Plan again"))}
+                        <Btn className={s.actionBtn} label={t("Placemaker.UI.City.PlanCancel", "Cancel planning")} onClick={act.cityPlanCancel} testId="city-plan-cancel" />
                     </div>
                 </>
-            ) : (
+            ) : null}
+
+            {stage === "planned" ? (
                 <>
-                    <div className={s.title} data-testid="city-result">
-                        {stageText}
+                    <div className={s.title} data-testid="city-plan-title">
+                        {t("Placemaker.UI.City.PlanReady", "Plan ready")}
                     </div>
+                    {plan ? planCard(plan) : null}
                     {city.message ? (
                         <div className={s.error} data-testid="city-message">
                             {tl(city.message)}
                         </div>
                     ) : null}
-                    {countRow}
+                    <div className={s.note}>
+                        {t(
+                            "Placemaker.UI.City.PlanPreviewNote",
+                            "On the map: orange highway, blue arterials, green collectors, grey local streets, blue blocks.",
+                        )}
+                    </div>
+                    <div className={s.actions}>
+                        <Btn
+                            className={s.actionBtn}
+                            variant="solid"
+                            icon="building"
+                            iconSize={14}
+                            label={t("Placemaker.UI.City.Start", "Start building")}
+                            onClick={act.cityStart}
+                            testId="city-start"
+                        />
+                        {planBtn(false, t("Placemaker.UI.City.PlanAgain", "Plan again"))}
+                        {backBtn}
+                    </div>
                 </>
-            )}
-
-            {city.categories.map(categoryRow)}
-
-            <div className={s.times}>
-                <span data-testid="city-elapsed">{t("Placemaker.UI.City.Elapsed", "Elapsed {0}", [clock(city.elapsedSeconds)])}</span>
-                {busy ? <span data-testid="city-eta">{etaText}</span> : null}
-            </div>
-
-            {city.blocks.length > 0 ? (
-                <div className={s.card}>
-                    {city.blocks.map(blockRow)}
-                    {city.blocks
-                        .filter((b) => b.phase === "failed" && b.error)
-                        .map((b) => (
-                            <div className={s.blockError} key={`e${b.index}`}>
-                                {b.id}: {tl(b.error)}
-                            </div>
-                        ))}
-                </div>
             ) : null}
 
-            {busy ? (
+            {stage === "building" && build ? (
                 <>
-                    <div className={s.note} data-testid="city-sandbox">
-                        {t("Placemaker.UI.City.SandboxOn", "Sandbox on · game paused")}
-                        {city.sandbox.unlockAll ? " · " + t("Placemaker.UI.City.SandboxUnlocked", "all unlocked") : ""}
-                        {city.sandbox.unlimitedMoney ? " · " + t("Placemaker.UI.City.SandboxMoney", "unlimited money") : ""}
+                    <div className={s.headRow}>
+                        <div className={s.percent} data-testid="city-percent">
+                            {Math.round(build.percent)}%
+                        </div>
+                        <div className={s.phase} data-testid="city-phase">
+                            {t("Placemaker.UI.City.PhaseBuilding", "Building…")}
+                        </div>
                     </div>
+                    <div className={s.bar}>
+                        <div className={s.barFill} style={{ width: `${Math.max(0, Math.min(100, build.percent))}%` }} />
+                    </div>
+                    {countsRow(build)}
+                    <div className={s.current} data-testid="city-current">
+                        {build.current
+                            ? t("Placemaker.UI.City.BuildingChunk", "Building chunk {0} ({1} of {2}) · {3}%", [
+                                  build.current.id,
+                                  build.current.index + 1,
+                                  build.total,
+                                  Math.round(build.current.progress * 100),
+                              ])
+                            : t("Placemaker.UI.City.BuildDoneCount", "{0} of {1} chunks done", [build.done, build.total])}
+                    </div>
+                    {catRows(build)}
+                    {timesRow(build, true)}
+                    {build.chunks.length <= 8 ? <div className={s.card}>{build.chunks.map(chunkRow)}</div> : null}
+                    {chunkErrors(build)}
+                    {sandboxNote}
                     <div className={s.actions}>
                         <Btn className={s.actionBtn} variant="solid" label={t("Placemaker.UI.City.Cancel", "Cancel")} onClick={act.cityCancel} testId="city-cancel" />
                     </div>
                 </>
             ) : null}
 
-            {done ? (
-                <div className={s.actions}>
-                    <Btn className={s.actionBtn} variant="solid" icon="building" iconSize={14} label={t("Placemaker.UI.City.Again", "Build again")} onClick={act.cityStart} testId="city-start" />
-                    <Btn className={s.actionBtn} label={t("Placemaker.UI.City.Back", "Back to the area tool")} onClick={() => act.setCityView(false)} testId="city-back" />
-                </div>
+            {(stage === "done" || stage === "cancelled" || stage === "failed") && build ? (
+                <>
+                    <div className={s.title} data-testid="city-result">
+                        {resultTitle}
+                    </div>
+                    {city.message ? (
+                        <div className={s.error} data-testid="city-message">
+                            {tl(city.message)}
+                        </div>
+                    ) : null}
+                    {countsRow(build)}
+                    {catRows(build)}
+                    {timesRow(build, false)}
+                    {build.chunks.length <= 8 ? (
+                        <div className={s.card}>{build.chunks.map(chunkRow)}</div>
+                    ) : build.failed > 0 ? (
+                        <div className={s.card}>{build.chunks.filter((c) => c.phase === "failed").map(chunkRow)}</div>
+                    ) : null}
+                    {chunkErrors(build)}
+                    {plan ? planCard(plan) : null}
+                    <div className={s.actions}>
+                        {planBtn(true, t("Placemaker.UI.City.PlanAgain", "Plan again"))}
+                        {backBtn}
+                    </div>
+                </>
+            ) : null}
+
+            {stage === "failed" && !build ? (
+                <>
+                    <div className={s.title} data-testid="city-result">
+                        {t("Placemaker.UI.City.ResultPlanFailed", "Planning failed")}
+                    </div>
+                    {city.message ? (
+                        <div className={s.error} data-testid="city-message">
+                            {tl(city.message)}
+                        </div>
+                    ) : null}
+                    <div className={s.actions}>
+                        {planBtn(true, t("Placemaker.UI.City.PlanAgain", "Plan again"))}
+                        {backBtn}
+                    </div>
+                </>
             ) : null}
         </div>
     );

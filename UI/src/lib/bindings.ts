@@ -10,7 +10,7 @@ import { bindValue, trigger, useValue, ValueBinding } from "cs2/api";
 import {
     AssetLists, Catalog, DesignState, FeatureFit, GROUP, ManagedGroup, Stage, StepView, Summary, ToolState, Triggers, Values,
     AreaMode, BrushShape, SettingValue, BrushRules, BucketWalls, LocText, NetLegendEntry, ResolvedAsset, LegendEntry,
-    CityState, CityStage, CityBlockPhase,
+    CityState, CityStage, CityScopeKind, CityScopeView, CityPlanningView, CityPlanView, CityBuildView, CityChunkPhase,
 } from "../contract";
 
 const LOG = "[Placemaker]";
@@ -293,69 +293,108 @@ export function normalizeManaged(raw: unknown): ManagedGroup | null {
 export const EMPTY_CITY: CityState = {
     view: false,
     stage: "idle",
-    plan: { kind: "tile", sizeM: 600, blocks: 4, blockSizeM: 288, recipeId: "roads" },
-    total: 0,
-    done: 0,
-    failed: 0,
-    remaining: 0,
-    percent: 0,
-    planned: 0,
-    elapsedSeconds: 0,
-    categories: [],
-    blocks: [],
+    scope: { kind: "tile", sizeM: 600 },
     sandbox: { unlockAll: false, unlimitedMoney: false, unlockMapTiles: false },
 };
 
-const CITY_STAGES: CityStage[] = ["idle", "preparing", "building", "done", "cancelled", "failed"];
-const CITY_BLOCK_PHASES: CityBlockPhase[] = ["waiting", "planning", "ready", "building", "done", "failed", "cancelled"];
+const CITY_STAGES: CityStage[] = ["idle", "planning", "planned", "building", "done", "cancelled", "failed"];
+const CITY_CHUNK_PHASES: CityChunkPhase[] = ["waiting", "building", "done", "failed", "cancelled"];
 
-/** PROTOCOL 24: tolerant normaliser — a missing binding or partial payload renders the setup page. */
+function normPoint(v: unknown): [number, number] | undefined {
+    return Array.isArray(v) && v.length >= 2 ? ([Number(v[0]) || 0, Number(v[1]) || 0] as [number, number]) : undefined;
+}
+
+/** PROTOCOL 25: tolerant normaliser — a missing binding or partial payload renders the setup page. */
 export function normalizeCity(raw: unknown): CityState {
     const v = parseJson(raw);
     if (!isObj(v)) return EMPTY_CITY;
-    const p = isObj(v.plan) ? v.plan : {};
-    const plan: CityState["plan"] = {
-        kind: p.kind === "region" || p.kind === "map" ? p.kind : "tile",
-        sizeM: Number(p.sizeM) || EMPTY_CITY.plan.sizeM,
-        blocks: Number(p.blocks) || EMPTY_CITY.plan.blocks,
-        blockSizeM: Number(p.blockSizeM) || EMPTY_CITY.plan.blockSizeM,
-        recipeId: typeof p.recipeId === "string" && p.recipeId ? p.recipeId : EMPTY_CITY.plan.recipeId,
-        center: Array.isArray(p.center) && p.center.length >= 2 ? ([Number(p.center[0]) || 0, Number(p.center[1]) || 0] as [number, number]) : undefined,
+    const sc = isObj(v.scope) ? v.scope : {};
+    const scopeKind: CityScopeKind = sc.kind === "region" || sc.kind === "map" ? sc.kind : "tile";
+    const scope: CityScopeView = {
+        kind: scopeKind,
+        sizeM: Number(sc.sizeM) || (scopeKind === "map" ? 14336 : scopeKind === "region" ? 1800 : 600),
+        center: normPoint(sc.center),
     };
-    const cur = isObj(v.current) ? v.current : null;
+    let planning: CityPlanningView | undefined;
+    if (isObj(v.planning))
+        planning = {
+            progress: Math.max(0, Math.min(1, Number(v.planning.progress) || 0)),
+            elapsedSeconds: Number(v.planning.elapsedSeconds) || 0,
+            phase: v.planning.phase === "chunks" ? "chunks" : "layout",
+        };
+    let plan: CityPlanView | undefined;
+    if (isObj(v.plan)) {
+        const p = v.plan;
+        const pk: CityScopeKind = p.scopeKind === "region" || p.scopeKind === "map" ? p.scopeKind : "tile";
+        plan = {
+            scopeKind: pk,
+            roadKm: Number(p.roadKm) || 0,
+            highwayKm: Number(p.highwayKm) || 0,
+            arterialKm: Number(p.arterialKm) || 0,
+            collectorKm: Number(p.collectorKm) || 0,
+            localKm: Number(p.localKm) || 0,
+            blocks: Number(p.blocks) || 0,
+            chunks: Number(p.chunks) || 0,
+            items: Number(p.items) || 0,
+            estimateSeconds: Number(p.estimateSeconds) || 0,
+            junctions: Number(p.junctions) || 0,
+            gates: Number(p.gates) || 0,
+            gatesAttached: Number(p.gatesAttached) || 0,
+            connected: p.connected === true,
+            skippedWater: Number(p.skippedWater) || 0,
+            skippedSteep: Number(p.skippedSteep) || 0,
+            skippedObstacle: Number(p.skippedObstacle) || 0,
+            skippedIsolated: Number(p.skippedIsolated) || 0,
+            skippedHighway: Number(p.skippedHighway) || 0,
+            skippedAreaM2: Number(p.skippedAreaM2) || 0,
+            areaM2: Number(p.areaM2) || 0,
+            cells: Number(p.cells) || 0,
+            ms: Number(p.ms) || 0,
+            center: normPoint(p.center),
+        };
+    }
+    let build: CityBuildView | undefined;
+    if (isObj(v.build)) {
+        const b = v.build;
+        const cur = isObj(b.current) ? b.current : null;
+        build = {
+            total: Number(b.total) || 0,
+            done: Number(b.done) || 0,
+            failed: Number(b.failed) || 0,
+            remaining: Number(b.remaining) || 0,
+            percent: Math.max(0, Math.min(100, Number(b.percent) || 0)),
+            elapsedSeconds: Number(b.elapsedSeconds) || 0,
+            etaSeconds: typeof b.etaSeconds === "number" && isFinite(b.etaSeconds) ? b.etaSeconds : undefined,
+            current:
+                cur && typeof cur.id === "string"
+                    ? { index: Number(cur.index) || 0, id: String(cur.id), progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)) }
+                    : undefined,
+            categories: arr<any>(b.categories)
+                .filter((c) => isObj(c) && typeof c.id === "string")
+                .map((c) => ({ id: String(c.id), planned: Number(c.planned) || 0, built: Number(c.built) || 0, skipped: Number(c.skipped) || 0 })),
+            chunks: arr<any>(b.chunks)
+                .filter((c) => isObj(c) && typeof c.id === "string")
+                .map((c, i) => ({
+                    index: Number(c.index) || i,
+                    id: String(c.id),
+                    phase: CITY_CHUNK_PHASES.includes(c.phase) ? (c.phase as CityChunkPhase) : "waiting",
+                    itemsPlanned: Number(c.itemsPlanned) || 0,
+                    itemsBuilt: Number(c.itemsBuilt) || 0,
+                    groupId: typeof c.groupId === "number" ? c.groupId : undefined,
+                    seconds: typeof c.seconds === "number" ? c.seconds : undefined,
+                    error: normalizeLoc(c.error),
+                })),
+        };
+    }
     const sand = isObj(v.sandbox) ? v.sandbox : {};
     return {
         protocol: typeof v.protocol === "number" ? v.protocol : undefined,
         view: v.view === true,
         stage: CITY_STAGES.includes(v.stage) ? (v.stage as CityStage) : "idle",
+        scope,
+        planning,
         plan,
-        total: Number(v.total) || 0,
-        done: Number(v.done) || 0,
-        failed: Number(v.failed) || 0,
-        remaining: Number(v.remaining) || 0,
-        percent: Math.max(0, Math.min(100, Number(v.percent) || 0)),
-        planned: Number(v.planned) || 0,
-        current:
-            cur && typeof cur.id === "string"
-                ? { index: Number(cur.index) || 0, id: String(cur.id), progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)) }
-                : undefined,
-        elapsedSeconds: Number(v.elapsedSeconds) || 0,
-        etaSeconds: typeof v.etaSeconds === "number" && isFinite(v.etaSeconds) ? v.etaSeconds : undefined,
-        categories: arr<any>(v.categories)
-            .filter((c) => isObj(c) && typeof c.id === "string")
-            .map((c) => ({ id: String(c.id), planned: Number(c.planned) || 0, built: Number(c.built) || 0, skipped: Number(c.skipped) || 0 })),
-        blocks: arr<any>(v.blocks)
-            .filter((b) => isObj(b) && typeof b.id === "string")
-            .map((b, i) => ({
-                index: Number(b.index) || i,
-                id: String(b.id),
-                phase: CITY_BLOCK_PHASES.includes(b.phase) ? (b.phase as CityBlockPhase) : "waiting",
-                itemsPlanned: Number(b.itemsPlanned) || 0,
-                itemsBuilt: Number(b.itemsBuilt) || 0,
-                groupId: typeof b.groupId === "number" ? b.groupId : undefined,
-                seconds: typeof b.seconds === "number" ? b.seconds : undefined,
-                error: normalizeLoc(b.error),
-            })),
+        build,
         message: normalizeLoc(v.message),
         sandbox: { unlockAll: sand.unlockAll === true, unlimitedMoney: sand.unlimitedMoney === true, unlockMapTiles: sand.unlockMapTiles === true },
     };
@@ -462,11 +501,17 @@ export const act = {
     resetLegend: () => fire(Triggers.resetLegend),
     /** s53: mark on the map where the pieces of one "Left out" reason would have been ("" = none). */
     hoverAudit: (reasonId: string) => fire(Triggers.hoverAudit, reasonId),
-    /** City mode (PROTOCOL 24): show / hide the city page (back to the area tool). */
+    /** City mode (PROTOCOL 25): show / hide the city page (back to the area tool). */
     setCityView: (open: boolean) => fire(Triggers.cityView, open),
-    /** City mode: start a job (V1 demo: one 600 m tile, 4 blocks, roads recipe). */
+    /** City mode: choose the scope (clears a reviewed plan when changed). */
+    setCityScope: (kind: CityScopeKind) => fire(Triggers.cityScope, kind),
+    /** City mode: plan the selected scope (latest request wins). */
+    cityPlan: () => fire(Triggers.cityPlan),
+    /** City mode: cancel the running plan. */
+    cityPlanCancel: () => fire(Triggers.cityPlanCancel),
+    /** City mode: build the reviewed plan (chunks, paused game). */
     cityStart: () => fire(Triggers.cityStart),
-    /** City mode: cancel the running job (blocks already built stay). */
+    /** City mode: cancel the running build (chunks already built stay). */
     cityCancel: () => fire(Triggers.cityCancel),
 };
 

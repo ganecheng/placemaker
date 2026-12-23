@@ -69,7 +69,7 @@ namespace Placemaker.Tests
                      {
                          "Placemaker.City.Error.AllFailed", "Placemaker.City.Error.BuildInterrupted", "Placemaker.City.Error.BuildRefused",
                          "Placemaker.City.Error.BuildUnavailable", "Placemaker.City.Error.CatalogNotReady", "Placemaker.City.Error.Internal",
-                         "Placemaker.City.Error.NoRecipe",
+                         "Placemaker.City.Error.NoRecipe", "Placemaker.City.Error.PlanFailed", "Placemaker.City.Error.SiteCaptureFailed",
                      })
             {
                 Assert.False(en[key].IsNull, "en-US.city.json misses " + key);

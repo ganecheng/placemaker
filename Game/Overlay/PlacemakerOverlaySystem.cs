@@ -93,6 +93,7 @@ namespace Placemaker.Game.Overlay
                     DrawMarkers(buffer, w);
                     DrawErrors(buffer, w);
                 }
+                DrawCityPreview(buffer, w);
                 _fill.EndFrame();
             }
             catch (Exception e)

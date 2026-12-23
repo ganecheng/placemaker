@@ -1,20 +1,43 @@
-// Placemaker — City mode: JSON snapshot of a city job for the UI (contract: UI/src/contract.ts, CityState).
+// Placemaker — City mode: JSON snapshot for the UI (contract: UI/src/contract.ts, CityState, PROTOCOL 25).
 //
-// Built from the pure CityProgress, so the exact field names are unit-tested on net9 without the
-// game; PlacemakerUISystem only gathers the live flags (view, sandbox) and pushes the string.
+// Pure: the director fills a CityUiInput (view, stage, selected scope, planning progress, plan
+// summary, build progress, sandbox flags, message) and this turns it into the binding string.
 
 using System;
 using Placemaker.Core.Tool;
+using Unity.Mathematics;
 
 namespace Placemaker.Core.City
 {
+    public sealed class CityUiInput
+    {
+        public bool View;
+        /// <summary>idle | planning | planned | building | done | cancelled | failed</summary>
+        public string Stage = "idle";
+        public CityScopeKind ScopeKind = CityScopeKind.SingleTile;
+        public float2 ScopeCenter;
+        public bool HasScopeCenter;
+        public double PlanningProgress;
+        public double PlanningSeconds;
+        /// <summary>layout | chunks</summary>
+        public string PlanningPhase = "layout";
+        public CityLayoutStats Plan;
+        public int PlanChunks;
+        public int PlanItems;
+        public double PlanMs;
+        public float2 PlanCenter;
+        public CityProgress Progress;
+        public bool UnlockAll, UnlimitedMoney, UnlockMapTiles;
+        public string MessageKey = "";
+        public object[] MessageArgs;
+    }
+
     public static class CityUi
     {
         public static string StageId(CityJobStage stage)
         {
             switch (stage)
             {
-                case CityJobStage.Preparing: return "preparing";
                 case CityJobStage.Building: return "building";
                 case CityJobStage.Done: return "done";
                 case CityJobStage.Cancelled: return "cancelled";
@@ -23,128 +46,134 @@ namespace Placemaker.Core.City
             }
         }
 
-        public static string BlockPhaseId(CityBlockPhase phase)
+        public static string ChunkPhaseId(CityChunkPhase phase)
         {
             switch (phase)
             {
-                case CityBlockPhase.Planning: return "planning";
-                case CityBlockPhase.Ready: return "ready";
-                case CityBlockPhase.Building: return "building";
-                case CityBlockPhase.Done: return "done";
-                case CityBlockPhase.Failed: return "failed";
-                case CityBlockPhase.Cancelled: return "cancelled";
+                case CityChunkPhase.Building: return "building";
+                case CityChunkPhase.Done: return "done";
+                case CityChunkPhase.Failed: return "failed";
+                case CityChunkPhase.Cancelled: return "cancelled";
                 default: return "waiting";
             }
         }
 
         private static double Round(double v, int digits) => Math.Round(v, digits, MidpointRounding.AwayFromZero);
 
-        private static JsonValue Plan(CityScope scope, bool withCenter, string recipeId, int blocks, float blockSizeM)
+        private static JsonValue Center(float2 center)
         {
-            var plan = JsonValue.Obj()
-                .Set("kind", scope != null && scope.Kind == CityScopeKind.WholeMap ? "map" : scope != null && scope.Kind == CityScopeKind.Region ? "region" : "tile")
-                .Set("sizeM", Round(scope != null ? scope.SizeMeters : CityScope.TileSizeMeters, 0))
-                .Set("blocks", blocks)
-                .Set("blockSizeM", Round(blockSizeM, 0))
-                .Set("recipeId", recipeId ?? "");
-            if (withCenter && scope != null)
-            {
-                var c = JsonValue.Arr();
-                c.Add(JsonValue.Num(Round(scope.Center.x, 1)));
-                c.Add(JsonValue.Num(Round(scope.Center.y, 1)));
-                plan.Set("center", c);
-            }
-            return plan;
+            var c = JsonValue.Arr();
+            c.Add(JsonValue.Num(Round(center.x, 1)));
+            c.Add(JsonValue.Num(Round(center.y, 1)));
+            return c;
         }
 
-        private static JsonValue Sandbox(bool unlockAll, bool unlimitedMoney, bool unlockMapTiles)
-            => JsonValue.Obj()
-                .Set("unlockAll", unlockAll)
-                .Set("unlimitedMoney", unlimitedMoney)
-                .Set("unlockMapTiles", unlockMapTiles);
+        /// <summary>Rough build time for the review page: a base per chunk (BuildService passes) plus a cost per net item (measured ~0.2 s/chunk + 1.5 ms/item on flat land).</summary>
+        public static double EstimateBuildSeconds(int chunks, int items) => Math.Max(0.1, chunks * 0.2 + items * 0.0015);
 
-        private static JsonValue Category(CityCategoryCount c)
-            => JsonValue.Obj()
-                .Set("id", c.Id)
-                .Set("planned", c.Planned)
-                .Set("built", c.Built)
-                .Set("skipped", c.Skipped);
-
-        private static JsonValue Block(CityBlockResult b)
+        private static JsonValue PlanSummary(CityLayoutStats st, int chunks, int items, double ms, float2 center)
         {
             var o = JsonValue.Obj()
-                .Set("index", b.Index)
-                .Set("id", b.Id ?? "")
-                .Set("phase", BlockPhaseId(b.Phase))
-                .Set("itemsPlanned", b.ItemsPlanned)
-                .Set("itemsBuilt", b.ItemsBuilt);
-            if (b.GroupId > 0) o.Set("groupId", b.GroupId);
-            if (b.Seconds > 0) o.Set("seconds", Round(b.Seconds, 2));
-            if (!string.IsNullOrEmpty(b.ErrorKey))
-                o.Set("error", new LocText(b.ErrorKey, b.ErrorArgs).ToJson());
+                .Set("roadKm", Round(st.TotalKm, 2))
+                .Set("highwayKm", Round(st.HighwayKm, 2))
+                .Set("arterialKm", Round(st.ArterialKm, 2))
+                .Set("collectorKm", Round(st.CollectorKm, 2))
+                .Set("localKm", Round(st.LocalKm, 2))
+                .Set("blocks", st.Blocks)
+                .Set("chunks", chunks)
+                .Set("items", items)
+                .Set("estimateSeconds", Round(EstimateBuildSeconds(chunks, items), 1))
+                .Set("junctions", st.Junctions)
+                .Set("gates", st.Gates)
+                .Set("gatesAttached", st.GatesAttached)
+                .Set("connected", st.Connected)
+                .Set("skippedWater", st.SkippedWater)
+                .Set("skippedSteep", st.SkippedSteep)
+                .Set("skippedObstacle", st.SkippedObstacle)
+                .Set("skippedIsolated", st.SkippedIsolated)
+                .Set("skippedHighway", st.SkippedHighway)
+                .Set("skippedAreaM2", Round(st.SkippedAreaM2, 0))
+                .Set("areaM2", Round(st.AreaM2, 0))
+                .Set("cells", st.SkippedCells)
+                .Set("ms", Round(ms, 0))
+                .Set("center", Center(center));
             return o;
         }
 
-        /// <summary>
-        /// Full snapshot. <paramref name="progress"/> null = no job has been started yet (setup page).
-        /// </summary>
-        public static JsonValue State(CityProgress progress, bool view, bool unlockAll, bool unlimitedMoney, bool unlockMapTiles, int protocol)
-        {
-            if (progress == null)
-            {
-                var idle = JsonValue.Obj()
-                    .Set("protocol", protocol)
-                    .Set("view", view)
-                    .Set("stage", "idle")
-                    .Set("plan", Plan(CityScope.Tile(default), false, CityJob.DemoRecipeId, CityJob.DemoBlockCount, CityJob.DemoBlockSizeMeters))
-                    .Set("total", 0)
-                    .Set("done", 0)
-                    .Set("failed", 0)
-                    .Set("remaining", 0)
-                    .Set("percent", 0)
-                    .Set("planned", 0)
-                    .Set("elapsedSeconds", 0);
-                var idleCats = JsonValue.Arr();
-                idleCats.Add(Category(new CityCategoryCount { Id = CityJob.DemoCategoryId }));
-                idle.Set("categories", idleCats);
-                idle.Set("blocks", JsonValue.Arr());
-                idle.Set("sandbox", Sandbox(unlockAll, unlimitedMoney, unlockMapTiles));
-                return idle;
-            }
+        private static JsonValue Category(CityCategoryCount c)
+            => JsonValue.Obj().Set("id", c.Id).Set("planned", c.Planned).Set("built", c.Built).Set("skipped", c.Skipped);
 
-            var job = progress.Job;
-            string recipeId = job.Blocks.Count > 0 ? job.Blocks[0].RecipeId : "";
-            float blockSize = job.Blocks.Count > 0 ? job.Blocks[0].Size.x : CityJob.DemoBlockSizeMeters;
+        private static JsonValue Chunk(CityChunkResult c)
+        {
+            var o = JsonValue.Obj()
+                .Set("index", c.Index)
+                .Set("id", c.Id ?? "")
+                .Set("phase", ChunkPhaseId(c.Phase))
+                .Set("itemsPlanned", c.ItemsPlanned)
+                .Set("itemsBuilt", c.ItemsBuilt);
+            if (c.GroupId > 0) o.Set("groupId", c.GroupId);
+            if (c.Seconds > 0) o.Set("seconds", Round(c.Seconds, 2));
+            if (!string.IsNullOrEmpty(c.ErrorKey)) o.Set("error", new LocText(c.ErrorKey, c.ErrorArgs).ToJson());
+            return o;
+        }
+
+        public static JsonValue State(CityUiInput s, int protocol)
+        {
+            if (s == null) s = new CityUiInput();
             var o = JsonValue.Obj()
                 .Set("protocol", protocol)
-                .Set("view", view)
-                .Set("stage", StageId(progress.Stage))
-                .Set("plan", Plan(job.Scope, progress.Stage != CityJobStage.Idle, recipeId, job.Total, blockSize))
-                .Set("total", progress.Total)
-                .Set("done", progress.Done)
-                .Set("failed", progress.Failed)
-                .Set("remaining", progress.Remaining)
-                .Set("percent", Round(progress.Percent * 100.0, 1))
-                .Set("planned", progress.PlannedCount)
-                .Set("elapsedSeconds", Round(progress.ElapsedSeconds, 1));
-            if (progress.Active && progress.CurrentIndex >= 0)
+                .Set("view", s.View)
+                .Set("stage", string.IsNullOrEmpty(s.Stage) ? "idle" : s.Stage);
+
+            var scope = JsonValue.Obj()
+                .Set("kind", CityScope.KindId(s.ScopeKind))
+                .Set("sizeM", Round(CityScope.Of(s.ScopeKind, s.ScopeCenter).SizeMeters, 0));
+            if (s.HasScopeCenter && s.ScopeKind != CityScopeKind.WholeMap) scope.Set("center", Center(s.ScopeCenter));
+            o.Set("scope", scope);
+
+            if (s.Stage == "planning")
             {
-                o.Set("current", JsonValue.Obj()
-                    .Set("index", progress.CurrentIndex)
-                    .Set("id", progress.CurrentId)
-                    .Set("progress", Round(progress.CurrentFraction, 2)));
+                o.Set("planning", JsonValue.Obj()
+                    .Set("progress", Round(Math.Max(0, Math.Min(1, s.PlanningProgress)), 3))
+                    .Set("elapsedSeconds", Round(s.PlanningSeconds, 1))
+                    .Set("phase", string.IsNullOrEmpty(s.PlanningPhase) ? "layout" : s.PlanningPhase));
             }
-            var eta = progress.EtaSeconds;
-            if (eta.HasValue) o.Set("etaSeconds", Round(eta.Value, 1));
-            var cats = JsonValue.Arr();
-            foreach (var c in progress.Categories) cats.Add(Category(c));
-            o.Set("categories", cats);
-            var blocks = JsonValue.Arr();
-            foreach (var b in progress.Blocks) blocks.Add(Block(b));
-            o.Set("blocks", blocks);
-            if (!string.IsNullOrEmpty(progress.MessageKey))
-                o.Set("message", new LocText(progress.MessageKey, progress.MessageArgs).ToJson());
-            o.Set("sandbox", Sandbox(unlockAll, unlimitedMoney, unlockMapTiles));
+
+            if (s.Plan != null)
+            {
+                var plan = PlanSummary(s.Plan, s.PlanChunks, s.PlanItems, s.PlanMs, s.PlanCenter);
+                plan.Set("scopeKind", CityScope.KindId(s.ScopeKind));
+                o.Set("plan", plan);
+            }
+
+            if (s.Progress != null)
+            {
+                var p = s.Progress;
+                var b = JsonValue.Obj()
+                    .Set("total", p.Total)
+                    .Set("done", p.Done)
+                    .Set("failed", p.Failed)
+                    .Set("remaining", p.Remaining)
+                    .Set("percent", Round(p.Percent * 100.0, 1))
+                    .Set("elapsedSeconds", Round(p.ElapsedSeconds, 1));
+                var eta = p.EtaSeconds;
+                if (eta.HasValue) b.Set("etaSeconds", Round(eta.Value, 1));
+                if (p.Active && p.CurrentIndex >= 0)
+                    b.Set("current", JsonValue.Obj().Set("index", p.CurrentIndex).Set("id", p.CurrentId).Set("progress", Round(p.CurrentFraction, 2)));
+                var cats = JsonValue.Arr();
+                foreach (var c in p.Categories) cats.Add(Category(c));
+                b.Set("categories", cats);
+                var chunks = JsonValue.Arr();
+                foreach (var c in p.Chunks) chunks.Add(Chunk(c));
+                b.Set("chunks", chunks);
+                o.Set("build", b);
+            }
+
+            string messageKey = !string.IsNullOrEmpty(s.MessageKey) ? s.MessageKey : s.Progress != null ? s.Progress.MessageKey : "";
+            object[] messageArgs = !string.IsNullOrEmpty(s.MessageKey) ? s.MessageArgs : s.Progress != null ? s.Progress.MessageArgs : null;
+            if (!string.IsNullOrEmpty(messageKey))
+                o.Set("message", new LocText(messageKey, messageArgs).ToJson());
+            o.Set("sandbox", JsonValue.Obj().Set("unlockAll", s.UnlockAll).Set("unlimitedMoney", s.UnlimitedMoney).Set("unlockMapTiles", s.UnlockMapTiles));
             return o;
         }
     }

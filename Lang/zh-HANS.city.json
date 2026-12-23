@@ -5,5 +5,7 @@
   "Placemaker.City.Error.BuildUnavailable": "建造服务还不可用，请稍后再试。",
   "Placemaker.City.Error.CatalogNotReady": "资产还在加载，请稍后再试。",
   "Placemaker.City.Error.Internal": "建城任务因内部错误停止（见 Placemaker.log）。",
-  "Placemaker.City.Error.NoRecipe": "缺少配方“{0}”，无法规划街区。"
+  "Placemaker.City.Error.NoRecipe": "缺少配方“{0}”，无法规划街区。",
+  "Placemaker.City.Error.PlanFailed": "规划失败，请查看 Placemaker.log 里的原因。",
+  "Placemaker.City.Error.SiteCaptureFailed": "读取场地失败，请查看 Placemaker.log 里的原因。"
 }

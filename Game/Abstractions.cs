@@ -5,6 +5,7 @@
 
 using System.Collections.Generic;
 using Placemaker.Core;
+using Placemaker.Core.City;
 using Unity.Entities;
 using Unity.Mathematics;
 
@@ -123,22 +124,32 @@ namespace Placemaker.Game
         int ResolveAutomatic(ComposedPlan plan);
     }
 
-    // ───────────────────────── City mode (V1) ─────────────────────────
+    // ───────────────────────── City mode (V2) ─────────────────────────
 
     /// <summary>
-    /// City mode service (implemented by Game.City.CityDirectorSystem): the tool asks whether the city page /
-    /// job keeps the panel open, the UI system reads the state JSON and drives the job through these calls.
+    /// City mode service (implemented by Game.City.CityDirectorSystem): the panel asks whether the city page
+    /// keeps the panel open, reads the state JSON and drives planning / building through these calls.
     /// </summary>
     public interface ICityService
     {
-        /// <summary>True while the player is on the city page (setup / progress / summary).</summary>
+        /// <summary>True while the player is on the city page (setup / planning / plan review / build / summary).</summary>
         bool ViewOpen { get; }
-        /// <summary>True while a city job is preparing or building.</summary>
+        /// <summary>True while a city build job is running (blocks other tools from taking the slot).</summary>
         bool Busy { get; }
+        /// <summary>True while the planner is running on the worker thread.</summary>
+        bool Planning { get; }
         /// <summary>Bumped whenever the JSON state may have changed (events; elapsed time is throttled by the UI).</summary>
         int Version { get; }
         string StateJson();
         void SetView(bool open);
+        /// <summary>Scope selection (tile / region / whole map). Clears a reviewed plan when it changes.</summary>
+        void SetScope(CityScopeKind kind);
+        /// <summary>Start planning the selected scope; latest request wins.</summary>
+        void StartPlanning();
+        void CancelPlanning();
+        /// <summary>Planned road layout shown on the map while reviewing (null otherwise).</summary>
+        CityLayout PreviewLayout { get; }
+        int PreviewVersion { get; }
         bool StartJob();
         void CancelJob();
     }

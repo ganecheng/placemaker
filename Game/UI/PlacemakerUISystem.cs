@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using Colossal.UI.Binding;
 using Game.UI;
 using Placemaker.Core;
+using Placemaker.Core.City;
 using Placemaker.Core.Tool;
 using Placemaker.Game.Tool;
 using UnityEngine.Scripting;
@@ -117,8 +118,11 @@ namespace Placemaker.Game.UI
             Trigger<string>("hoverAudit", id => _tool.HoverAudit(id));   // s53: "Left out" reason row hovered ("" = none)
             Trigger<string, bool>("setLegendVisible", (id, on) => _tool.SetLegendVisible(id, on));
             Trigger("resetLegend", () => _tool.ResetLegend());
-            // City mode (V1, PROTOCOL 24)
+            // City mode (V2, PROTOCOL 25)
             Trigger<bool>("cityView", open => { if (_cityDir != null) _cityDir.SetView(open); });
+            Trigger<string>("cityScope", kind => { if (_cityDir != null) _cityDir.SetScope(CityScope.KindOf(kind)); });
+            Trigger("cityPlan", () => { if (_cityDir != null) _cityDir.StartPlanning(); });
+            Trigger("cityPlanCancel", () => { if (_cityDir != null) _cityDir.CancelPlanning(); });
             Trigger("cityStart", () => { if (_cityDir != null) _cityDir.StartJob(); });
             Trigger("cityCancel", () => { if (_cityDir != null) _cityDir.CancelJob(); });
         }
@@ -341,8 +345,9 @@ namespace Placemaker.Game.UI
             int ver = _cityDir.Version;
             bool changed = ver != _cityVersionStamp;
             float now = UnityEngine.Time.realtimeSinceStartup;
-            // Events push at once; while a job runs, elapsed / ETA refresh at most 4 times a second.
-            if (!changed && !(_cityDir.Busy && now - _cityPushAt >= 0.25f) && _frame % 30 != 0) return;
+            bool live = _cityDir.Busy || _cityDir.Planning;
+            // Events push at once; while a job runs or a plan is computed, elapsed / ETA / progress refresh at most 4 times a second.
+            if (!changed && !(live && now - _cityPushAt >= 0.25f) && _frame % 30 != 0) return;
             _cityVersionStamp = ver;
             _cityPushAt = now;
             string json = _cityDir.StateJson();

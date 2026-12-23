@@ -1,4 +1,9 @@
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using Placemaker.Core;
+using Placemaker.Core.Build;
 using Placemaker.Core.City;
 using Placemaker.Core.Tool;
 using Unity.Mathematics;
@@ -8,9 +13,323 @@ namespace Placemaker.Tests
 {
     public class CityTests
     {
-        private static CityJob Job() => CityJob.CreateDemo(CityScope.Tile(new float2(100f, -50f)));
+        // ───────────── helpers ─────────────
 
-        private static void AssertInvariant(CityProgress p)
+        private static CitySite FlatSite(float2 center, float size, float cell = 16f)
+        {
+            float h = size * 0.5f;
+            return CitySite.Create(center - new float2(h), center + new float2(h), cell);
+        }
+
+        private static void Fill(CitySite site, Func<float2, float> height)
+        {
+            for (int j = 0; j < site.NZ; j++)
+                for (int i = 0; i < site.NX; i++)
+                    site.SetHeight(i, j, height(site.NodeAt(i, j)));
+        }
+
+        private static void Water(CitySite site, Func<float2, bool> wet)
+        {
+            for (int j = 0; j < site.NZ; j++)
+                for (int i = 0; i < site.NX; i++)
+                    site.SetWater(i, j, wet(site.NodeAt(i, j)) ? 1.5f : 0f);
+        }
+
+        private static void AssertLayoutInvariants(CityLayout layout)
+        {
+            Assert.NotNull(layout);
+            Assert.All(layout.Roads, e =>
+            {
+                Assert.True(e.LengthM >= 1f);
+                Assert.True(e.Chunk >= 0 && e.Chunk < layout.Chunks.Count, "edge chunk index");
+                Assert.False(string.IsNullOrEmpty(e.Asset));
+            });
+            Assert.All(layout.Blocks, b => Assert.True(b.Chunk >= 0 && b.Chunk < layout.Chunks.Count, "block chunk index"));
+            var st = layout.Stats;
+            Assert.Equal(layout.Roads.Count, st.EdgesHighway + st.EdgesArterial + st.EdgesCollector + st.EdgesLocal);
+            Assert.Equal(layout.Blocks.Count, st.Blocks);
+            Assert.Equal(layout.Chunks.Count, st.Chunks);
+            Assert.True(st.SkippedWater >= 0 && st.SkippedSteep >= 0 && st.SkippedObstacle >= 0 && st.SkippedIsolated >= 0 && st.SkippedHighway >= 0);
+            Assert.Equal(st.SkippedCells * st.CellSizeM * st.CellSizeM, st.SkippedAreaM2, 1);
+        }
+
+        private static string Fingerprint(CityLayout l)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var e in l.Roads)
+                sb.Append(e.Class).Append(':').Append((int)e.A.x).Append(',').Append((int)e.A.z).Append('>').Append((int)e.D.x).Append(',').Append((int)e.D.z).Append(';');
+            return sb.ToString();
+        }
+
+        // ───────────── layout: tile / region / whole map ─────────────
+
+        [Fact]
+        public void TileLayoutBuildsAConnectedSixBySixGrid()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var scope = CityScope.Tile(float2.zero);
+            var layout = CityLayout.Plan(site, scope);
+            AssertLayoutInvariants(layout);
+
+            var st = layout.Stats;
+            Assert.Equal(6, CityLayoutSettings.For(CityScopeKind.SingleTile).LocalCells);
+            Assert.Equal(84, layout.Roads.Count);                 // 2 × 7 lines × 6 segments
+            Assert.Equal(36, st.Blocks);                          // 6 × 6 cells of land
+            Assert.Equal(1, st.Chunks);                           // the whole tile is one chunk
+            Assert.Equal(1, layout.Chunks.Count);
+            Assert.Equal(0, st.EdgesHighway);
+            Assert.Equal(0, st.EdgesArterial);
+            Assert.Equal(36, st.EdgesCollector);                  // lines 0, 3, 6
+            Assert.Equal(48, st.EdgesLocal);
+            Assert.Equal(8_400.0, st.RoadM, 1);                   // 84 × 100 m
+            Assert.Equal(45, st.Junctions);                       // 5×5 degree-4 + 20 boundary degree-3
+            Assert.Equal(0, st.SkippedCells);
+            Assert.Equal(0, st.Gates);
+            Assert.True(st.Connected);
+            Assert.Equal(600 * 600, st.AreaM2);
+            Assert.Equal(100.0, st.CellSizeM, 3);
+            Assert.All(layout.Roads, e => Assert.Equal(0, e.Chunk));
+            Assert.All(layout.Blocks, b => Assert.Equal(0, b.Chunk));
+
+            // deterministic
+            var again = CityLayout.Plan(site, scope);
+            Assert.Equal(Fingerprint(layout), Fingerprint(again));
+            Assert.Equal(st.Blocks, again.Stats.Blocks);
+        }
+
+        [Fact]
+        public void TileChunkPlanCarriesEveryRoadWithExplicitAssets()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            var chunks = CityChunkPlans.Build(layout);
+            Assert.Single(chunks);
+            var cp = chunks[0];
+            Assert.Equal(0, cp.Index);
+            Assert.Equal(84, cp.Edges.Length);
+            Assert.Equal(84, cp.Items);
+            Assert.Equal(84, cp.EdgeIndices.Length);
+            Assert.Equal(8_400f, cp.RoadM, 1);
+            var layer = cp.Plan.Layers[0];
+            Assert.Equal(CityLayout.GeneratorId, layer.GeneratorId);
+            Assert.Equal(84, layer.Nets.Count);
+            foreach (var n in layer.Nets)
+            {
+                Assert.True(n.FollowTerrain);
+                Assert.True(n.Asset.Id == "Small Road" || n.Asset.Id == "Medium Road", "asset " + n.Asset.Id);
+                Assert.True(n.Asset.Fallbacks != null && n.Asset.Fallbacks.Length > 0);
+                Assert.True(n.Role == NetRole.Street || n.Role == NetRole.Avenue);
+            }
+            Assert.Contains(layer.Nets, n => n.Asset.Id == "Medium Road");
+            Assert.Contains(layer.Nets, n => n.Asset.Id == "Small Road" && n.Role == NetRole.Street);
+            // Flatten counts and marks the whole plan loose (ordinary roads, no group)
+            var work = PlanWork.Flatten(cp.Plan, null);
+            Assert.Equal(84, work.DefinitionCount);
+            Assert.True(work.AllLoose);
+            Assert.All(work.Nets, w => Assert.Equal("net.road", w.Category));
+        }
+
+        [Fact]
+        public void RegionLayoutHasFourChunksAndHierarchySpacing()
+        {
+            var site = FlatSite(new float2(1000f, 2000f), 1800f, 16f);
+            var layout = CityLayout.Plan(site, CityScope.Region(new float2(1000f, 2000f)));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.Equal(312, layout.Roads.Count);                // 2 × 13 lines × 12 segments
+            Assert.Equal(144, st.Blocks);                         // 12 × 12
+            Assert.Equal(4, st.Chunks);
+            Assert.Equal(4, layout.Chunks.Count);
+            Assert.Equal(96, st.EdgesArterial);                   // lines 0,4,8,12
+            Assert.Equal(72, st.EdgesCollector);                  // lines 2,6,10
+            Assert.Equal(144, st.EdgesLocal);
+            Assert.Equal(46_800.0, st.RoadM, 1);                  // 312 × 150 m
+            Assert.True(st.Connected);
+            Assert.All(layout.Chunks, c => Assert.True(c.EdgeCount > 0));
+            Assert.Equal(layout.Roads.Count, layout.Chunks.Sum(c => c.EdgeCount));
+
+            var plans = CityChunkPlans.Build(layout);
+            Assert.Equal(4, plans.Count);
+            Assert.Equal(312, plans.Sum(p => p.Items));
+            Assert.All(plans, p => Assert.InRange(p.Items, 72, 84));
+            foreach (var p in plans)
+            {
+                Assert.InRange(p.Center.x, 1000f - 900f, 1000f + 900f);
+                Assert.InRange(p.Center.y, 2000f - 900f, 2000f + 900f);
+            }
+            var job = CityJob.FromLayout(layout, plans);
+            Assert.Equal(4, job.Total);
+            Assert.Equal(312, job.TotalItems);
+            Assert.Equal(new[] { "1", "2", "3", "4" }, job.Chunks.Select(c => c.Id));
+            Assert.Equal(CityScopeKind.Region, job.Scope.Kind);
+        }
+
+        [Fact]
+        public void WholeMapLayoutConnectsGatesWithHighwayAndBuildsInThirtySixChunks()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            var rect = CityScope.WholeMap().Bounds;
+            site.Gates.Add(new CityGate { Name = "E-south", Point = new float2(rect.Max.x + 4f, -999f), AttachId = 101 });
+            site.Gates.Add(new CityGate { Name = "E-north", Point = new float2(rect.Max.x + 1f, -979f), AttachId = 102 });
+            site.Gates.Add(new CityGate { Name = "W-south", Point = new float2(rect.Min.x - 6f, -2831f), AttachId = 103 });
+            site.Gates.Add(new CityGate { Name = "W-north", Point = new float2(rect.Min.x - 4f, -2811f), AttachId = 104 });
+
+            var sw = Stopwatch.StartNew();
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            sw.Stop();
+            AssertLayoutInvariants(layout);
+            Assert.True(sw.ElapsedMilliseconds < 15_000, "map layout took " + sw.ElapsedMilliseconds + " ms");
+            var st = layout.Stats;
+
+            Assert.Equal(4, st.Gates);
+            Assert.Equal(4, st.GatesAttached);
+            Assert.Equal(36, st.Chunks);
+            Assert.Equal(36, layout.Chunks.Count);
+            Assert.True(st.EdgesHighway >= 20, "highway edges " + st.EdgesHighway);
+            Assert.True(st.RoadMHighway >= 25_000.0, "highway m " + st.RoadMHighway);
+            Assert.True(st.EdgesArterial > 1_700, "arterial edges " + st.EdgesArterial);
+            Assert.True(st.EdgesCollector > 3_000, "collector edges " + st.EdgesCollector);
+            Assert.True(st.Blocks > 4_000, "blocks " + st.Blocks);
+            Assert.True(st.SkippedHighway > 0);
+            Assert.True(st.Connected);
+            Assert.Equal(0, st.SkippedWater);
+            Assert.Equal(0, st.SkippedSteep);
+            // each gate attach id sits on exactly one highway end
+            var attaches = layout.Roads.SelectMany(e => new[] { e.StartAttach, e.EndAttach }).Where(a => a >= 0).ToList();
+            foreach (long id in new long[] { 101, 102, 103, 104 }) Assert.Equal(1, attaches.Count(a => a == id));
+            Assert.All(layout.Chunks, c => Assert.True(c.EdgeCount > 0));
+
+            var plans = CityChunkPlans.Build(layout);
+            Assert.Equal(36, plans.Count);
+            Assert.Equal(layout.Roads.Count, plans.Sum(p => p.Items));
+            var job = CityJob.FromLayout(layout, plans);
+            Assert.Equal(36, job.Total);
+            Assert.Equal(layout.Roads.Count, job.TotalItems);
+
+            // deterministic
+            var again = CityLayout.Plan(site, CityScope.WholeMap());
+            Assert.Equal(st.RoadM, again.Stats.RoadM, 3);
+            Assert.Equal(st.EdgesHighway, again.Stats.EdgesHighway);
+            Assert.Equal(st.GatesAttached, again.Stats.GatesAttached);
+            Assert.Equal(Fingerprint(layout), Fingerprint(again));
+        }
+
+        // ───────────── clipping: water / steep / obstacles / existing nets ─────────────
+
+        [Fact]
+        public void WaterCellsAndRoadsOverWaterAreSkipped()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            Water(site, p => p.x < -100f && p.y < -100f);          // a pond in the south-west corner
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.Equal(4, st.SkippedWater);
+            Assert.Equal(32, layout.Blocks.Count);
+            Assert.True(st.Connected);
+            // no kept road sample sits in water
+            foreach (var e in layout.Roads)
+                for (int k = 0; k <= 8; k++)
+                {
+                    float2 p = math.lerp(e.A.xz, e.D.xz, k / 8f);
+                    Assert.True(site.WaterAt(p) <= 0.26f, $"road in water at {p}");
+                }
+        }
+
+        [Fact]
+        public void RiverSplitsTheGridAndTheDisconnectedSideIsDropped()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            Water(site, p => math.abs(p.x) <= 40f);                // river straight through the tile
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.True(st.SkippedWater >= 4);
+            Assert.True(st.ComponentsDropped >= 1);
+            Assert.True(st.IsolatedEdgesDropped > 0);
+            Assert.True(st.SkippedIsolated > 0);
+            Assert.True(st.Blocks > 0 && st.Blocks < 36);
+            Assert.True(st.Connected);                             // everything kept is one reachable component
+            // kept roads sit on one side only
+            Assert.True(layout.Roads.All(e => e.Mid.x < -40f) || layout.Roads.All(e => e.Mid.x > 40f));
+        }
+
+        [Fact]
+        public void SteepRampCellsAndRoadsAreSkipped()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            Fill(site, p => 0.5f * math.clamp(p.x, -100f, 100f));  // 50% ramp across the middle
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.True(st.SkippedSteep >= 6, "steep cells " + st.SkippedSteep);
+            Assert.True(layout.Blocks.Count > 0 && layout.Blocks.Count < 36);
+            Assert.True(st.Connected);
+            // no kept road sample sits on the ramp
+            foreach (var e in layout.Roads)
+                for (int k = 0; k <= 8; k++)
+                {
+                    float2 p = math.lerp(e.A.xz, e.D.xz, k / 8f);
+                    Assert.True(site.SlopeAt(p) <= 0.086f, $"road on steep ground at {p} gradient {site.SlopeAt(p)}");
+                }
+        }
+
+        [Fact]
+        public void ObstacleFootprintSkipsItsBlockButKeepsTheGridConnected()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            site.Obstacles.Add(new CitySiteQuad
+            {
+                A = new float2(130f, 130f), B = new float2(170f, 130f), C = new float2(170f, 170f), D = new float2(130f, 170f),
+            });
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.Equal(1, st.SkippedObstacle);
+            Assert.Equal(35, layout.Blocks.Count);
+            Assert.Equal(84, layout.Roads.Count);
+            Assert.True(st.Connected);
+        }
+
+        [Fact]
+        public void ExistingRoadKeepsNewRoadsClear()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            site.Nets.Add(new CitySiteNet
+            {
+                Id = 77,
+                A = new float3(0f, 0f, 150f), B = new float3(150f, 0f, 150f), C = new float3(300f, 0f, 150f), D = new float3(450f, 0f, 150f),
+                Width = 12f, IsRoad = true,
+            });
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.Equal(3, st.SkippedObstacle);
+            Assert.Equal(33, layout.Blocks.Count);
+            Assert.True(st.Connected);
+            // no kept road within its half width + clearance of the existing net
+            foreach (var e in layout.Roads)
+            {
+                for (int k = 0; k <= 20; k++)
+                {
+                    float2 p = math.lerp(e.A.xz, e.D.xz, k / 20f);
+                    if (p.x >= 0f && p.x <= 450f)
+                        Assert.True(math.abs(p.y - 150f) > e.Width * 0.5f + 2.5f - 1.02f, $"road {e.Index} at {p} overlaps the existing road");
+                }
+            }
+        }
+
+        // ───────────── job / progress / UI model ─────────────
+
+        private static CityJob FakeJob(int chunks = 4, int items = 10)
+        {
+            var specs = new List<CityChunkSpec>();
+            for (int i = 0; i < chunks; i++)
+                specs.Add(new CityChunkSpec { Index = i, Id = (i + 1).ToString(), ItemsPlanned = items, Center = new float2(i * 900f, 0f) });
+            return new CityJob(CityScope.Region(new float2(0f, 0f)), specs);
+        }
+
+        private static void AssertProgressInvariants(CityProgress p)
         {
             Assert.Equal(p.Total, p.Done + p.Failed + p.Remaining);
             Assert.InRange(p.Percent, 0.0, 1.0);
@@ -21,319 +340,232 @@ namespace Placemaker.Tests
             }
         }
 
-        // ───────────── job / scope ─────────────
-
-        [Fact]
-        public void DemoJobSplitsTileIntoFourBlocksWithGap()
-        {
-            var scope = CityScope.Tile(new float2(100f, -50f));
-            var job = CityJob.CreateDemo(scope);
-            Assert.Equal(4, job.Total);
-            Assert.Equal(new[] { "A", "B", "C", "D" }, new[] { job.Blocks[0].Id, job.Blocks[1].Id, job.Blocks[2].Id, job.Blocks[3].Id });
-            Assert.Equal(new[] { "roads" }, job.Categories);
-            var tile = scope.Bounds;
-            for (int i = 0; i < job.Blocks.Count; i++)
-            {
-                var b = job.Blocks[i];
-                Assert.Equal(i, b.Index);
-                Assert.Equal("roads", b.RecipeId);
-                Assert.Equal("roads", b.CategoryId);
-                Assert.Equal(288f, b.Size.x, 3);
-                Assert.Equal(b.Size.x, b.Size.y, 3);
-                Assert.True(b.Min.x >= tile.Min.x - 1e-3f && b.Max.x <= tile.Max.x + 1e-3f);
-                Assert.True(b.Min.y >= tile.Min.y - 1e-3f && b.Max.y <= tile.Max.y + 1e-3f);
-            }
-            // neighbours keep the 24 m gap (no shared border -> no overlapping perimeter roads)
-            Assert.Equal(24f, job.Blocks[1].Min.x - job.Blocks[0].Max.x, 3);
-            Assert.Equal(24f, job.Blocks[2].Min.y - job.Blocks[0].Max.y, 3);
-            Assert.Equal(24f, job.Blocks[3].Min.x - job.Blocks[2].Max.x, 3);
-            // centred on the scope centre
-            Assert.Equal(scope.Center.x, (job.Blocks[0].Center.x + job.Blocks[3].Center.x) * 0.5f, 3);
-            Assert.Equal(scope.Center.y, (job.Blocks[0].Center.y + job.Blocks[3].Center.y) * 0.5f, 3);
-        }
-
-        // ───────────── progress model ─────────────
-
         [Fact]
         public void ProgressTotalsStayConsistentAndMonotonic()
         {
-            var p = new CityProgress(Job());
+            var p = new CityProgress(FakeJob(4, 10));
             Assert.Equal(CityJobStage.Idle, p.Stage);
             Assert.Equal(4, p.Total);
-            Assert.Equal(4, p.Remaining);
-            Assert.False(p.Active);
-            AssertInvariant(p);
-
-            p.Begin();
-            Assert.Equal(CityJobStage.Preparing, p.Stage);
-            Assert.True(p.Active);
-            AssertInvariant(p);
-
-            p.BeginPlan(0);
-            p.PlanDone(0, 12);
-            p.BeginPlan(1);
-            p.PlanDone(1, 8);
-            p.BeginPlan(2);
-            p.PlanDone(2, 15);
-            p.BeginPlan(3);
-            p.PlanDone(3, 5);
-            Assert.Equal(4, p.PlannedCount);
             Assert.Equal(40, p.Category("roads").Planned);
-            Assert.Equal(0.0, p.Percent, 6);
-            Assert.Equal(-1, p.CurrentIndex);
-            AssertInvariant(p);
+            Assert.Equal(4, p.Remaining);
 
-            double last = p.Percent;
-            p.BeginBuild(0);
+            p.BeginBuild();
             Assert.Equal(CityJobStage.Building, p.Stage);
-            p.UpdateBuildFraction(0.5);
+            Assert.True(p.Active);
+            AssertProgressInvariants(p);
+            double last = p.Percent;
+
+            p.BeginChunk(0);
+            p.UpdateChunkFraction(0.5);
             Assert.Equal(0.5, p.CurrentFraction, 3);
-            p.BlockDone(0, 7, 10, 1.25);   // 2 items left out by the game
+            Assert.Equal("1", p.CurrentId);
+            p.ChunkDone(0, 0, 9, 1.25);                    // one net left out by the game
             Assert.Equal(1, p.Done);
             Assert.Equal(3, p.Remaining);
             Assert.Equal(0.25, p.Percent, 6);
             Assert.True(p.Percent >= last); last = p.Percent;
-            Assert.Equal(7, p.Blocks[0].GroupId);
-            Assert.Equal(10, p.Blocks[0].ItemsBuilt);
-            Assert.Equal(CityBlockPhase.Done, p.Blocks[0].Phase);
-            Assert.Equal(10, p.Category("roads").Built);
-            Assert.Equal(30, p.Category("roads").Skipped);   // planned 40 - built 10 so far
-            AssertInvariant(p);
+            Assert.Equal(9, p.Category("roads").Built);
+            Assert.Equal(31, p.Category("roads").Skipped);
+            Assert.Equal(CityChunkPhase.Done, p.Chunks[0].Phase);
+            AssertProgressInvariants(p);
 
-            p.BeginBuild(1);
-            p.BlockFailed(1, "Placemaker.Build.Failed", null, 0.4);
+            p.BeginChunk(1);
+            p.ChunkFailed(1, "Placemaker.Build.Failed", null, 0.4);
             Assert.Equal(1, p.Failed);
             Assert.Equal(2, p.Remaining);
             Assert.Equal(0.5, p.Percent, 6);
             Assert.True(p.Percent >= last); last = p.Percent;
-            Assert.Equal(CityBlockPhase.Failed, p.Blocks[1].Phase);
-            Assert.Equal("Placemaker.Build.Failed", p.Blocks[1].ErrorKey);
-            Assert.Equal(30, p.Category("roads").Skipped);   // planned 40 - built 10 (block 1's 8, the 20 unbuilt, block 0's 2 left out)
-            AssertInvariant(p);
+            Assert.Equal(CityChunkPhase.Failed, p.Chunks[1].Phase);
+            Assert.Equal("Placemaker.Build.Failed", p.Chunks[1].ErrorKey);
+            Assert.Equal(31, p.Category("roads").Skipped);
+            AssertProgressInvariants(p);
 
-            p.BeginBuild(2);
-            p.BlockDone(2, 8, 15, 0.9);
-            p.BeginBuild(3);
-            p.BlockDone(3, 9, 5, 0.3);
+            p.BeginChunk(2);
+            p.ChunkDone(2, 0, 10, 0.9);
+            p.BeginChunk(3);
+            p.ChunkDone(3, 0, 10, 0.3);
             Assert.Equal(3, p.Done);
             Assert.Equal(1, p.Failed);
             Assert.Equal(0, p.Remaining);
             Assert.Equal(1.0, p.Percent, 6);
-            Assert.True(p.Percent >= last);
-            Assert.Equal(10, p.Category("roads").Skipped);   // 2 left out in A + 8 in the failed block B
-            AssertInvariant(p);
+            Assert.Equal(29, p.Category("roads").Built);
+            Assert.Equal(11, p.Category("roads").Skipped);  // 10 in the failed chunk + 1 left out in chunk 1
+            AssertProgressInvariants(p);
 
             p.Finish();
             Assert.Equal(CityJobStage.Done, p.Stage);
             Assert.True(p.Finished);
-            Assert.Equal(1.0, p.Percent, 6);
-            AssertInvariant(p);
         }
 
         [Fact]
-        public void PlanFailureCountsAsFailedOnceWithoutCategoryItems()
+        public void CancelAndAllFailedAndAbortTransitions()
         {
-            var p = new CityProgress(Job());
-            p.Begin();
-            p.BeginPlan(0);
-            p.PlanFailed(0, "Placemaker.Issue.PlanFailed");
-            Assert.Equal(1, p.Failed);
-            Assert.Equal(3, p.Remaining);
-            Assert.Equal(1, p.PlannedCount);
-            Assert.Equal(0.25, p.Percent, 6);
-            Assert.Equal(CityBlockPhase.Failed, p.Blocks[0].Phase);
-            Assert.Equal(0, p.Category("roads").Planned);
-            // a second event for the same block changes nothing
-            p.PlanFailed(0, "other");
-            p.BlockFailed(0, "other", null, 1.0);
-            Assert.Equal(1, p.Failed);
-            AssertInvariant(p);
-        }
-
-        [Fact]
-        public void CancelMidBuildMarksBlockCancelledAndFreezesNumbers()
-        {
-            var p = new CityProgress(Job());
-            p.Begin();
-            for (int i = 0; i < 4; i++) { p.BeginPlan(i); p.PlanDone(i, 10); }
-            p.BeginBuild(0);
-            p.BlockDone(0, 3, 10, 1.0);
-            p.BeginBuild(1);
-            p.UpdateBuildFraction(0.6);
+            // cancel mid-chunk
+            var p = new CityProgress(FakeJob(4, 10));
+            p.BeginBuild();
+            p.BeginChunk(0);
+            p.ChunkDone(0, 0, 10, 1.0);
+            p.BeginChunk(1);
+            p.UpdateChunkFraction(0.6);
             p.CancelCurrent();
             Assert.Equal(CityJobStage.Cancelled, p.Stage);
-            Assert.True(p.Finished);
             Assert.Equal(1, p.Done);
-            Assert.Equal(0, p.Failed);
             Assert.Equal(3, p.Remaining);
             Assert.Equal(0.25, p.Percent, 6);
-            Assert.Equal(CityBlockPhase.Cancelled, p.Blocks[1].Phase);
-            Assert.Equal(CityBlockPhase.Ready, p.Blocks[2].Phase);
-            Assert.Equal(-1, p.CurrentIndex);
-            // late events after cancel are ignored
-            p.BlockDone(1, 4, 10, 1.0);
-            p.CancelCurrent();
+            Assert.Equal(CityChunkPhase.Cancelled, p.Chunks[1].Phase);
+            Assert.Equal(CityChunkPhase.Waiting, p.Chunks[2].Phase);
+            p.ChunkDone(1, 0, 10, 1.0);                    // late event ignored after cancel
             Assert.Equal(1, p.Done);
-            Assert.Equal(CityJobStage.Cancelled, p.Stage);
-            AssertInvariant(p);
+
+            // every chunk failed -> Finish ends Failed with the all-failed message
+            var f = new CityProgress(FakeJob(2, 10));
+            f.BeginBuild();
+            f.BeginChunk(0); f.ChunkFailed(0, "Placemaker.Build.Failed", null, 0.5);
+            f.BeginChunk(1); f.ChunkFailed(1, "Placemaker.Build.Failed", null, 0.5);
+            Assert.Equal(2, f.Failed);
+            f.Finish();
+            Assert.Equal(CityJobStage.Failed, f.Stage);
+            Assert.Equal("Placemaker.City.Error.AllFailed", f.MessageKey);
+
+            // abort
+            var a = new CityProgress(FakeJob(4, 10));
+            a.Abort("Placemaker.City.Error.BuildUnavailable");
+            Assert.Equal(CityJobStage.Failed, a.Stage);
+            Assert.Equal("Placemaker.City.Error.BuildUnavailable", a.MessageKey);
+            a.BeginBuild();
+            Assert.Equal(CityJobStage.Failed, a.Stage);
         }
 
         [Fact]
-        public void AllBlocksFailedEndsAsFailedWithMessage()
+        public void ElapsedCountsOnlyWhileBuildingAndEtaUsesFinishedChunks()
         {
-            var p = new CityProgress(Job());
-            p.Begin();
-            for (int i = 0; i < 4; i++) { p.BeginPlan(i); p.PlanFailed(i, "Placemaker.Issue.PlanFailed"); }
-            Assert.Equal(4, p.Failed);
-            Assert.Equal(0, p.Remaining);
-            Assert.Equal(1.0, p.Percent, 6);
-            p.Finish();
-            Assert.Equal(CityJobStage.Failed, p.Stage);
-            Assert.Equal("Placemaker.City.Error.AllFailed", p.MessageKey);
-            AssertInvariant(p);
-        }
-
-        [Fact]
-        public void AbortEndsAsFailedWithReason()
-        {
-            var p = new CityProgress(Job());
-            p.Begin();
-            p.Abort("Placemaker.City.Error.NoRecipe", "roads");
-            Assert.Equal(CityJobStage.Failed, p.Stage);
-            Assert.Equal("Placemaker.City.Error.NoRecipe", p.MessageKey);
-            Assert.Equal(new object[] { "roads" }, p.MessageArgs);
-            p.Begin();
-            Assert.Equal(CityJobStage.Failed, p.Stage);   // finished jobs never restart
-        }
-
-        [Fact]
-        public void ElapsedCountsOnlyWhileActiveAndEtaUsesBuildTime()
-        {
-            var p = new CityProgress(Job());
-            p.Tick(5.0);                        // idle: ignored
+            var p = new CityProgress(FakeJob(4, 10));
+            p.Tick(5.0);
             Assert.Equal(0.0, p.ElapsedSeconds);
-            p.Begin();
-            p.Tick(2.0);                        // preparing
-            Assert.Equal(2.0, p.ElapsedSeconds, 3);
-            Assert.Equal(0.0, p.BuildElapsedSeconds, 3);
-            Assert.Null(p.EtaSeconds);
-            for (int i = 0; i < 4; i++) { p.BeginPlan(i); p.PlanDone(i, 10); }
-            p.BeginBuild(0);
+            p.BeginBuild();
+            p.BeginChunk(0);
             p.Tick(4.0);
-            Assert.Null(p.EtaSeconds);          // no finished block yet: no estimate
-            p.BlockDone(0, 1, 10, 4.0);
+            Assert.Null(p.EtaSeconds);
+            p.ChunkDone(0, 0, 10, 4.0);
             p.Tick(1.0);
-            Assert.Equal(7.0, p.ElapsedSeconds, 3);
+            Assert.Equal(5.0, p.ElapsedSeconds, 3);
             Assert.Equal(5.0, p.BuildElapsedSeconds, 3);
-            Assert.Equal(15.0, p.EtaSeconds.Value, 3);   // 5 s for 1 finished block × 3 remaining
-            p.BeginBuild(1);
-            p.BlockDone(1, 2, 10, 1.0);
-            p.BeginBuild(2);
-            p.BlockDone(2, 3, 10, 1.0);
-            p.BeginBuild(3);
-            p.BlockDone(3, 4, 10, 1.0);
+            Assert.Equal(15.0, p.EtaSeconds.Value, 3);
+            p.BeginChunk(1); p.ChunkDone(1, 0, 10, 1.0);
+            p.BeginChunk(2); p.ChunkDone(2, 0, 10, 1.0);
+            p.BeginChunk(3); p.ChunkDone(3, 0, 10, 1.0);
             Assert.Equal(0.0, p.EtaSeconds.Value, 3);
             p.Finish();
             Assert.Null(p.EtaSeconds);
-            p.Tick(3.0);                        // finished: ignored
-            Assert.Equal(7.0, p.ElapsedSeconds, 3);
+            p.Tick(3.0);
+            Assert.Equal(5.0, p.ElapsedSeconds, 3);
         }
 
-        // ───────────── UI snapshot (contract.ts CityState) ─────────────
+        // ───────────── UI snapshot (contract.ts CityState, PROTOCOL 25) ─────────────
 
         [Fact]
-        public void UiStateIsIdleBeforeAnyJob()
+        public void UiStateIdlePlanningPlannedAndBuilding()
         {
-            var j = CityUi.State(null, view: false, unlockAll: false, unlimitedMoney: false, unlockMapTiles: false, protocol: 24);
-            Assert.Equal(24, j["protocol"].AsNumber());
-            Assert.False(j["view"].AsBool());
-            Assert.Equal("idle", j["stage"].AsString());
-            Assert.Equal("tile", j["plan"]["kind"].AsString());
-            Assert.Equal(600, j["plan"]["sizeM"].AsNumber());
-            Assert.Equal(4, j["plan"]["blocks"].AsNumber());
-            Assert.Equal(288, j["plan"]["blockSizeM"].AsNumber());
-            Assert.Equal("roads", j["plan"]["recipeId"].AsString());
-            Assert.False(j["plan"].Has("center"));
-            Assert.Equal(0, j["total"].AsNumber());
-            Assert.Equal(0, j["remaining"].AsNumber());
-            Assert.Equal("roads", j["categories"].Items[0]["id"].AsString());
-            Assert.Equal(0, j["blocks"].Count);
-            Assert.False(j["sandbox"]["unlockAll"].AsBool());
-            Assert.False(j.Has("current"));
-            Assert.False(j.Has("etaSeconds"));
-            Assert.False(j.Has("message"));
-        }
+            // idle: setup page
+            var idle = CityUi.State(new CityUiInput { ScopeKind = CityScopeKind.SingleTile }, 25);
+            Assert.Equal(25, idle["protocol"].AsNumber());
+            Assert.False(idle["view"].AsBool());
+            Assert.Equal("idle", idle["stage"].AsString());
+            Assert.Equal("tile", idle["scope"]["kind"].AsString());
+            Assert.Equal(600, idle["scope"]["sizeM"].AsNumber());
+            Assert.False(idle.Has("plan"));
+            Assert.False(idle.Has("planning"));
+            Assert.False(idle.Has("build"));
 
-        [Fact]
-        public void UiStateRunningCarriesAllProgressFields()
-        {
-            var p = new CityProgress(Job());
-            p.Begin();
-            p.BeginPlan(0);
-            p.PlanDone(0, 30);
-            p.BeginPlan(1);
-            p.PlanDone(1, 25);
-            p.BeginBuild(0);
-            p.UpdateBuildFraction(0.45);
-            p.BlockDone(0, 12, 28, 1.5);
-            p.BeginBuild(1);                    // current = block B (index 1)
-            p.UpdateBuildFraction(0.4);
-            p.Tick(3.25);
+            // planning: progress + phase
+            var planning = CityUi.State(new CityUiInput
+            {
+                View = true, Stage = "planning", ScopeKind = CityScopeKind.Region, HasScopeCenter = true, ScopeCenter = new float2(10f, 20f),
+                PlanningProgress = 0.42, PlanningSeconds = 3.5, PlanningPhase = "chunks",
+            }, 25);
+            Assert.Equal("planning", planning["stage"].AsString());
+            Assert.True(planning["view"].AsBool());
+            Assert.Equal("region", planning["scope"]["kind"].AsString());
+            Assert.Equal(1800, planning["scope"]["sizeM"].AsNumber());
+            Assert.Equal(10, planning["scope"]["center"].Items[0].AsNumber());
+            Assert.Equal(20, planning["scope"]["center"].Items[1].AsNumber());
+            Assert.Equal(0.42, planning["planning"]["progress"].AsNumber(), 3);
+            Assert.Equal(3.5, planning["planning"]["elapsedSeconds"].AsNumber(), 3);
+            Assert.Equal("chunks", planning["planning"]["phase"].AsString());
 
-            var j = CityUi.State(p, view: true, unlockAll: true, unlimitedMoney: true, unlockMapTiles: true, protocol: 24);
-            Assert.True(j["view"].AsBool());
-            Assert.Equal("building", j["stage"].AsString());
-            Assert.Equal("tile", j["plan"]["kind"].AsString());
-            Assert.Equal(2, j["plan"]["center"].Count);
-            Assert.Equal(100, j["plan"]["center"].Items[0].AsNumber());
-            Assert.Equal(-50, j["plan"]["center"].Items[1].AsNumber());
-            Assert.Equal(4, j["plan"]["blocks"].AsNumber());
-            Assert.Equal(4, j["total"].AsNumber());
-            Assert.Equal(1, j["done"].AsNumber());
-            Assert.Equal(0, j["failed"].AsNumber());
-            Assert.Equal(3, j["remaining"].AsNumber());
-            Assert.Equal(25.0, j["percent"].AsNumber());
-            Assert.Equal(2, j["planned"].AsNumber());
-            Assert.Equal(1, j["current"]["index"].AsNumber());
-            Assert.Equal("B", j["current"]["id"].AsString());
-            Assert.Equal(0.4, j["current"]["progress"].AsNumber(), 3);
-            Assert.Equal(3.3, j["elapsedSeconds"].AsNumber(), 3);
-            Assert.Equal(9.8, j["etaSeconds"].AsNumber(), 3);   // 3.25 s for 1 finished block × 3 remaining = 9.75 -> 9.8
-            var roads = j["categories"].Items[0];
-            Assert.Equal("roads", roads["id"].AsString());
-            Assert.Equal(55, roads["planned"].AsNumber());
-            Assert.Equal(28, roads["built"].AsNumber());
-            Assert.Equal(27, roads["skipped"].AsNumber());
-            Assert.Equal(4, j["blocks"].Count);
-            Assert.Equal("done", j["blocks"].Items[0]["phase"].AsString());
-            Assert.Equal(12, j["blocks"].Items[0]["groupId"].AsNumber());
-            Assert.Equal(1.5, j["blocks"].Items[0]["seconds"].AsNumber(), 3);
-            Assert.Equal("building", j["blocks"].Items[1]["phase"].AsString());
-            Assert.Equal("waiting", j["blocks"].Items[2]["phase"].AsString());
-            Assert.True(j["sandbox"]["unlockAll"].AsBool());
-            Assert.True(j["sandbox"]["unlimitedMoney"].AsBool());
-            Assert.True(j["sandbox"]["unlockMapTiles"].AsBool());
-            Assert.False(j.Has("message"));
-        }
+            // planned: plan summary
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            var plans = CityChunkPlans.Build(layout);
+            var planned = CityUi.State(new CityUiInput
+            {
+                View = true, Stage = "planned", ScopeKind = CityScopeKind.SingleTile, HasScopeCenter = true, ScopeCenter = float2.zero,
+                Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), PlanMs = 123.4,
+            }, 25);
+            Assert.Equal("planned", planned["stage"].AsString());
+            var plan = planned["plan"];
+            Assert.Equal("tile", plan["scopeKind"].AsString());
+            Assert.Equal(8.4, plan["roadKm"].AsNumber(), 2);
+            Assert.Equal(0.0, plan["highwayKm"].AsNumber(), 3);
+            Assert.Equal(3.6, plan["collectorKm"].AsNumber(), 2);
+            Assert.Equal(4.8, plan["localKm"].AsNumber(), 2);
+            Assert.Equal(36, plan["blocks"].AsNumber());
+            Assert.Equal(1, plan["chunks"].AsNumber());
+            Assert.Equal(84, plan["items"].AsNumber());
+            Assert.Equal(0.3, plan["estimateSeconds"].AsNumber(), 1);
+            Assert.Equal(45, plan["junctions"].AsNumber());
+            Assert.True(plan["connected"].AsBool());
+            Assert.Equal(0, plan["skippedWater"].AsNumber());
+            Assert.Equal(360000, plan["areaM2"].AsNumber());
+            Assert.Equal(123, plan["ms"].AsNumber());
 
-        [Fact]
-        public void UiStateFinishedShowsFailuresAndMessages()
-        {
-            var p = new CityProgress(Job());
-            p.Begin();
-            p.BeginPlan(0); p.PlanFailed(0, "Placemaker.Issue.PlanFailed", new object[] { "Roads" });
-            for (int i = 1; i < 4; i++) { p.BeginPlan(i); p.PlanDone(i, 10); }
-            p.Finish();
-            var j = CityUi.State(p, view: true, unlockAll: true, unlimitedMoney: true, unlockMapTiles: true, protocol: 24);
-            Assert.Equal("failed", j["stage"].AsString());
-            Assert.Equal("Placemaker.City.Error.AllFailed", j["message"]["key"].AsString());
-            Assert.Equal("failed", j["blocks"].Items[0]["phase"].AsString());
-            Assert.Equal("Placemaker.Issue.PlanFailed", j["blocks"].Items[0]["error"]["key"].AsString());
-            Assert.Equal("Roads", j["blocks"].Items[0]["error"]["args"].Items[0].AsString());
-            Assert.Equal(1, j["failed"].AsNumber());
-            Assert.Equal(3, j["remaining"].AsNumber());
-            Assert.False(j.Has("current"));
-            Assert.False(j.Has("etaSeconds"));
+            // building: chunk units + road items + current chunk
+            var job = CityJob.FromLayout(layout, plans);
+            var progress = new CityProgress(job);
+            progress.BeginBuild();
+            progress.BeginChunk(0);
+            progress.Tick(2.0);
+            progress.UpdateChunkFraction(0.35);
+            var building = CityUi.State(new CityUiInput
+            {
+                View = true, Stage = "building", ScopeKind = CityScopeKind.SingleTile,
+                Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), Progress = progress,
+                UnlockAll = true, UnlimitedMoney = true, UnlockMapTiles = true,
+            }, 25);
+            var build = building["build"];
+            Assert.Equal("building", building["stage"].AsString());
+            Assert.Equal(1, build["total"].AsNumber());
+            Assert.Equal(0, build["done"].AsNumber());
+            Assert.Equal(0, build["failed"].AsNumber());
+            Assert.Equal(1, build["remaining"].AsNumber());
+            Assert.Equal(0.0, build["percent"].AsNumber());
+            Assert.Equal(2.0, build["elapsedSeconds"].AsNumber(), 3);
+            Assert.Equal("1", build["current"]["id"].AsString());
+            Assert.Equal(0.35, build["current"]["progress"].AsNumber(), 3);
+            Assert.Equal(84, build["categories"].Items[0]["planned"].AsNumber());
+            Assert.Equal("roads", build["categories"].Items[0]["id"].AsString());
+            Assert.Equal(0, build["chunks"].Items[0]["index"].AsNumber());
+            Assert.Equal("1", build["chunks"].Items[0]["id"].AsString());
+            Assert.Equal("building", build["chunks"].Items[0]["phase"].AsString());
+            Assert.True(building["sandbox"]["unlockAll"].AsBool());
+            Assert.True(building["sandbox"]["unlimitedMoney"].AsBool());
+            Assert.True(building["sandbox"]["unlockMapTiles"].AsBool());
+
+            // failed chunk + summary message
+            progress.ChunkFailed(0, "Placemaker.Issue.PlanFailed", new object[] { "Roads" }, 1.5);
+            progress.Finish();
+            var failed = CityUi.State(new CityUiInput
+            {
+                View = true, Stage = "failed", ScopeKind = CityScopeKind.SingleTile,
+                Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = 84, Progress = progress,
+            }, 25);
+            Assert.Equal("failed", failed["stage"].AsString());
+            Assert.Equal("failed", failed["build"]["chunks"].Items[0]["phase"].AsString());
+            Assert.Equal("Placemaker.Issue.PlanFailed", failed["build"]["chunks"].Items[0]["error"]["key"].AsString());
+            Assert.Equal("Placemaker.City.Error.AllFailed", failed["message"]["key"].AsString());
+            Assert.Equal(1, failed["build"]["failed"].AsNumber());
+            Assert.False(failed.Has("planning"));
+            Assert.False(failed["build"].Has("etaSeconds"));
         }
     }
 }

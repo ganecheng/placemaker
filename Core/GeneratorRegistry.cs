@@ -59,6 +59,8 @@ namespace Placemaker.Core
         public static bool IsLoose(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
+            // City mode (V2): the city road planner builds roads only (a grid of roads is just roads), like the roads layer.
+            if (id == City.CityLayout.GeneratorId) return true;
             var map = _loose;
             if (map == null)
             {

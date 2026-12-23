@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 24;
+export const PROTOCOL = 25;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -490,44 +490,91 @@ export interface ManagedGroup {
   canEdit: boolean;
 }
 
-// ─────────────────────────── City mode (V1, PROTOCOL 24) ───────────────────────────
-// The city panel is a separate view inside the same panel frame: setup -> building progress -> summary.
-// Values: "city" (CityState). Triggers: cityView, cityStart, cityCancel.
+// ─────────────────────────── City mode (V2, PROTOCOL 25) ───────────────────────────
+// The city panel is a separate view inside the same panel frame:
+//   choose scope -> plan (background, live progress) -> review the plan (map preview + summary) ->
+//   build (chunks, paused game, live progress) -> summary.
+// Values: "city" (CityState). Triggers: cityView, cityScope, cityPlan, cityPlanCancel, cityStart, cityCancel.
 
-export type CityStage = "idle" | "preparing" | "building" | "done" | "cancelled" | "failed";
-export type CityBlockPhase = "waiting" | "planning" | "ready" | "building" | "done" | "failed" | "cancelled";
+export type CityStage = "idle" | "planning" | "planned" | "building" | "done" | "cancelled" | "failed";
+export type CityScopeKind = "tile" | "region" | "map";
+export type CityChunkPhase = "waiting" | "building" | "done" | "failed" | "cancelled";
 
+export interface CityScopeView {
+  kind: CityScopeKind;
+  sizeM: number;             // side of the scope, metres (600 / 1800 / 14336)
+  center?: [number, number]; // chosen centre (tile / region around the camera); absent for the whole map
+}
+
+export interface CityPlanningView {
+  progress: number;          // 0..1 of the running plan request
+  elapsedSeconds: number;
+  phase: "layout" | "chunks"; // layout = road skeleton & blocks; chunks = build plans / item counts
+}
+
+/** Plan summary of a reviewed CityLayout (the "plan" value of CityState). */
 export interface CityPlanView {
-  kind: "tile" | "region" | "map";
-  sizeM: number;             // the tile side, metres (600)
-  blocks: number;            // blocks the job builds (4 in the V1 demo)
-  blockSizeM: number;        // side of one block, metres (288)
-  recipeId: string;          // built-in recipe each block is planned with ("roads"); name from catalog.recipes
-  center?: [number, number]; // tile centre, set once the job has started
+  scopeKind: CityScopeKind;
+  roadKm: number;
+  highwayKm: number;
+  arterialKm: number;
+  collectorKm: number;
+  localKm: number;
+  blocks: number;            // land blocks (grid cells with frontage on the kept network)
+  chunks: number;            // build chunks (superblocks with roads): the build job's units
+  items: number;             // planned road net items over all chunks
+  estimateSeconds: number;   // estimated build time shown on the review page (not a promise)
+  junctions: number;
+  gates: number;             // road outside connections in scope
+  gatesAttached: number;     // of those, how many the highway attaches to
+  connected: boolean;        // kept plan is one network and every block borders it
+  skippedWater: number;      // skipped cells (grid cells of one layout cell size)
+  skippedSteep: number;
+  skippedObstacle: number;
+  skippedIsolated: number;
+  skippedHighway: number;
+  skippedAreaM2: number;
+  areaM2: number;
+  cells: number;             // skippedWater + skippedSteep + skippedObstacle + skippedIsolated + skippedHighway
+  ms: number;                // planning time of this layout
+  center?: [number, number];
 }
 
 export interface CityCategoryView {
-  id: string;                // "roads" (V1); label key Placemaker.UI.City.Category.<id>
-  planned: number;           // items planned over all blocks
+  id: string;                // "roads"; label key Placemaker.UI.City.Category.<id>
+  planned: number;           // items planned over all chunks
   built: number;             // items built
-  skipped: number;           // planned - built (left out by the game, or in a failed block)
+  skipped: number;           // planned - built (left out by the game, or in a failed chunk)
 }
 
-export interface CityBlockView {
+export interface CityChunkView {
   index: number;
-  id: string;                // "A".."D"
-  phase: CityBlockPhase;
+  id: string;                // "1".."N"
+  phase: CityChunkPhase;
   itemsPlanned: number;
   itemsBuilt: number;
-  groupId?: number;          // built group
-  seconds?: number;          // build time
-  error?: LocText;           // why planning / building failed
+  groupId?: number;
+  seconds?: number;
+  error?: LocText;
 }
 
 export interface CityCurrentView {
   index: number;
   id: string;
-  progress: number;          // 0..1 inside the current block (planning or building)
+  progress: number;          // 0..1 inside the current chunk
+}
+
+export interface CityBuildView {
+  total: number;             // chunks
+  done: number;              // chunks built
+  failed: number;            // chunks failed
+  remaining: number;         // total - done - failed
+  percent: number;           // 0..100 over finished chunks (done + failed), monotonic
+  elapsedSeconds: number;
+  etaSeconds?: number;       // absent until one chunk finished
+  current?: CityCurrentView;
+  categories: CityCategoryView[];
+  chunks: CityChunkView[];
 }
 
 export interface CitySandboxView {
@@ -541,19 +588,11 @@ export interface CityState {
   protocol?: number;
   view: boolean;             // the player asked for the city page (or a job opened it)
   stage: CityStage;
-  plan: CityPlanView;
-  total: number;             // blocks
-  done: number;              // blocks built
-  failed: number;            // blocks failed (planning or building)
-  remaining: number;         // total - done - failed
-  percent: number;           // 0..100 over finished blocks (done + failed), monotonic
-  planned: number;           // blocks whose planning finished (preparing counter)
-  current?: CityCurrentView;
-  elapsedSeconds: number;
-  etaSeconds?: number;       // estimated seconds left (absent until one block finished)
-  categories: CityCategoryView[];
-  blocks: CityBlockView[];
-  message?: LocText;         // overall failure reason
+  scope: CityScopeView;      // currently selected scope
+  planning?: CityPlanningView;
+  plan?: CityPlanView;       // reviewed plan (planned / building / done / cancelled / failed)
+  build?: CityBuildView;     // build progress and result (building / done / cancelled / failed)
+  message?: LocText;         // overall failure / refusal reason
   sandbox: CitySandboxView;
 }
 
@@ -564,7 +603,7 @@ export const Values = {
   summary: "summary",       // Summary
   assets: "assets",         // AssetLists
   managed: "managed",       // ManagedGroup | null
-  city: "city",             // CityState (PROTOCOL 24)
+  city: "city",             // CityState (PROTOCOL 25)
 } as const;
 
 // ─────────────────────────── Triggers (UI → C#) ───────────────────────────
@@ -638,10 +677,13 @@ export const Triggers = {
   resetLegend: "resetLegend",               // () — every layer back to its default
   // s53 build audit: hover a "Left out" reason to mark where those pieces would have been ("" = none).
   hoverAudit: "hoverAudit",                 // (reasonId: string)
-  // City mode (V1, PROTOCOL 24)
+  // City mode (V2, PROTOCOL 25)
   cityView: "cityView",                     // (open: boolean) — show / hide the city page (back to the area tool)
-  cityStart: "cityStart",                   // () — start a city job (V1 demo: one 600 m tile, 4 blocks, roads recipe)
-  cityCancel: "cityCancel",                 // () — cancel the running city job (keeps the blocks already built)
+  cityScope: "cityScope",                   // (kind: "tile" | "region" | "map") — choose the scope, clears a reviewed plan
+  cityPlan: "cityPlan",                     // () — plan the selected scope (latest request wins; allowed while planning)
+  cityPlanCancel: "cityPlanCancel",         // () — cancel the running plan
+  cityStart: "cityStart",                   // () — build the reviewed plan (chunks, paused game)
+  cityCancel: "cityCancel",                 // () — cancel the running build (keeps chunks already built)
 } as const;
 
 // ─────────────────────────── Localisation ───────────────────────────

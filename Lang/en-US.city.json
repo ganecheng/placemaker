@@ -5,5 +5,7 @@
   "Placemaker.City.Error.BuildUnavailable": "The build service is not available yet. Try again in a moment.",
   "Placemaker.City.Error.CatalogNotReady": "Assets are still loading. Try again in a moment.",
   "Placemaker.City.Error.Internal": "The city job stopped on an internal error (see Placemaker.log).",
-  "Placemaker.City.Error.NoRecipe": "Recipe \"{0}\" is missing, so the blocks cannot be planned."
+  "Placemaker.City.Error.NoRecipe": "Recipe \"{0}\" is missing, so the blocks cannot be planned.",
+  "Placemaker.City.Error.PlanFailed": "Planning failed. Check Placemaker.log for the reason.",
+  "Placemaker.City.Error.SiteCaptureFailed": "The site could not be read. Check Placemaker.log for the reason."
 }
