@@ -26,7 +26,7 @@ function dec(v: number, digits = 1): string {
 }
 
 function scopeSizeM(kind: CityScopeKind): number {
-    return kind === "map" ? 14336 : kind === "region" ? 1800 : 600;
+    return kind === "map" ? 14336 : kind === "region" ? 1800 : kind === "two" ? 1200 : 600;
 }
 
 export const CityStage = ({ city }: { city: CityState }) => {
@@ -42,7 +42,9 @@ export const CityStage = ({ city }: { city: CityState }) => {
             ? t("Placemaker.UI.City.Scope.mapLabel", "Whole map")
             : k === "region"
               ? t("Placemaker.UI.City.Scope.regionLabel", "Region")
-              : t("Placemaker.UI.City.Scope.tileLabel", "One tile");
+              : k === "two"
+                ? t("Placemaker.UI.City.Scope.twoLabel", "2 × 2 tiles")
+                : t("Placemaker.UI.City.Scope.tileLabel", "One tile");
 
     const km = (v: number): string => t("Placemaker.UI.City.KmValue", "{0} km", [dec(v)]);
 
@@ -72,6 +74,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 testId="city-scope"
                 options={[
                     { value: "tile", label: t("Placemaker.UI.City.Scope.tile", "One tile"), description: t("Placemaker.UI.City.Scope.tileTip", "600 m square around the current view.") },
+                    { value: "two", label: t("Placemaker.UI.City.Scope.two", "2 × 2 tiles"), description: t("Placemaker.UI.City.Scope.twoTip", "1,200 m square around the current view.") },
                     { value: "region", label: t("Placemaker.UI.City.Scope.region", "Region"), description: t("Placemaker.UI.City.Scope.regionTip", "1,800 m square around the current view.") },
                     { value: "map", label: t("Placemaker.UI.City.Scope.map", "Whole map"), description: t("Placemaker.UI.City.Scope.mapTip", "The whole 14.3 km map; highway to the road connections at the map edge.") },
                 ]}
@@ -225,6 +228,43 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     ) : null}
                 </>
             ) : null}
+            {p.servicesFire + p.servicesPolice + p.servicesHealth + p.servicesEducation + p.servicesGarbage + p.servicesDeathcare + p.servicesPark + p.serviceUnmet > 0 ? (
+                <>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanServices", "City services")}</span>
+                        <span className={s.rowValueWrap} data-testid="city-sum-services">
+                            {t("Placemaker.UI.City.ServiceValue", "fire {0} · police {1} · health {2} · schools {3} · garbage {4} · deathcare {5} · parks {6}", [
+                                num(p.servicesFire),
+                                num(p.servicesPolice),
+                                num(p.servicesHealth),
+                                num(p.servicesEducation),
+                                num(p.servicesGarbage),
+                                num(p.servicesDeathcare),
+                                num(p.servicesPark),
+                            ])}
+                        </span>
+                    </div>
+                    <div className={s.subRow} data-testid="city-sum-service-note">
+                        {t("Placemaker.UI.City.PlanServiceNote", "Sized for {0} residents and {1} jobs (planning units), placed on reserved blocks.", [
+                            num(p.serviceResidents),
+                            num(p.serviceJobs),
+                        ])}
+                    </div>
+                    {p.serviceUnmet > 0 ? (
+                        <div className={classNames(s.subRow, s.bad)} data-testid="city-sum-service-unmet">
+                            {t("Placemaker.UI.City.PlanServiceUnmet", "{0} service buildings could not be sited on reserved blocks", [num(p.serviceUnmet)])}
+                        </div>
+                    ) : null}
+                </>
+            ) : null}
+            {p.amenities > 0 ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanAmenities", "Parks & squares")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-amenities">
+                        {t("Placemaker.UI.City.AmenitiesValue", "{0} reserved block(s) filled by recipes", [num(p.amenities)])}
+                    </span>
+                </div>
+            ) : null}
             {typeof p.estimateSeconds === "number" ? (
                 <div className={s.row}>
                     <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanEstimate", "Estimated build")}</span>
@@ -246,12 +286,20 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 </span>
             </div>
             <div className={s.row}>
-                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanGates", "Outside roads")}</span>
-                <span className={classNames(s.rowValue, p.gates > 0 && p.gatesAttached > 0 ? s.good : "")} data-testid="city-sum-gates">
-                    {p.gates <= 0
-                        ? t("Placemaker.UI.City.GatesNone", "none in range")
-                        : t("Placemaker.UI.City.GatesLinked", "{0} / {1} linked", [p.gatesAttached, p.gates])}
-                </span>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanGates", "Outside traffic")}</span>
+                {p.scopeKind === "map" ? (
+                    <span className={classNames(s.rowValue, p.gates > 0 && p.gatesAttached > 0 ? s.good : "")} data-testid="city-sum-gates">
+                        {p.gates <= 0
+                            ? t("Placemaker.UI.City.GatesNone", "none in range")
+                            : t("Placemaker.UI.City.GatesLinked", "{0} / {1} linked", [p.gatesAttached, p.gates])}
+                    </span>
+                ) : (
+                    <span className={classNames(s.rowValueWrap, p.externalLinks > 0 ? s.good : s.bad)} data-testid="city-sum-gates">
+                        {p.externalLinks > 0
+                            ? t("Placemaker.UI.City.ExternalLinked", "{0} link(s) to existing roads", [num(p.externalLinks)])
+                            : t("Placemaker.UI.City.ExternalNone", "no external traffic — residents and workers will not move in")}
+                    </span>
+                )}
             </div>
             <div className={s.row}>
                 <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanConnected", "Connected")}</span>
@@ -306,7 +354,11 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 ? t("Placemaker.UI.City.Category.water", "Water & sewage")
                 : id === "power"
                   ? t("Placemaker.UI.City.Category.power", "Power")
-                  : id;
+                  : id === "services"
+                    ? t("Placemaker.UI.City.Category.services", "City services")
+                    : id === "amenities"
+                      ? t("Placemaker.UI.City.Category.amenities", "Parks & squares")
+                      : id;
 
     const catRows = (b: CityBuildView) =>
         b.categories.map((c) => (

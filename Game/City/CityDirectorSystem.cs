@@ -14,6 +14,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Colossal.Mathematics;
 using Colossal.Serialization.Entities;
 using Game;
@@ -35,6 +38,7 @@ using Placemaker.Core;
 using Placemaker.Core.City;
 using Placemaker.Core.Layers.Common;
 using Placemaker.Core.Tool;
+using Placemaker.Game.Settings;
 using Placemaker.Game.Build;
 using Placemaker.Game.Tool;
 using Unity.Collections;
@@ -57,6 +61,7 @@ namespace Placemaker.Game.City
         private SimulationSystem _sim;
         private CameraUpdateSystem _camera;
         private CitySiteCaptureService _citySite;
+        private Placemaker.Game.Preview.SiteCapture _siteCapture;
         private CityPlanWorker _planWorker;
 
         private Mode _mode;
@@ -91,6 +96,15 @@ namespace Placemaker.Game.City
         /// <summary>Results of pass 0 kept for the chunk's final progress row when utility buildings follow.</summary>
         private int _chunkRoadBuilt = -1, _chunkLiveZones = -1;
         private int _utilityWaitFrames;
+        /// <summary>(V5) pass: 0 = roads + zoning, 1 = utilities &amp; services spawning, 2 = amenity blocks composed &amp; built.</summary>
+        private int _chunkServiceBuilt;
+        private int _chunkAmenityBuilt;
+        private int _amenityIndex = -1;
+        private bool _amenityComposing;
+        private Task<ComposedPlan> _amenityTask;
+        private int _amenityStartFrame;
+        private CityAmenityBlock _amenityBlock;
+        private readonly Dictionary<string, Recipe> _recipeCache = new Dictionary<string, Recipe>(StringComparer.Ordinal);
         private double _chunkStartedAt;
         private bool _cancelPending;
         private float _savedSpeed;
@@ -252,6 +266,7 @@ namespace Placemaker.Game.City
             _previewVersion++;
             var planSettings = CityLayoutSettings.For(scope.Kind);
             ResolveUtilitySpecs(planSettings);
+            ResolveServiceSpecs(planSettings);
             _planWorker.Start(_planRequestId, scope, site, planSettings);
             Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — site captured in {siteMs:F0} ms: grid {site.NX}x{site.NZ} cell {site.Cell:F0} m, {nets} existing nets, {obstacles} obstacles, {gates} road gates");
             Touch();
@@ -374,6 +389,16 @@ namespace Placemaker.Game.City
                     Mod.Log.Info($"Placemaker city: service regions — {rparts.Count} with roads (highways excluded): " + string.Join("; ", rparts));
                 }
                 if (st.UtilityUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.UtilityUnmet} utility building(s) could not be sited on the reserved blocks (see utilities planned)");
+                Mod.Log.Info($"Placemaker city: external links — {st.ExternalLinks} access road(s) to existing roads (small scopes; whole map uses its {st.GatesAttached}/{st.Gates} gates){(st.ExternalLinks == 0 && layout.Scope.Kind != CityScopeKind.WholeMap ? " — NO EXTERNAL TRAFFIC: residents and workers will not move in" : "")}");
+                Mod.Log.Info($"Placemaker city: services planned — fire {st.ServiceFire} / police {st.ServicePolice} / health {st.ServiceHealth} / education {st.ServiceEducation} / garbage {st.ServiceGarbage} / deathcare {st.ServiceDeathcare} / park {st.ServicePark}, unmet {st.ServiceUnmet}: {st.ServiceNote}");
+                if (st.ServiceUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.ServiceUnmet} service building(s) could not be sited on the reserved blocks (see services planned)");
+                if (layout.Services != null && layout.Services.Amenities.Count > 0)
+                {
+                    var aparts = new List<string>();
+                    foreach (var am in layout.Services.Amenities)
+                        aparts.Add($"block {am.Block} ({am.Col},{am.Row}) chunk {am.Chunk + 1} '{am.RecipeId}'");
+                    Mod.Log.Info($"Placemaker city: amenities planned — {aparts.Count} reserved block(s) for existing recipes: " + string.Join("; ", aparts));
+                }
                 Touch();
             }
             catch (Exception e)
@@ -414,11 +439,17 @@ namespace Placemaker.Game.City
             _chunkRoadBuilt = -1;
             _chunkLiveZones = -1;
             _utilityWaitFrames = 0;
+            _chunkServiceBuilt = 0;
+            _chunkAmenityBuilt = 0;
+            _amenityIndex = -1;
+            _amenityComposing = false;
+            _amenityTask = null;
+            _amenityBlock = null;
             _cancelPending = false;
             _joinAttaches = 0;
             ApplySandbox();
             PauseSimulation();
-            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalRoadItems} road items + {job.TotalZoneCells} zone cells + {job.TotalWaterItems} water + {job.TotalPowerItems} power = {job.TotalItems} tasks, sandbox on, speed {_savedSpeed:F0} -> 0");
+            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalRoadItems} road items + {job.TotalZoneCells} zone cells + {job.TotalWaterItems} water + {job.TotalPowerItems} power + {job.TotalServiceItems} services + {job.TotalAmenityItems} amenities = {job.TotalItems} tasks, sandbox on, speed {_savedSpeed:F0} -> 0");
             _heartbeatAt = Now() + HeartbeatSeconds;
             Touch();
             return true;
@@ -520,6 +551,7 @@ namespace Placemaker.Game.City
             _sim = World.GetOrCreateSystemManaged<SimulationSystem>();
             _camera = World.GetExistingSystemManaged<CameraUpdateSystem>();
             _citySite = new CitySiteCaptureService(EntityManager, World);
+            _siteCapture = new Placemaker.Game.Preview.SiteCapture(EntityManager, World);
             _planWorker = new CityPlanWorker();
             Services.City = this;
         }
@@ -641,8 +673,9 @@ namespace Placemaker.Game.City
                 }
                 else
                 {
-                    if (_chunkPass == 1 && _buildIndex >= 0 && _buildIndex < _chunkPlans.Count)
+                    if (_chunkPass != 0 && _buildIndex >= 0 && _buildIndex < _chunkPlans.Count)
                     {
+                        if (_chunkPass == 2) { _amenityTask = null; _amenityComposing = false; }
                         CompleteChunk(_buildIndex, default(BuildStatus), now, false);
                         _progress.CancelCurrent();
                     }
@@ -661,30 +694,44 @@ namespace Placemaker.Game.City
                 switch (st.Phase)
                 {
                     case BuildPhase.Done:
-                        if (_chunkPass == 0 && _buildIndex >= 0 && _buildIndex < _chunkPlans.Count && _chunkPlans[_buildIndex].Utilities.Length > 0)
+                        if (_chunkPass == 0 && _buildIndex >= 0 && _buildIndex < _chunkPlans.Count)
                         {
                             var cp0 = _chunkPlans[_buildIndex];
                             _chunkRoadBuilt = st.Audit != null ? st.Audit.Built : cp0.Items;
                             _chunkLiveZones = cp0.ZoneQuads > 0 ? CountZonedCells(cp0) : 0;
                             try { Services.Build.Acknowledge(); } catch (Exception) { }
                             _buildActive = false;
-                            _chunkPass = 1;
-                            _utilityWaitFrames = 0;
-                            var reqs = new List<CityUtilitySpawnSystem.Request>();
-                            foreach (var ub in cp0.Utilities)
+                            if (cp0.Utilities.Length > 0 || cp0.Services.Length > 0)
                             {
-                                var prefab = Services.Assets?.Resolve(new AssetRef(ub.Prefab), AssetCategories.Building) ?? Entity.Null;
-                                if (prefab == Entity.Null) { Mod.Log.Warn($"Placemaker city: utility prefab '{ub.Prefab}' is no longer resolvable"); continue; }
-                                reqs.Add(new CityUtilitySpawnSystem.Request { Prefab = prefab, Position = ub.Position, Yaw = ub.Yaw, Kind = ub.Kind, Chunk = _buildIndex });
+                                _chunkPass = 1;
+                                _utilityWaitFrames = 0;
+                                EnqueueChunkBuildings(cp0);
+                                Touch();
+                                return;
                             }
-                            CityUtilitySpawnSystem.Enqueue(reqs);
-                            Mod.Log.Info($"Placemaker city: spawning chunk {_buildIndex + 1}/{_job.Total} utilities — {cp0.Utilities.Length} building(s): {cp0.WaterItems} water/sewage + {cp0.PowerItems} power");
-                            Touch();
+                            BeginAmenities(now);
+                            return;
+                        }
+                        if (_chunkPass == 2)
+                        {
+                            // one amenity block's grouped build is done
+                            try { Services.Build.Acknowledge(); } catch (Exception) { }
+                            _buildActive = false;
+                            Mod.Log.Info($"Placemaker city: chunk {_buildIndex + 1} amenity {_amenityIndex + 1}/{_chunkPlans[_buildIndex].Amenities.Length} built — '{_amenityBlock?.RecipeId}' on block {_amenityBlock?.Block} (group {st.GroupId}, {st.Audit?.Built ?? 0} items)");
+                            AfterAmenity(true, now);
                             return;
                         }
                         CompleteChunk(_buildIndex, st, now, true);
                         break;
                     case BuildPhase.Failed:
+                        if (_chunkPass == 2)
+                        {
+                            Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{_amenityBlock?.RecipeId}' on block {_amenityBlock?.Block} FAILED ({st.MessageKey})");
+                            try { Services.Build.Acknowledge(); } catch (Exception) { }
+                            _buildActive = false;
+                            AfterAmenity(false, now);
+                            return;
+                        }
                         FailChunk(_buildIndex, st.MessageKey, st.MessageArgs, now);
                         break;
                     case BuildPhase.Cancelled:
@@ -695,6 +742,7 @@ namespace Placemaker.Game.City
                         Touch();
                         break;
                     case BuildPhase.Idle:
+                        if (_chunkPass == 2) { _buildActive = false; AfterAmenity(false, now); return; }
                         FailChunk(_buildIndex, "Placemaker.City.Error.BuildInterrupted", null, now);
                         break;
                     default:
@@ -704,20 +752,31 @@ namespace Placemaker.Game.City
             }
 
             if (_buildActive || _progress.Finished) return;
+
+            if (_chunkPass == 2 && _amenityComposing && _buildIndex >= 0)
+            {
+                AdvanceAmenityCompose(now);
+                return;
+            }
+
             if (_chunkPass == 1 && _buildIndex >= 0)
             {
-                // utility buildings are being spawned as permanent entities; wait until they exist and settle
+                // utility buildings and services are being spawned as permanent entities; wait until they exist and settle
                 _utilityWaitFrames++;
                 var cp = _chunkPlans[_buildIndex];
                 var found = FindUtilityBuildings(cp);
-                int appeared = 0;
+                var foundSvc = FindServiceBuildings(cp);
+                int appeared = 0, appearedSvc = 0;
                 foreach (var e in found) if (e != Entity.Null) appeared++;
+                foreach (var e in foundSvc) if (e != Entity.Null) appearedSvc++;
+                int want = cp.Utilities.Length + cp.Services.Length;
                 bool busy = CityUtilitySpawnSystem.BusyForChunk(_buildIndex);
-                if ((appeared >= cp.Utilities.Length && !busy) || _utilityWaitFrames > 400)
+                if ((appeared + appearedSvc >= want && !busy) || _utilityWaitFrames > 600)
                 {
-                    if (appeared < cp.Utilities.Length)
-                        Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} utilities — only {appeared}/{cp.Utilities.Length} buildings appeared after {_utilityWaitFrames} frames");
-                    CompleteChunk(_buildIndex, default(BuildStatus), now, false);
+                    if (appeared + appearedSvc < want)
+                        Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} buildings — {appeared}/{cp.Utilities.Length} utilities and {appearedSvc}/{cp.Services.Length} services appeared after {_utilityWaitFrames} frames");
+                    _chunkServiceBuilt = appearedSvc;
+                    BeginAmenities(now);
                 }
                 return;
             }
@@ -737,6 +796,154 @@ namespace Placemaker.Game.City
             }
             _progress.Finish();
             FinishJob(_progress.Stage == CityJobStage.Failed ? "failed" : "done");
+        }
+
+        /// <summary>(V5) Spawn the chunk's utilities and service buildings as permanent entities.</summary>
+        private void EnqueueChunkBuildings(CityChunkPlan cp)
+        {
+            var reqs = new List<CityUtilitySpawnSystem.Request>();
+            foreach (var ub in cp.Utilities)
+            {
+                var prefab = Services.Assets?.Resolve(new AssetRef(ub.Prefab), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null) { Mod.Log.Warn($"Placemaker city: utility prefab '{ub.Prefab}' is no longer resolvable"); continue; }
+                reqs.Add(new CityUtilitySpawnSystem.Request { Prefab = prefab, Position = ub.Position, Yaw = ub.Yaw, Kind = ub.Kind, Chunk = _buildIndex, Label = ub.Kind.ToString() });
+            }
+            foreach (var sb in cp.Services)
+            {
+                var prefab = Services.Assets?.Resolve(new AssetRef(sb.Prefab), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null) { Mod.Log.Warn($"Placemaker city: service prefab '{sb.Prefab}' is no longer resolvable"); continue; }
+                reqs.Add(new CityUtilitySpawnSystem.Request { Prefab = prefab, Position = sb.Position, Yaw = sb.Yaw, Chunk = _buildIndex, Service = true, Label = sb.Prefab });
+            }
+            CityUtilitySpawnSystem.Enqueue(reqs);
+            Mod.Log.Info($"Placemaker city: spawning chunk {_buildIndex + 1}/{_job.Total} buildings — {cp.Utilities.Length} utility(ies): {cp.WaterItems} water/sewage + {cp.PowerItems} power; {cp.Services.Length} service(s)");
+        }
+
+        /// <summary>(V5) After utilities/services settle: compose &amp; build the chunk's amenity blocks, else complete the chunk.</summary>
+        private void BeginAmenities(double now)
+        {
+            var cp = _chunkPlans[_buildIndex];
+            _chunkAmenityBuilt = 0;
+            _amenityIndex = -1;
+            _amenityTask = null;
+            _amenityComposing = false;
+            if (cp.Amenities == null || cp.Amenities.Length == 0)
+            {
+                CompleteChunk(_buildIndex, default(BuildStatus), now, false);
+                return;
+            }
+            _chunkPass = 2;
+            StartAmenity(0, now);
+        }
+
+        /// <summary>(V5) Capture the block's surroundings with the existing SiteCapture, compose the recipe on a worker thread.</summary>
+        private void StartAmenity(int index, double now)
+        {
+            var cp = _chunkPlans[_buildIndex];
+            if (index >= cp.Amenities.Length) { CompleteChunk(_buildIndex, default(BuildStatus), now, false); return; }
+            _amenityIndex = index;
+            var am = cp.Amenities[index];
+            _amenityBlock = am;
+            var recipe = LoadAmenityRecipe(am.RecipeId);
+            if (recipe == null) { Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity recipe '{am.RecipeId}' not found — skipped"); AfterAmenity(false, now); return; }
+            SiteContext ctx;
+            AreaShape shape;
+            try
+            {
+                shape = new AreaShape { Ring = am.Ring, Source = AreaSource.Drawn };
+                ctx = _siteCapture.Capture(shape);
+                shape.Attachments = AttachmentFinder.Find(am.Ring, ctx.NearbyNets);
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{am.RecipeId}' block {am.Block} site capture failed: {e.Message}");
+                AfterAmenity(false, now);
+                return;
+            }
+            Recipe run;
+            try
+            {
+                run = recipe.Clone();
+                if (run.Root != null) run.Root.Seed = unchecked((uint)(am.Block * 2654435761u) ^ 0x9E3779B9u) | 1u;
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: amenity recipe clone failed: " + e.Message); AfterAmenity(false, now); return; }
+            _amenityTask = Task.Run(() => Composer.Compose(run, shape, ctx, CancellationToken.None));
+            _amenityComposing = true;
+            _amenityStartFrame = UnityEngine.Time.frameCount;
+            Mod.Log.Info($"Placemaker city: chunk {_buildIndex + 1} amenity {index + 1}/{cp.Amenities.Length} — composing '{am.RecipeId}' on reserved block {am.Block} ({(am.Max.x - am.Min.x):F0} x {(am.Max.y - am.Min.y):F0} m)");
+            Touch();
+        }
+
+        private void AdvanceAmenityCompose(double now)
+        {
+            if (_amenityTask == null) { _amenityComposing = false; AfterAmenity(false, now); return; }
+            if (!_amenityTask.IsCompleted)
+            {
+                if (UnityEngine.Time.frameCount - _amenityStartFrame > 7200)
+                {
+                    Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{_amenityBlock?.RecipeId}' compose timed out");
+                    _amenityTask = null;
+                    _amenityComposing = false;
+                    AfterAmenity(false, now);
+                }
+                return;
+            }
+            ComposedPlan plan = null;
+            string error = "";
+            try { plan = _amenityTask.Result; }
+            catch (Exception e) { error = e is AggregateException ae && ae.InnerException != null ? ae.InnerException.GetType().Name + ": " + ae.InnerException.Message : e.GetType().Name + ": " + e.Message; }
+            _amenityTask = null;
+            _amenityComposing = false;
+            if (plan == null)
+            {
+                Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{_amenityBlock?.RecipeId}' composition failed — {error}");
+                AfterAmenity(false, now);
+                return;
+            }
+            if (plan.HasErrors)
+            {
+                string why = "";
+                try { if (plan.Issues != null) foreach (var issue in plan.Issues) { why = issue.Key; if (issue.Severity == IssueSeverity.Error) break; } } catch (Exception) { }
+                Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{_amenityBlock?.RecipeId}' composed with errors ({why}) — building what is valid");
+            }
+            bool started = false;
+            try { started = Services.Build.Start(new BuildRequest { Plan = plan, ReplaceGroup = 0 }); }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: amenity build start failed: " + e.Message); }
+            if (!started)
+            {
+                var st = Services.Build.Status;
+                Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} amenity '{_amenityBlock?.RecipeId}' build refused ({st.MessageKey})");
+                AfterAmenity(false, now);
+                return;
+            }
+            _buildActive = true;
+        }
+
+        private void AfterAmenity(bool built, double now)
+        {
+            var cp = _chunkPlans[_buildIndex];
+            if (built) _chunkAmenityBuilt++;
+            int next = _amenityIndex + 1;
+            if (next < cp.Amenities.Length) { StartAmenity(next, now); return; }
+            CompleteChunk(_buildIndex, default(BuildStatus), now, false);
+        }
+
+        private Recipe LoadAmenityRecipe(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            if (_recipeCache.TryGetValue(id, out var cached)) return cached;
+            Recipe recipe = null;
+            try
+            {
+                var dir = ModPaths.ModFolder != null ? Path.Combine(ModPaths.ModFolder, "Recipes") : null;
+                if (dir != null)
+                {
+                    var path = Path.Combine(dir, id + ".json");
+                    if (File.Exists(path)) recipe = RecipeJson.Parse(File.ReadAllText(path)).Recipe;
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn($"Placemaker city: amenity recipe '{id}' could not be read: {e.Message}"); }
+            if (recipe != null) _recipeCache[id] = recipe;
+            return recipe;
         }
 
         private int ResolveChunkJoins(CityChunkPlan cp)
@@ -790,6 +997,12 @@ namespace Placemaker.Game.City
             _chunkRoadBuilt = -1;
             _chunkLiveZones = -1;
             _utilityWaitFrames = 0;
+            _chunkServiceBuilt = 0;
+            _chunkAmenityBuilt = 0;
+            _amenityIndex = -1;
+            _amenityComposing = false;
+            _amenityTask = null;
+            _amenityBlock = null;
             int joins = ResolveChunkJoins(cp);
             var req = new BuildRequest { Plan = cp.Plan, ReplaceGroup = 0 };
             bool started = false;
@@ -813,9 +1026,9 @@ namespace Placemaker.Game.City
             double sec = Math.Max(0, now - _chunkStartedAt);
             var cp = _chunkPlans[idx];
             int planned = cp.Items;
-            int built = _chunkPass == 1 && _chunkRoadBuilt >= 0 ? _chunkRoadBuilt : (fromBuild && st.Audit != null ? st.Audit.Built : planned);
+            int built = _chunkPass >= 1 && _chunkRoadBuilt >= 0 ? _chunkRoadBuilt : (fromBuild && st.Audit != null ? st.Audit.Built : planned);
             built = math.clamp(built, 0, planned);
-            int liveZones = _chunkPass == 1 && _chunkLiveZones >= 0 ? _chunkLiveZones : (cp.ZoneQuads > 0 ? CountZonedCells(cp) : 0);
+            int liveZones = _chunkPass >= 1 && _chunkLiveZones >= 0 ? _chunkLiveZones : (cp.ZoneQuads > 0 ? CountZonedCells(cp) : 0);
             int zonesBuilt = math.clamp(liveZones, 0, cp.ZoneCells);
             int waterBuilt = 0, powerBuilt = 0;
             var builtUtils = FindUtilityBuildings(cp);
@@ -824,7 +1037,11 @@ namespace Placemaker.Game.City
                 if (builtUtils[bi] == Entity.Null) continue;
                 if (cp.Utilities[bi].Kind == CityUtilityKind.Power) powerBuilt++; else waterBuilt++;
             }
-            _progress.ChunkDone(idx, fromBuild ? st.GroupId : 0, built, zonesBuilt, waterBuilt, powerBuilt, sec);
+            int servicesBuilt = 0;
+            var builtSvcs = FindServiceBuildings(cp);
+            for (int bi = 0; bi < builtSvcs.Count; bi++) if (builtSvcs[bi] != Entity.Null) servicesBuilt++;
+            int amenitiesBuilt = _chunkPass == 2 ? math.clamp(_chunkAmenityBuilt, 0, cp.Amenities.Length) : 0;
+            _progress.ChunkDone(idx, fromBuild ? st.GroupId : 0, built, zonesBuilt, waterBuilt, powerBuilt, servicesBuilt, amenitiesBuilt, sec);
             if (fromBuild) { try { Services.Build.Acknowledge(); } catch (Exception) { } }
             _buildActive = false;
             _buildIndex = -1;
@@ -832,10 +1049,18 @@ namespace Placemaker.Game.City
             _chunkRoadBuilt = -1;
             _chunkLiveZones = -1;
             _utilityWaitFrames = 0;
+            _chunkServiceBuilt = 0;
+            _chunkAmenityBuilt = 0;
+            _amenityIndex = -1;
+            _amenityComposing = false;
+            _amenityTask = null;
+            _amenityBlock = null;
             string util = cp.WaterItems + cp.PowerItems > 0
                 ? $", utilities water/sewage {waterBuilt}/{cp.WaterItems} power {powerBuilt}/{cp.PowerItems}"
                 : "";
-            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} road items, {zonesBuilt}/{cp.ZoneCells} zone cells (live {liveZones} in {cp.ZoneQuads} strips){util}, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
+            string svc = cp.ServiceItems > 0 ? $", services {servicesBuilt}/{cp.ServiceItems}" : "";
+            string amen = cp.AmenityItems > 0 ? $", amenities {amenitiesBuilt}/{cp.AmenityItems}" : "";
+            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} road items, {zonesBuilt}/{cp.ZoneCells} zone cells (live {liveZones} in {cp.ZoneQuads} strips){util}{svc}{amen}, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
             Touch();
         }
 
@@ -873,6 +1098,126 @@ namespace Placemaker.Game.City
             }
             catch (Exception e) { Mod.Log.Warn("Placemaker city: utility scan failed: " + e.Message); }
             return found;
+        }
+
+        /// <summary>(V5) For every planned service building of the chunk: the live building entity (same prefab, at the planned position) or Entity.Null.</summary>
+        private List<Entity> FindServiceBuildings(CityChunkPlan cp)
+        {
+            var found = new List<Entity>();
+            if (cp?.Services == null) return found;
+            try
+            {
+                using var q = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<GameBuilding>(),
+                    ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.ReadOnly<global::Game.Objects.Transform>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+                using var ents = q.ToEntityArray(Allocator.Temp);
+                var used = new HashSet<Entity>();
+                foreach (var sb in cp.Services)
+                {
+                    var prefab = Services.Assets?.Resolve(new AssetRef(sb.Prefab), AssetCategories.Building) ?? Entity.Null;
+                    Entity hit = Entity.Null;
+                    if (prefab != Entity.Null)
+                        for (int i = 0; i < ents.Length && hit == Entity.Null; i++)
+                        {
+                            var e = ents[i];
+                            if (used.Contains(e)) continue;
+                            if (EntityManager.GetComponentData<PrefabRef>(e).m_Prefab != prefab) continue;
+                            var tr = EntityManager.GetComponentData<global::Game.Objects.Transform>(e);
+                            float2 p = new float2(tr.m_Position.x, tr.m_Position.z);
+                            float2 expect = new float2(sb.Position.x, sb.Position.z);
+                            if (math.distance(p, expect) <= 8f) { used.Add(e); hit = e; }
+                        }
+                    found.Add(hit);
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: service scan failed: " + e.Message); }
+            return found;
+        }
+
+        /// <summary>(V5) Read the real prefab lot sizes, coverage ranges and capacities of the service buildings before planning.</summary>
+        private void ResolveServiceSpecs(CityLayoutSettings settings)
+        {
+            if (settings?.Services == null) return;
+            foreach (var spec in settings.Services)
+            {
+                if (spec == null || string.IsNullOrEmpty(spec.Prefab)) continue;
+                var prefab = Services.Assets?.Resolve(new AssetRef(spec.Prefab), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null)
+                {
+                    Mod.Log.Warn($"Placemaker city: service prefab '{spec.Prefab}' not found; it stays unusable this plan");
+                    continue;
+                }
+                try
+                {
+                    if (EntityManager.HasComponent<BuildingData>(prefab))
+                    {
+                        var lot = EntityManager.GetComponentData<BuildingData>(prefab).m_LotSize;
+                        if (lot.x > 0 && lot.y > 0) { spec.LotX = lot.x; spec.LotY = lot.y; }
+                    }
+                    string data = "";
+                    bool coverage = false;
+                    if (EntityManager.HasComponent<CoverageData>(prefab))
+                    {
+                        var c = EntityManager.GetComponentData<CoverageData>(prefab);
+                        if (c.m_Capacity > 0f) { spec.Capacity = (int)Math.Round(c.m_Capacity); coverage = true; }
+                        if (c.m_Range > 0f) spec.Range = c.m_Range;
+                        data = $"coverage {c.m_Service} capacity {c.m_Capacity:F0} range {c.m_Range:F0} m";
+                    }
+                    switch (spec.Kind)
+                    {
+                        case CityServiceKind.Garbage:
+                            if (EntityManager.HasComponent<GarbageFacilityData>(prefab))
+                            {
+                                var g = EntityManager.GetComponentData<GarbageFacilityData>(prefab);
+                                if (g.m_GarbageCapacity > 0) spec.Capacity = g.m_GarbageCapacity;
+                                data = $"garbage capacity {g.m_GarbageCapacity}, vehicles {g.m_VehicleCapacity}, transport {g.m_TransportCapacity}, processing {g.m_ProcessingSpeed}";
+                            }
+                            break;
+                        case CityServiceKind.Deathcare:
+                            if (EntityManager.HasComponent<DeathcareFacilityData>(prefab))
+                            {
+                                var d = EntityManager.GetComponentData<DeathcareFacilityData>(prefab);
+                                // deaths per turn: the crematorium's processing rate (storage is only the corpse buffer)
+                                if (d.m_ProcessingRate > 0f) spec.Capacity = Math.Max(1, (int)Math.Round(d.m_ProcessingRate));
+                                else if (d.m_StorageCapacity > 0) spec.Capacity = Math.Max(1, d.m_StorageCapacity);
+                                data = $"hearse capacity {d.m_HearseCapacity}, storage {d.m_StorageCapacity}, processing {d.m_ProcessingRate}";
+                            }
+                            break;
+                        case CityServiceKind.Fire:
+                            if (EntityManager.HasComponent<FireStationData>(prefab))
+                            {
+                                var f = EntityManager.GetComponentData<FireStationData>(prefab);
+                                data = $"fire engines {f.m_FireEngineCapacity}";
+                            }
+                            break;
+                        case CityServiceKind.Police:
+                            if (EntityManager.HasComponent<PoliceStationData>(prefab))
+                            {
+                                var p = EntityManager.GetComponentData<PoliceStationData>(prefab);
+                                data = $"police cars {p.m_PatrolCarCapacity}, jail {p.m_JailCapacity}";
+                            }
+                            break;
+                        case CityServiceKind.Health:
+                            if (EntityManager.HasComponent<HospitalData>(prefab))
+                            {
+                                var h = EntityManager.GetComponentData<HospitalData>(prefab);
+                                data = $"ambulances {h.m_AmbulanceCapacity}, patients {h.m_PatientCapacity}, health range {h.m_HealthRange}";
+                            }
+                            break;
+                        case CityServiceKind.Education:
+                            if (EntityManager.HasComponent<SchoolData>(prefab))
+                            {
+                                var sc = EntityManager.GetComponentData<SchoolData>(prefab);
+                                data = $"students {sc.m_StudentCapacity}";
+                            }
+                            break;
+                    }
+                    Mod.Log.Info($"Placemaker city: service {Placemaker.Core.City.Services.KindId(spec.Kind)}{(string.IsNullOrEmpty(spec.Role) ? "" : "-" + spec.Role)} '{spec.Prefab}' — lot {spec.LotX}x{spec.LotY} cells ({spec.LotX * 4}x{spec.LotY * 4} m), capacity {spec.Capacity}, range {spec.Range:F0} m{(coverage ? "" : ", no coverage data")}{(data.Length > 0 ? "; " + data : "")}");
+                }
+                catch (Exception e) { Mod.Log.Warn("Placemaker city: service prefab read failed: " + e.Message); }
+            }
         }
 
         /// <summary>Read the real prefab lot sizes and capacities of the utility buildings before planning.</summary>
@@ -1030,6 +1375,12 @@ namespace Placemaker.Game.City
             _chunkPass = 0;
             _chunkRoadBuilt = -1;
             _chunkLiveZones = -1;
+            _chunkServiceBuilt = 0;
+            _chunkAmenityBuilt = 0;
+            _amenityIndex = -1;
+            _amenityComposing = false;
+            _amenityTask = null;
+            _amenityBlock = null;
             Mod.Log.Warn($"Placemaker city: chunk {idx + 1}/{_job.Total} FAILED ({key}) after {sec:F2} s — continuing; failed {_progress.Failed}/{_progress.Total}");
             Touch();
         }
@@ -1067,6 +1418,21 @@ namespace Placemaker.Game.City
                     if (ours) linked++;
                 }
                 Mod.Log.Info($"Placemaker city: gate links in game — {linked}/{total} road outside connections have a new road beside them (plan attach ids {_layout.Stats.GatesAttached}/{_layout.Stats.Gates})");
+                if (_layout.Scope.Kind != CityScopeKind.WholeMap)
+                {
+                    int links = 0, linkedExt = 0;
+                    foreach (var e in _layout.Roads)
+                    {
+                        if (e.GridKind >= 0 || e.EndAttach < 0) continue;
+                        links++;
+                        var near = _citySite.QueryNets(e.D.xz - new float2(6f), e.D.xz + new float2(6f), 200);
+                        foreach (var n in near) if (n.IsRoad && n.Id != e.EndAttach) { linkedExt++; break; }
+                    }
+                    if (links == 0)
+                        Mod.Log.Warn("Placemaker city: external links in game — none: the town has NO EXTERNAL TRAFFIC (residents and workers will not move in)");
+                    else
+                        Mod.Log.Info($"Placemaker city: external links in game — {linkedExt}/{links} access road(s) attach beside an existing road (plan {_layout.Stats.ExternalLinks})");
+                }
             }
             catch (Exception e) { Mod.Log.Warn("Placemaker city: gate link check failed: " + e.Message); }
         }

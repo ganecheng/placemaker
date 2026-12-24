@@ -113,7 +113,7 @@ namespace Placemaker.Game.City
                 Mod.Log.Warn("Placemaker city: groundwater capture failed (" + e.Message + "); assuming no groundwater");
             }
 
-            float margin = scope.Kind == CityScopeKind.WholeMap ? 250f : 40f;
+            float margin = scope.Kind == CityScopeKind.WholeMap ? 250f : 150f;   // V5: nearby roads within external reach
             var netList = QueryNets(rect.Min - new float2(margin), rect.Max + new float2(margin), SiteNetCap);
             site.Nets.AddRange(netList);
             nets = site.Nets.Count;

@@ -25,6 +25,10 @@ namespace Placemaker.Core.City
         public int[] EdgeIndices = Array.Empty<int>();
         public CityRoadEdge[] Edges = Array.Empty<CityRoadEdge>();
         public CityUtilityBuilding[] Utilities = Array.Empty<CityUtilityBuilding>();
+        /// <summary>(V5) service buildings of this chunk (spawned as permanent buildings after its utilities).</summary>
+        public CityServiceBuilding[] Services = Array.Empty<CityServiceBuilding>();
+        /// <summary>(V5) amenity blocks of this chunk: composed with the chosen recipe &amp; built after its services.</summary>
+        public CityAmenityBlock[] Amenities = Array.Empty<CityAmenityBlock>();
         /// <summary>Road net items (PlanWork.Flatten definition count).</summary>
         public int Items;
         /// <summary>Planned zone cells (8 m) of this chunk's zoning strips; counted in the job's task total.</summary>
@@ -32,6 +36,8 @@ namespace Placemaker.Core.City
         public int ZoneQuads;
         /// <summary>Utility building items of this chunk: water &amp; sewage ("water" category), power plants ("power").</summary>
         public int WaterItems, PowerItems;
+        /// <summary>(V5) service building items ("services") and amenity blocks ("amenities") of this chunk.</summary>
+        public int ServiceItems, AmenityItems;
         public float RoadM;
     }
 
@@ -72,6 +78,18 @@ namespace Placemaker.Core.City
                 foreach (var ub in layout.Utilities.Buildings)
                     if (ub.Chunk >= 0 && ub.Chunk < utilsByChunk.Length)
                         (utilsByChunk[ub.Chunk] ?? (utilsByChunk[ub.Chunk] = new List<CityUtilityBuilding>())).Add(ub);
+
+            // V5 service buildings and amenity blocks grouped by their chunk.
+            var svcByChunk = new List<CityServiceBuilding>[layout.Chunks.Count];
+            if (layout.Services?.Buildings != null)
+                foreach (var sb in layout.Services.Buildings)
+                    if (sb.Chunk >= 0 && sb.Chunk < svcByChunk.Length)
+                        (svcByChunk[sb.Chunk] ?? (svcByChunk[sb.Chunk] = new List<CityServiceBuilding>())).Add(sb);
+            var amenByChunk = new List<CityAmenityBlock>[layout.Chunks.Count];
+            if (layout.Services?.Amenities != null)
+                foreach (var ab in layout.Services.Amenities)
+                    if (ab.Chunk >= 0 && ab.Chunk < amenByChunk.Length)
+                        (amenByChunk[ab.Chunk] ?? (amenByChunk[ab.Chunk] = new List<CityAmenityBlock>())).Add(ab);
 
             var result = new List<CityChunkPlan>(layout.Chunks.Count);
             var settings = layout.Settings;
@@ -144,11 +162,15 @@ namespace Placemaker.Core.City
                     EdgeIndices = indices,
                     Edges = edges.ToArray(),
                     Utilities = ubList != null ? ubList.ToArray() : Array.Empty<CityUtilityBuilding>(),
+                    Services = svcByChunk[ci] != null ? svcByChunk[ci].ToArray() : Array.Empty<CityServiceBuilding>(),
+                    Amenities = amenByChunk[ci] != null ? amenByChunk[ci].ToArray() : Array.Empty<CityAmenityBlock>(),
                     Items = items,
                     ZoneCells = zoneCells,
                     ZoneQuads = zoneQuads,
                     WaterItems = waterItems,
                     PowerItems = powerItems,
+                    ServiceItems = svcByChunk[ci] != null ? svcByChunk[ci].Count : 0,
+                    AmenityItems = amenByChunk[ci] != null ? amenByChunk[ci].Count : 0,
                     RoadM = roadM,
                 });
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);

@@ -108,6 +108,14 @@ namespace Placemaker.Core.City
         /// <summary>Service regions (connected street-grid parts without highways) that carry demand; each needs its own utilities.</summary>
         public int UtilityRegions;
         public string UtilityNote = "";
+        // V5: external road links of small scopes, city service buildings, amenity blocks handed to recipes.
+        public int ExternalLinks;
+        public int ServiceFire, ServicePolice, ServiceHealth, ServiceEducation, ServiceGarbage, ServiceDeathcare, ServicePark;
+        public int ServiceUnmet;
+        /// <summary>Planned population / jobs the service demand is sized for.</summary>
+        public int ServiceResidents, ServiceJobs;
+        public int AmenityBlocks;
+        public string ServiceNote = "";
 
         public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway;
         public double HighwayKm => RoadMHighway / 1000.0;
@@ -166,6 +174,17 @@ namespace Placemaker.Core.City
 
         public int ArtStep => ArterialEvery > 0 ? CollectorEvery * ArterialEvery : 0;
 
+        // V5 (docs/CITY.md): small scopes connect their grid to existing roads near the scope edge (an access road
+        // from a perimeter node to the nearest point on an existing road within this reach; 0 = no external links).
+        public int ExternalLinksMax = 2;
+        public float ExternalReach = 120f;
+        /// <summary>(V5) Reserved blocks per chunk handed to existing recipes (amenities); 0 = none.</summary>
+        public int AmenitiesPerChunk = 1;
+        /// <summary>(V5) Shipped recipe ids cycled over the amenity blocks (parks, plazas, parking, shops).</summary>
+        public string[] AmenityRecipes = { "park", "plaza", "parking", "highStreet" };
+        /// <summary>(V5) City service buildings (capacities / ranges / lot sizes come from the real prefabs before planning).</summary>
+        public CityServiceSpec[] Services = CityServiceSpec.Defaults();
+
         public static CityLayoutSettings For(CityScopeKind kind)
         {
             switch (kind)
@@ -174,6 +193,8 @@ namespace Placemaker.Core.City
                     return new CityLayoutSettings { LocalCells = 72, CollectorEvery = 2, ArterialEvery = 3, Inset = 60f, ChunkCells = 12, HighwayCells = 96 };
                 case CityScopeKind.Region:
                     return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 2, ArterialEvery = 2, Inset = 0f, ChunkCells = 6 };
+                case CityScopeKind.TwoTiles:
+                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 3, ArterialEvery = 2, Inset = 0f, ChunkCells = 6 };
                 default:
                     return new CityLayoutSettings { LocalCells = 6, CollectorEvery = 3, ArterialEvery = 0, Inset = 0f, ChunkCells = 6 };
             }
@@ -221,6 +242,8 @@ namespace Placemaker.Core.City
         public CityLandUse LandUse = new CityLandUse();
         /// <summary>Water, sewage and power buildings (V4); filled by <see cref="Utilities.Apply"/>.</summary>
         public CityUtilities Utilities = new CityUtilities();
+        /// <summary>City service buildings &amp; amenity blocks (V5); filled by <see cref="Services.Apply"/>.</summary>
+        public CityServices Services = new CityServices();
         /// <summary>Grid origin (cell 0,0 corner) and cell size; cells are indexed Row (z) / Col (x).</summary>
         public float2 GridMin, GridStep;
         public int GridN;
@@ -295,7 +318,7 @@ namespace Placemaker.Core.City
             }
         }
 
-        private sealed class CompInfo { public double Length; public int GateEnds; public HashSet<long> Gates = new HashSet<long>(); }
+        private sealed class CompInfo { public double Length; public int GateEnds; public int Anchors; public int Links; public HashSet<long> Gates = new HashSet<long>(); }
 
         // ───────────────────────── plan ─────────────────────────
 
@@ -571,6 +594,48 @@ namespace Placemaker.Core.City
                     }
                 }
             }
+            // ── 4b. small scopes (V5): access roads to existing roads around the grid ──
+            //      A short local road from a perimeter grid node to the nearest point on an existing road within
+            //      ExternalReach, attached to that road at its far end. The game finds the road within 4 m.
+            if (scope.Kind != CityScopeKind.WholeMap && settings.ExternalReach > 0f && site.Nets != null && site.Nets.Count > 0 && chains.Count == 0)
+            {
+                var perim = new List<int>();
+                for (int i = 0; i <= n; i++) { perim.Add(i); perim.Add(n * n1 + i); }
+                for (int j = 1; j < n; j++) { perim.Add(j * n1); perim.Add(j * n1 + n); }
+                var usedNodes = new HashSet<int>();
+                foreach (var e in final)
+                {
+                    if (e.NodeA >= 0) usedNodes.Add(e.NodeA);
+                    if (e.NodeB >= 0) usedNodes.Add(e.NodeB);
+                }
+                var bestByNet = new Dictionary<long, (int Node, float2 NodePos, float2 Hit, float Dist)>();
+                foreach (var pid in perim)
+                {
+                    if (pid < 0 || pid >= n1 * n1 || pid >= nodes.Count || !usedNodes.Contains(pid)) continue;
+                    var p = nodes[pid];
+                    foreach (var net in site.Nets)
+                    {
+                        if (!net.IsRoad) continue;
+                        float2 q = NearestOnCubic(net.A, net.B, net.C, net.D, p, out float d, 24);
+                        if (d > settings.ExternalReach) continue;
+                        if (!bestByNet.TryGetValue(net.Id, out var cur) || d < cur.Dist) bestByNet[net.Id] = (pid, p, q, d);
+                    }
+                }
+                if (bestByNet.Count > 0)
+                {
+                    var links = new List<(long Id, int Node, float2 NodePos, float2 Hit, float Dist)>();
+                    foreach (var kv in bestByNet) links.Add((kv.Key, kv.Value.Node, kv.Value.NodePos, kv.Value.Hit, kv.Value.Dist));
+                    links.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+                    int maxLinks = math.clamp(settings.ExternalLinksMax, 1, 4);
+                    if (links.Count > maxLinks) links.RemoveRange(maxLinks, links.Count - maxLinks);
+                    foreach (var l in links)
+                        final.Add(new FinalEdge
+                        {
+                            A = l.NodePos, B = l.Hit, Class = CityRoadClass.Local, NodeA = l.Node, NodeB = -1,
+                            AttachA = -1, AttachB = l.Id, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(0.5f, l.Dist),
+                        });
+                }
+            }
             progress?.Invoke(0.78);
             cancel.ThrowIfCancellationRequested();
 
@@ -586,14 +651,22 @@ namespace Placemaker.Core.City
                 return -1 - finalIndex;   // free-floating piece (no node): its own component
             }
             var comps = new Dictionary<int, CompInfo>();
+            var gateAttachIds = new HashSet<long>();
+            foreach (var g in gateList) if (g.AttachId >= 0) gateAttachIds.Add(g.AttachId);
+            bool gateMode = gateList.Count > 0;
+            void AddAttach(CompInfo ci, long id)
+            {
+                ci.Anchors++;
+                if (gateMode && gateAttachIds.Contains(id)) ci.Gates.Add(id); else ci.Links++;
+            }
             for (int fi = 0; fi < final.Count; fi++)
             {
                 var e = final[fi];
                 int root = KeyOf(fi);
                 if (!comps.TryGetValue(root, out var ci)) comps[root] = ci = new CompInfo();
                 ci.Length += e.Length;
-                if (e.AttachA >= 0) { ci.GateEnds++; ci.Gates.Add(e.AttachA); }
-                if (e.AttachB >= 0) { ci.GateEnds++; ci.Gates.Add(e.AttachB); }
+                if (e.AttachA >= 0) AddAttach(ci, e.AttachA);
+                if (e.AttachB >= 0) AddAttach(ci, e.AttachB);
             }
             int bestRoot = -1; CompInfo best = null;
             foreach (var kv in comps)
@@ -601,10 +674,16 @@ namespace Placemaker.Core.City
                 var c = kv.Value;
                 bool better;
                 if (best == null) better = true;
-                else if (c.GateEnds > 0 && best.GateEnds == 0) better = true;
-                else if (c.GateEnds == 0 && best.GateEnds > 0) better = false;
-                else if (c.GateEnds > 0) better = c.Gates.Count > best.Gates.Count || (c.Gates.Count == best.Gates.Count && c.Length > best.Length);
-                else better = c.Length > best.Length;
+                else if (gateMode)
+                {
+                    // whole map: the component holding the outside road gates
+                    better = c.Gates.Count > best.Gates.Count || (c.Gates.Count == best.Gates.Count && c.Length > best.Length);
+                }
+                else
+                {
+                    // small scopes: the component connected to existing roads wins, then the longer one
+                    better = c.Anchors > best.Anchors || (c.Anchors == best.Anchors && c.Length > best.Length);
+                }
                 if (better) { best = c; bestRoot = kv.Key; }
             }
             var kept = new List<FinalEdge>(final.Count);
@@ -618,6 +697,7 @@ namespace Placemaker.Core.City
             // After pruning, every kept edge is in one component and every kept block borders it: the plan is connected.
             stats.Connected = kept.Count > 0;
             stats.GatesAttached = best != null ? best.Gates.Count : 0;
+            stats.ExternalLinks = best != null ? best.Links : 0;
             progress?.Invoke(0.86);
             cancel.ThrowIfCancellationRequested();
 
@@ -799,6 +879,9 @@ namespace Placemaker.Core.City
 
             // ── 8. utilities: water, sewage and power buildings on reserved blocks (V4) ──
             Placemaker.Core.City.Utilities.Apply(layout);
+
+            // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──
+            Placemaker.Core.City.Services.Apply(layout);
 
             progress?.Invoke(1.0);
             return layout;
@@ -1167,6 +1250,30 @@ namespace Placemaker.Core.City
                 return top;
             }
             private void Swap(int a, int b) { int ti = _id[a]; _id[a] = _id[b]; _id[b] = ti; float tf = _f[a]; _f[a] = _f[b]; _f[b] = tf; }
+        }
+
+        /// <summary>Nearest point on a cubic Bézier (XZ) to <paramref name="p"/>: sample the curve, project onto each
+        /// sampled chord (same approximation the game's attach search uses, finer).</summary>
+        private static float2 NearestOnCubic(float3 a, float3 b, float3 c, float3 d, float2 p, out float distance, int samples = 24)
+        {
+            float best = float.MaxValue;
+            float2 bestP = a.xz;
+            float2 prev = a.xz;
+            for (int k = 1; k <= samples; k++)
+            {
+                float t = k / (float)samples;
+                float u = 1f - t;
+                float2 cur = (u * u * u) * a.xz + (3f * u * u * t) * b.xz + (3f * u * t * t) * c.xz + (t * t * t) * d.xz;
+                float2 ab = cur - prev;
+                float l2 = math.lengthsq(ab);
+                float tt = l2 > 1e-8f ? math.clamp(math.dot(p - prev, ab) / l2, 0f, 1f) : 0f;
+                float2 hit = prev + ab * tt;
+                float dist = math.distance(p, hit);
+                if (dist < best) { best = dist; bestP = hit; }
+                prev = cur;
+            }
+            distance = best;
+            return bestP;
         }
     }
 }

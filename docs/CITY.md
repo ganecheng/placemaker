@@ -400,6 +400,101 @@ B 取消、C/D 待建，速度恢复 4。界面与状态 JSON 的中文文本、
 
 **风险**：服务覆盖与平衡规则；建筑的道路接入；大规模下的服务建筑 / 数量。
 
+**实现记录（2026-12-24）**：
+
+- 范围：`CityScopeKind` 加 `TwoTiles`（2×2 地块 = 1,200 m，`CityScope.two`；`For(TwoTiles)`：LocalCells 12 /
+  CollectorEvery 3 / ArterialEvery 2 / ChunkCells 6 → 4 段）；UI 范围选项、suite `scope` 步骤、协议 28。
+- `Core/City/LandUse.cs`：预留街区由 V3 的 1/9 提到 **1/4**（非工业街区 `Hash(row, col+12) % 4 == 0`）：给服务与
+  公共空间留地（街区类别、用途带不变，分区格相应减少）。
+- `Core/City/CityLayout.cs`：
+  - 小范围对外接驳（4b 步，连通性剪枝前）：从保留路网的周边节点出发，在 `site.Nets` 里找 `ExternalReach`
+    （120 m）内最近的已有道路（`IsRoad`），按道路去重按距离取至多 `ExternalLinksMax = 2` 条，各加一条本地支路
+    `FinalEdge`（NodeA = 周边节点、`AttachB` = 已有道路 Id、`BaseKind = -1`，直线到已有路最近点）；连通性剪枝
+    优先保留带接驳锚点的分量；`Stats.ExternalLinks`。`CitySiteCapture` 小范围已有路网捕获边距 40 → 150 m。
+    游戏里 `MakeCoursePos` 在 4 m 内找到已有路并接上；支路是普通本地道路，自带水 / 污水 / 低压电。
+  - `Stats` 增 `ExternalLinks`、`ServiceFire/Police/Health/Education/Garbage/Deathcare/Park`、`ServiceUnmet`、
+    `ServiceResidents/Jobs`、`AmenityBlocks`、`ServiceNote`；`CityLayout.Services`。
+- `Core/City/Services.cs`（新）：`CityServiceKind { Fire, Police, Health, Education, Garbage, Deathcare, Park }`
+  （教育含 `elementary` / `high` 两个规格）；`CityServiceSpec { Kind, Role, Prefab, LotX, LotY（4 m 格）,
+  Capacity, Range }` 默认小建筑：FireHouse02 3×4 / 25 000 / 5 000 m、PoliceStation02 5×5 / 20 000 / 5 000、
+  MedicalClinic02 5×5 / 7 500 / 2 500、ElementarySchool02 9×6 / 7 500 / 1 500、HighSchool02 12×8 / 15 000 / 3 500、
+  Landfill01 17×15 / 100 000、Crematorium01 8×10 / 100、BasketballCourt01 3×4 / 1 500 / 3 500。需求按规划分区格：
+  消防 / 警察 / 垃圾 = 居民 + 岗位，医疗 / 公园 = 居民，小学 = 居民×0.2，高中 = 居民×0.1，殡葬 = 居民×0.005；
+  `Need = max(1, ceil(需求 / 容量))`。**每个服务区**（V4 去掉高速的路网分量）独立选址：在预留街区（避开已有公用
+  设施与先前服务的矩形、0.5 m 间距）沿临本区道路的一侧、由近服务区需求质心到远扫（平地首个可行即停，坡地取
+  高差最小并限 `max(0.8 m, 0.06 × 长边)`）；记 `Block/Side/Chunk/Position（地块后边中点）/Yaw/Reach（地块中心到
+  范围最远角）`，`CoversScope = Range <= 0 || Reach <= Range`。`Lines` 按规格汇总需求 / 需要 / 已放 / 容量 /
+  未满足。公用设施与服务之后仍空的预留街区按每段 1 个（`AmenitiesPerChunk = 1`，离范围中心近的先）交给配方：
+  循环 `AmenityRecipes = ["park", "plaza", "parking", "highStreet"]`，记 `CityAmenityBlock { Block, Row, Col,
+  Chunk, RecipeId, Min/Max, Ring（块内部矩形 4 角带高度） }`。Core 实测：平地块 30 街区 / 6 预留 → 8 服务（消 1
+  警 1 医 1 学 2 垃圾 1 殡 1 公 1）全部落位 + 1 公园街区，与 3 座公用设施无重叠；2×2 118 街区 / 31 预留 → 10 服务
+  + 4 配方街区（park/plaza/parking/highStreet 各段 1 个）；区域 1800 m → 24 服务 + 5 公园。
+- Game：
+  - `CityDirectorSystem`：`ResolveServiceSpecs` 按名解析 7 类 prefab，从实际 prefab 读 `BuildingData.m_LotSize`、
+    `CoverageData`（消防 25 000/5 000、警察 20 000/5 000、医疗 7 500/2 500、小学 7 500/1 500、公园 1 500/3 500；
+    HighSchool02 无 CoverageData → 15 000/3 500）、`GarbageFacilityData.m_GarbageCapacity`（100 000）、
+    `DeathcareFacilityData.m_ProcessingRate`（100），日志逐项打印。建设每段三段：0 路 + 分区（原）→ 1 公用设施 +
+    服务建筑由 `CityUtilitySpawnSystem`（`Request.Service`、`Label`）作为永久实体发射并等落地 → 2 每个 amenity
+    街区：主线程 `SiteCapture.Capture(blockRing)`（此时该段道路已在世界里）+ `AttachmentFinder.Find(ring,
+    nearbyNets)` 取真实 SiteContext → 工作线程 `Composer.Compose(recipe, shape, context)`（`RecipeJson.Parse`
+    读 `Mods\Placemaker\Recipes\<id>.json`，种子由街区索引定值）→ `BuildService.Start` 走现有建造管线（每块
+    独立 group / lot）；失败 / 超时记日志继续下一块或完成。`ChunkDone` 记服务与 amenity 实建数；`VerifyGateLinks`
+    加小范围接驳校验（接驳端 6 m 内有别的既有道路）与「无对外交通」警告。
+  - `CityChunkPlans / CityJob / CityProgress`：`ServiceItems`、`AmenityItems` 进任务总数（`TotalServiceItems/
+    TotalAmenityItems/TotalItems`）与新分类 `services` / `amenities`；`ChunkDone` 加 services / amenities 参数
+    （保留旧 7 参重载）；`CityUi` 摘要加 `externalLinks`、各项服务数、`serviceUnmet/serviceResidents/serviceJobs`、
+    `amenities`；预计耗时加 服务×0.25 s + 每 amenity×0.5 s；协议 28。
+  - UI：范围加「2 × 2 地块」（`two`）；`CityStage.tsx` 方案卡加「城市服务」（各类数 + 按居民 / 岗位配置 + 未满足）
+    「公园与广场」，`Outside traffic` 行：整图显示 x/y 个对外公路口，小范围显示「已接入周边已有道路 N 处」或红字
+    「无对外交通 —— 居民和工人不会进来」；进度 / 完成页分类加 `services` / `amenities`；`zh-HANS` 新增 13 键、
+    `PlanGates` 改「对外交通」。
+  - `suite`：`GrowFacts` 加 V5 指标：`services`（按 `FireStation/Hospital/PoliceStation/School/GarbageFacility/
+    DeathcareFacility/Park` 组件计建筑数 + 平均效率）、`coverage`（带 `ServiceCoverage` 的道路边按服务计覆盖路边数、
+    均值、峰值）、`stats`（`CityStatisticsSystem.GetStatisticValue`：Population/HouseholdCount/Money/Income/
+    Expense/Wellbeing/WellbeingLevel/Health/HealthLevel/CitizensMovedIn/CitizensMovedAway/WorkerCount/Unemployed/
+    HomelessCount/ServiceWorkers/ServiceMaxWorkers）、`landValue`（`LandValueSystem` 格子地图反射读 `m_Map`：有值格、
+    均值、最大）；`suite/scenarios/city-v5.json`（v5tile 600 m、v5two 1200 m，湖用对象 `water {side:east, shore,
+    width 90, depth 4, bank 0.04}`、地面四周围已有环路 `roads: around, gap 26`）。
+  - 教训：湖岸坡度过陡（默认 BankGrade 0.12 > 路网 MaxGrade 0.06）会把岸边整条网格线当陡坡剪掉，岸线设施没处放
+    （场景湖用 4% 缓坡）；环路离范围边 16 m 时，路口净距要求（8 + 2.5 + 8 = 18.5 m）会把边界节点全判占用 → 接驳为 0，
+    场景留 26 m。
+
+**游戏内实测（2026-12-24；除注明外均 0 错误、0 异常、0 步骤错误）**：
+
+- `20261224-200735-city-v5`（2 场景，10 截图；构建 `27b28068`）：
+  - `v5tile`（600 m 地块 + 湖 + 环路）：7.2 km 路、30 街区（预留 6）、1 段、73 路项、2 391 分区格、38 路口；
+    公用 1 泵 85 545/5 415 + 1 排污口 100 000/5 415 + 1 电厂 200 000/6 205，未满足 0；对外接驳 2 处（游戏里 2/2
+    接上）；服务：消 1 警 1 医 1 学 2 垃圾 1 殡 1 公 1（居民 2 312 / 岗位 791），未满足 0；公共空间 1 块（公园）。
+    建成 2.41 s：73/73 路、2 197/2 391 分区格（live）、水 2/2、电 1/1、服务 8/8、公共空间 1/1（park，85 项）；
+    grow 18.3 s：建筑 49 → 204、废弃 0 / 危房 0；服务效率 消防 0.94 / 警察 1.0 / 医疗 0.94 / 学校 0.94 / 垃圾 0.94 /
+    殡葬 0.94 / 公园 0.67；覆盖 257 条路边中 消防 86（均值 4.99）、警察 86（4.0）、医疗 86（4.99）、教育 86（9.7）、
+    公园 228（8.73）；供水 22 002/22 002、供电 11 333/11 335（缺口 = 范围外既有建筑）；地价均值 5.44 / 最高 31.1。
+  - `v5two`（2×2 地块 1,200 m + 湖 + 环路，与 v5tile 同世界累计）：4 段、203 路项、118 街区（预留 31）、7 329 分区格；
+    1 泵 80 932/19 092 + 1 排污口 100 000 + 1 电厂 200 000/21 283，未满足 0；对外接驳 2 处（2/2）；服务 10 座
+    （消 1 警 1 医 2 学 2 垃圾 1 殡 1 公 2；居民 8 450 / 岗位 2 192），未满足 0；公共空间 4 块：block 31/段1 park、
+    37/段2 plaza、73/段3 parking、76/段4 highStreet。建成 10.4 s：203/203 路、7 227/7 329 分区格、水 2/2、电 1/1、
+    服务 10/10、公共空间 4/4；grow 34.5 s：建筑 218 → 687、废弃 0 / 危房 0；2×2 镇的 479 户供水 22 820/22 820、
+    污水 22 820/22 820、供电 13 411/13 411 全到位，地价均值 7.63；v5tile 因没有对外连接（环路不通向地图外）无新
+    居民，泵效率掉到 10% → 供水 9 956/22 001（V4 同一条游戏规则：容量依赖员工）；2×2 镇服务效率合计仍随居民
+    数量偏低。
+- `20261224-201437-city-map-grow`（整图，3 截图；构建 `5c3abfc8`）：16 段、1 869 路 + 165 924 分区格 + 12 水/污水
+  + 6 电 + **125 服务 + 14 公共空间** = 167 950 任务；公用：10 泵 + 2 排污口（污水缺 6：4 个不临水区没有排污口，
+  如实报）+ 6 电厂；服务全部落位：消 15 / 警 18 / 医 30 / 学 13 / 垃圾 6 / 殡 13 / 公 30，**未满足 0**（大区角
+  落在服务区范围外（out-of-range，V6 多中心）；公共空间 14 块（4 park / 4 plaza / 3 parking / 3 highStreet，按段各 1 块，分布在 chunk 2–16）。
+  建成 16/16 段 0 失败，55.9 s（路 1 869、分区 156 753/165 924、水 12/12、电 6/6、服务 125/125、公共空间 14/14；
+  比 V4 多 39 s，V6 调）；对外公路口 4/4 接上。grow 180.2 s：建筑 174 → 5 836、居民 1 077、**废弃 0 / 危房 0**；
+  服务：消防 15、警察 18、医疗 30、学校 13、垃圾 6、殡葬 13、公园 32；覆盖：医疗 1 025 条路边（均值 0.92）、
+  消防 1 461（0.81）、警察 1 457（0.80）、公园 1 294（8.29）、教育 568（1.69）；城市统计：人口 380（统计口径）、
+  家庭 209、**幸福 22 135 / 幸福等级 3 069、健康 17 988 / 健康等级 4 985**、搬入 380 / **搬走 0**、就业 304、
+  失业 16、无家可归 0、收入 340（沙盒金钱 ∞）；地价均值 33.5 / 最高 128.6。（供水 / 供电 / 污水在整图上仍因跨区
+  管网与员工不足有缺口，属 V6 的整图规模问题。）
+- `20261224-202051-city`（3 场景 19 截图，0 错误）：单地块（V4 的 440 m 平地湖、无环路）：68 路 / 30 街区（预留 6）/ 1 791 分区格；1 泵 53 066/4 433 + 1 排污口 100 000/4 433 + 1 电厂 200 000/5 129，未满足 0；服务 8 座（消 1 警 1 医 1 学 2 垃圾 1 殡 1 公 1）+ 1 公园街区全落位、未满足 0；没有已有道路 → 对外接驳 0，面板如实提示「无对外交通」（这是没有环路时的预期）；区域取消 / 山坡：0 步骤错误（区域预留占比提高后分区格略减）。
+
+**V5 结论与遗留**：地块与 2×2 地块的小镇在游戏里建成、服务 / 公共空间 / 接驳 / 覆盖 / 地价全部有数据；真正的
+人口、幸福度、健康、搬迁数据在整图（有 4 个对外公路口）grow 里为正且 0 搬走。suite 世界的单地块 / 2×2 环路没有
+连到地图的对外公路口，所以没人入住（真实游戏里地块靠近自己城市的路网 / 对外公路口会有人）；V6 要做：多中心让
+服务覆盖不再 out-of-range、整图人数足够时设施有人上班、跨区排污 / 供水 / 高压线、把整图 56 s 的建造时间压回。
+
 ### V6 —— 整图规模：性能与稳定
 
 **目标**：把 V2–V5 扩到整张地图，可预期、稳定、等多久都安全（M3）。
@@ -472,7 +567,7 @@ B 取消、C/D 待建，速度恢复 4。界面与状态 JSON 的中文文本、
 | V1   | 完成（待确认） | 1491544          | 20261222-203710-city：city-v1 建成 4/4、city-cancel 保留 1 块、0 错误、中文界面截图 | 界面中文（全量 zh-HANS）；暂停 4→0→4；道路街区为松散建造（无组） |
 | V2   | 完成（待确认） | 未提交（工作区） | 20261222-223830-city（单地块 / 区域取消 / 山坡单地块）与 20261222-224027-city-map（整图 11 段 1308 项 4.4 s、4/4 外部连接、连通），均 0 错误 | 单地块 8.4 km/36 街区；区域 46.8 km/144 街区；整图 167.8 km/324 街区/跳过 4860 格；Core 29 项相关测试通过 |
 | V3   | 完成           | 未提交（工作区） | 20261223-212729-city（单地块 / 区域取消 / 山坡：分区规划、建成、分区视图、快速 grow）、20261223-213038-city-map（整图 11 段 10.4 s、分区 91,135/96,480 格）、20261223-210523-city-map-grow（整图 180 s grow：4579 建筑、238 居民、0 废弃）、20261223-211003-city-grow（15 分钟 grow：1570 建筑、0 废弃 / 0 危房、0 步骤错误） | 分区格计入任务总数（97,788）；摘要显示用途占比；陡坡未分区；测试 34 项通过 |
-| V4   | 完成（待确认） | 未提交（工作区） | 20261224-013008-city（单地块湖：泵 / 排污口 / 电厂各 1、未满足 0；grow 供水 15 150/15 176、污水 15 150/15 176、供电 3 167/3 957，缺口都是范围外既有建筑；区域取消 / 山坡干地缺 2）、20261224-012408-city-map（整图 16 段 16.6 s、21 设施、5 个服务区、未满足 7）、20261224-013435-city-map-grow（180 s grow：5765 建筑、505 居民、0 废弃 / 0 危房；5 区供电到位、4 区供水到位、临水 1 区排污到位）、20261224-014008-city-grow（区域 15 分钟 grow：1552 建筑、0 废弃 / 危房、0 错误；无对外公路 → 设施缺员工效率下降，区域内无湖岸 → 缺排污口 1） | 设施以永久实体发射（含标记子网与子对象）；服务区按去掉高速的路网分量划分、各自选址；整图 100% 服务需跨区管线（V6）；测试 42 项通过 |
-| V5   | 未开始         | —                | —                                                                                   | M2                                                               |
+| V4   | 完成 | 未提交（工作区） | 20261224-013008-city（单地块湖：泵 / 排污口 / 电厂各 1、未满足 0；grow 供水 15 150/15 176、污水 15 150/15 176、供电 3 167/3 957，缺口都是范围外既有建筑；区域取消 / 山坡干地缺 2）、20261224-012408-city-map（整图 16 段 16.6 s、21 设施、5 个服务区、未满足 7）、20261224-013435-city-map-grow（180 s grow：5765 建筑、505 居民、0 废弃 / 0 危房；5 区供电到位、4 区供水到位、临水 1 区排污到位）、20261224-014008-city-grow（区域 15 分钟 grow：1552 建筑、0 废弃 / 危房、0 错误；无对外公路 → 设施缺员工效率下降，区域内无湖岸 → 缺排污口 1） | 设施以永久实体发射（含标记子网与子对象）；服务区按去掉高速的路网分量划分、各自选址；整图 100% 服务需跨区管线（V6）；测试 42 项通过 |
+| V5   | 完成（待确认） | 未提交（工作区） | 20261224-200735-city-v5（v5tile：600 m 地块 + 湖 + 环路，7.2 km 路 / 30 街区（6 预留）/ 2 391 格；1 泵 85 545/5 415 + 1 排污口 + 1 电厂；接驳 2/2；8 服务 + 1 公园街区；建成 2.4 s；grow 18 s 建筑 49→204、服务效率 0.94–1、地价 5.44）；同 run v5two：2×2 地块 1 200 m，4 段 203 路 / 118 街区（31 预留）/ 7 329 格；10 服务 + 4 公共空间（park/plaza/parking/highStreet）；建成 10.4 s；grow 34 s 建筑 687（含 tile）、0 废弃）、20261224-201437-city-map-grow（整图 16 段 / 125 服务 + 14 公共空间，55.9 s 0 失败；grow 180 s：5 836 建筑、1 077 居民、0 废弃 / 危房；幸福 22 135、健康 17 988、地价均值 33.5、搬入 380 / 搬走 0） | 7 类服务按容量与距离、每服务区落在预留街区；公共空间交现有配方 Composer 现建（每段 1 块，循环 park/plaza/parking/highStreet）；小范围接周边已有路 2 处、无路红字提示（无对外交通）；整图排污 / 供水 / 供电完整覆盖与员工、跨区管网留 V6；测试 49 项通过 |
 | V6   | 未开始         | —                | —                                                                                   | M3                                                               |
 | V7   | 未开始         | —                | —                                                                                   |                                                                  |

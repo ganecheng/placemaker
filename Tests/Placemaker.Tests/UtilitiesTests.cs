@@ -330,24 +330,53 @@ namespace Placemaker.Tests
             var job = CityJob.FromLayout(layout, plans);
             Assert.Equal(2, job.TotalWaterItems);
             Assert.Equal(1, job.TotalPowerItems);
-            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + 3, job.TotalItems);
+            Assert.Equal(plans.Sum(p => p.ServiceItems), job.TotalServiceItems);
+            Assert.Equal(plans.Sum(p => p.AmenityItems), job.TotalAmenityItems);
+            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + 3 + job.TotalServiceItems + job.TotalAmenityItems, job.TotalItems);
             var p = new CityProgress(job);
             var ids = p.Categories.Select(c => c.Id).ToList();
             Assert.Contains("water", ids);
             Assert.Contains("power", ids);
             Assert.Equal(2, p.Category("water").Planned);
             Assert.Equal(1, p.Category("power").Planned);
+            if (job.TotalServiceItems > 0) Assert.Equal(job.TotalServiceItems, p.Category("services").Planned);
+            if (job.TotalAmenityItems > 0) Assert.Equal(job.TotalAmenityItems, p.Category("amenities").Planned);
+            foreach (var cp in plans)
+            {
+                if (cp.ServiceItems == 0) { Assert.Empty(cp.Services); continue; }
+                Assert.Equal(cp.ServiceItems, cp.Services.Length);
+                // each planned service building sits on a reserved block of its chunk, on a road side, inside its block
+                foreach (var sb in cp.Services)
+                {
+                    Assert.Equal(sb.Chunk, cp.Index);
+                    Assert.True(layout.LandUse.BlockClass[sb.Block] == CityLandClass.Reserved, "service block is reserved");
+                    Assert.False(string.IsNullOrEmpty(sb.Prefab));
+                    Assert.True(sb.Min.x < sb.Max.x && sb.Min.y < sb.Max.y);
+                }
+            }
+            foreach (var cp in plans)
+                foreach (var am in cp.Amenities)
+                {
+                    Assert.Equal(am.Chunk, cp.Index);
+                    Assert.True(layout.LandUse.BlockClass[am.Block] == CityLandClass.Reserved, "amenity block is reserved");
+                    Assert.False(string.IsNullOrEmpty(am.RecipeId));
+                    Assert.Equal(4, am.Ring.Length);
+                }
 
             // complete the chunk that carries the utilities
             int idx = plans.FindIndex(c => c.WaterItems + c.PowerItems > 0);
             p.BeginBuild();
             p.BeginChunk(idx);
             var cp2 = plans[idx];
-            p.ChunkDone(idx, 0, cp2.Items, cp2.ZoneCells, cp2.WaterItems, cp2.PowerItems, 1.0);
+            p.ChunkDone(idx, 0, cp2.Items, cp2.ZoneCells, cp2.WaterItems, cp2.PowerItems, cp2.ServiceItems, cp2.AmenityItems, 1.0);
             Assert.Equal(cp2.WaterItems, p.Chunks[idx].WaterItemsBuilt);
             Assert.Equal(cp2.PowerItems, p.Chunks[idx].PowerItemsBuilt);
+            Assert.Equal(cp2.ServiceItems, p.Chunks[idx].ServiceItemsBuilt);
+            Assert.Equal(cp2.AmenityItems, p.Chunks[idx].AmenityItemsBuilt);
             Assert.Equal(cp2.WaterItems, p.Category("water").Built);
             Assert.Equal(cp2.PowerItems, p.Category("power").Built);
+            if (cp2.ServiceItems > 0) Assert.Equal(cp2.ServiceItems, p.Category("services").Built);
+            if (cp2.AmenityItems > 0) Assert.Equal(cp2.AmenityItems, p.Category("amenities").Built);
             AssertProgressInvariants(p);
         }
 

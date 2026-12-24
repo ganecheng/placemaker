@@ -52,7 +52,7 @@ namespace Placemaker.Game.Suite
                 case "scope":
                 {
                     string kind = ((string)step["kind"] ?? "tile").Trim().ToLowerInvariant();
-                    if (kind != "tile" && kind != "region" && kind != "map") { rec["error"] = "city scope: unknown kind '" + kind + "'"; break; }
+                    if (kind != "tile" && kind != "two" && kind != "region" && kind != "map") { rec["error"] = "city scope: unknown kind '" + kind + "'"; break; }
                     yield return UiAct(st, rec, "city scope " + kind, "city-scope-" + kind, "cityScope", new object[] { kind },
                         () => CityStr(CityStateObj(CityDir.StateJson())["scope"]?["kind"]) == kind,
                         () => CityDir.SetScope(CityScope.KindOf(kind)));
@@ -147,9 +147,10 @@ namespace Placemaker.Game.Suite
                          "city-stage", "city-scope-size", "city-plan-progress", "city-plan-phase", "city-plan-elapsed", "city-plan-title",
                          "city-sum-scope", "city-sum-center", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
                          "city-sum-items", "city-sum-zones", "city-sum-zones-by", "city-sum-estimate", "city-sum-water", "city-sum-sewage", "city-sum-power", "city-sum-unmet",
+                         "city-sum-services", "city-sum-service-note", "city-sum-service-unmet", "city-sum-amenities",
                          "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connected", "city-sum-ms",
                          "city-percent", "city-phase", "city-total", "city-done", "city-remaining", "city-failed", "city-current",
-                         "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox",
+                         "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-cat-services", "city-cat-amenities", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox",
                      })
             {
                 JObject reply = null;

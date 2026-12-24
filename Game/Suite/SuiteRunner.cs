@@ -1270,6 +1270,135 @@ namespace Placemaker.Game.Suite
             }
             catch (Exception e) { water["error"] = e.Message; }
 
+            // ── (V5) city services, service coverage on roads, city statistics and land value ──
+            var services = new JObject();
+            try
+            {
+                int fireN = 0, policeN = 0, hospitalN = 0, schoolN = 0, garbageN = 0, deathcareN = 0, parkN = 0;
+                float fireE = 0f, policeE = 0f, hospitalE = 0f, schoolE = 0f, garbageE = 0f, deathcareE = 0f, parkE = 0f;
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.Efficiency>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        bool isFire = em.HasComponent<global::Game.Buildings.FireStation>(e);
+                        bool isPolice = em.HasComponent<global::Game.Buildings.PoliceStation>(e);
+                        bool isHospital = em.HasComponent<global::Game.Buildings.Hospital>(e);
+                        bool isSchool = em.HasComponent<global::Game.Buildings.School>(e);
+                        bool isGarbage = em.HasComponent<global::Game.Buildings.GarbageFacility>(e);
+                        bool isDeathcare = em.HasComponent<global::Game.Buildings.DeathcareFacility>(e);
+                        bool isPark = em.HasComponent<global::Game.Buildings.Park>(e);
+                        if (!(isFire || isPolice || isHospital || isSchool || isGarbage || isDeathcare || isPark)) continue;
+                        float eff = 1f;
+                        var ef = em.GetBuffer<global::Game.Buildings.Efficiency>(e, true);
+                        for (int k = 0; k < ef.Length; k++) eff *= math.max(0f, ef[k].m_Efficiency);
+                        if (isFire) { fireN++; fireE += eff; }
+                        if (isPolice) { policeN++; policeE += eff; }
+                        if (isHospital) { hospitalN++; hospitalE += eff; }
+                        if (isSchool) { schoolN++; schoolE += eff; }
+                        if (isGarbage) { garbageN++; garbageE += eff; }
+                        if (isDeathcare) { deathcareN++; deathcareE += eff; }
+                        if (isPark) { parkN++; parkE += eff; }
+                    }
+                }
+                services["fire"] = fireN; services["fireEfficiency"] = fireN > 0 ? fireE / fireN : 0f;
+                services["police"] = policeN; services["policeEfficiency"] = policeN > 0 ? policeE / policeN : 0f;
+                services["health"] = hospitalN; services["healthEfficiency"] = hospitalN > 0 ? hospitalE / hospitalN : 0f;
+                services["education"] = schoolN; services["educationEfficiency"] = schoolN > 0 ? schoolE / schoolN : 0f;
+                services["garbage"] = garbageN; services["garbageEfficiency"] = garbageN > 0 ? garbageE / garbageN : 0f;
+                services["deathcare"] = deathcareN; services["deathcareEfficiency"] = deathcareN > 0 ? deathcareE / deathcareN : 0f;
+                services["park"] = parkN; services["parkEfficiency"] = parkN > 0 ? parkE / parkN : 0f;
+            }
+            catch (Exception e) { services["error"] = e.Message; }
+
+            var coverage = new JObject();
+            try
+            {
+                // Game.Net.ServiceCoverage buffers on net edges; index = CoverageService:
+                // 0 Healthcare, 1 FireRescue, 2 Police, 3 Park, 4 PostService, 5 Education, 6 EmergencyShelter, 7 Welfare
+                int edges = 0;
+                var covered = new int[8];
+                var sum = new float[8];
+                var peak = new float[8];
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Net.Edge>(), ComponentType.ReadOnly<global::Game.Net.ServiceCoverage>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var b = em.GetBuffer<global::Game.Net.ServiceCoverage>(ents[i], true);
+                        edges++;
+                        for (int k = 0; k < math.min(8, b.Length); k++)
+                        {
+                            float c = math.csum(b[k].m_Coverage) * 0.5f;
+                            if (c > 0.02f) { covered[k]++; sum[k] += c; peak[k] = math.max(peak[k], c); }
+                        }
+                    }
+                }
+                coverage["edges"] = edges;
+                coverage["healthcare"] = new JArray(covered[0], covered[0] > 0 ? sum[0] / covered[0] : 0f, peak[0]);
+                coverage["fire"] = new JArray(covered[1], covered[1] > 0 ? sum[1] / covered[1] : 0f, peak[1]);
+                coverage["police"] = new JArray(covered[2], covered[2] > 0 ? sum[2] / covered[2] : 0f, peak[2]);
+                coverage["park"] = new JArray(covered[3], covered[3] > 0 ? sum[3] / covered[3] : 0f, peak[3]);
+                coverage["education"] = new JArray(covered[5], covered[5] > 0 ? sum[5] / covered[5] : 0f, peak[5]);
+            }
+            catch (Exception e) { coverage["error"] = e.Message; }
+
+            var stats = new JObject();
+            try
+            {
+                var cs = _world.GetOrCreateSystemManaged<global::Game.Simulation.CityStatisticsSystem>();
+                if (cs != null)
+                {
+                    void Stat(string key, global::Game.City.StatisticType type)
+                    {
+                        try { stats[key] = cs.GetStatisticValue(type, 0); }
+                        catch (Exception e) { stats[key] = "error " + e.GetType().Name; }
+                    }
+                    Stat("population", global::Game.City.StatisticType.Population);
+                    Stat("households", global::Game.City.StatisticType.HouseholdCount);
+                    Stat("money", global::Game.City.StatisticType.Money);
+                    Stat("income", global::Game.City.StatisticType.Income);
+                    Stat("expense", global::Game.City.StatisticType.Expense);
+                    Stat("wellbeing", global::Game.City.StatisticType.Wellbeing);
+                    Stat("wellbeingLevel", global::Game.City.StatisticType.WellbeingLevel);
+                    Stat("health", global::Game.City.StatisticType.Health);
+                    Stat("healthLevel", global::Game.City.StatisticType.HealthLevel);
+                    Stat("movedIn", global::Game.City.StatisticType.CitizensMovedIn);
+                    Stat("movedAway", global::Game.City.StatisticType.CitizensMovedAway);
+                    Stat("workers", global::Game.City.StatisticType.WorkerCount);
+                    Stat("unemployed", global::Game.City.StatisticType.Unemployed);
+                    Stat("homeless", global::Game.City.StatisticType.HomelessCount);
+                    Stat("serviceWorkers", global::Game.City.StatisticType.ServiceWorkers);
+                    Stat("serviceMaxWorkers", global::Game.City.StatisticType.ServiceMaxWorkers);
+                }
+            }
+            catch (Exception e) { stats["error"] = e.Message; }
+
+            var land = new JObject();
+            try
+            {
+                var lv = _world.GetOrCreateSystemManaged<global::Game.Simulation.LandValueSystem>();
+                if (lv != null)
+                {
+                    var fld = typeof(global::Game.Simulation.CellMapSystem<global::Game.Simulation.LandValueCell>).GetField("m_Map", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    if (fld != null && fld.GetValue(lv) is global::Unity.Collections.NativeArray<global::Game.Simulation.LandValueCell> map && map.IsCreated)
+                    {
+                        float s = 0f, mx = 0f; int n = 0;
+                        for (int i = 0; i < map.Length; i++)
+                        {
+                            float v = map[i].m_LandValue;
+                            if (v > 0.01f) { s += v; n++; if (v > mx) mx = v; }
+                        }
+                        land["cells"] = map.Length;
+                        land["valued"] = n;
+                        land["average"] = n > 0 ? s / n : 0f;
+                        land["max"] = mx;
+                    }
+                }
+            }
+            catch (Exception e) { land["error"] = e.Message; }
+
             return new JObject
             {
                 ["buildings"] = _fixture.CountAllBuildings(),
@@ -1293,6 +1422,10 @@ namespace Placemaker.Game.Suite
                 },
                 ["water"] = water,
                 ["power"] = power,
+                ["services"] = services,
+                ["coverage"] = coverage,
+                ["stats"] = stats,
+                ["landValue"] = land,
             };
         }
 

@@ -56,6 +56,10 @@ namespace Placemaker.Core.City
         public int WaterItemsBuilt;
         public int PowerItemsPlanned;
         public int PowerItemsBuilt;
+        public int ServiceItemsPlanned;
+        public int ServiceItemsBuilt;
+        public int AmenityItemsPlanned;
+        public int AmenityItemsBuilt;
         public int GroupId;
         public string ErrorKey = "";
         public object[] ErrorArgs;
@@ -119,6 +123,8 @@ namespace Placemaker.Core.City
                     ZoneCellsPlanned = Math.Max(0, c.ZoneCellsPlanned),
                     WaterItemsPlanned = Math.Max(0, c.WaterItemsPlanned),
                     PowerItemsPlanned = Math.Max(0, c.PowerItemsPlanned),
+                    ServiceItemsPlanned = Math.Max(0, c.ServiceItemsPlanned),
+                    AmenityItemsPlanned = Math.Max(0, c.AmenityItemsPlanned),
                 });
             _categories.Add(new CityCategoryCount { Id = CityJob.RoadsCategoryId, Planned = job.TotalRoadItems });
             if (job.TotalZoneCells > 0)
@@ -127,6 +133,10 @@ namespace Placemaker.Core.City
                 _categories.Add(new CityCategoryCount { Id = CityJob.WaterCategoryId, Planned = job.TotalWaterItems });
             if (job.TotalPowerItems > 0)
                 _categories.Add(new CityCategoryCount { Id = CityJob.PowerCategoryId, Planned = job.TotalPowerItems });
+            if (job.TotalServiceItems > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.ServicesCategoryId, Planned = job.TotalServiceItems });
+            if (job.TotalAmenityItems > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.AmenitiesCategoryId, Planned = job.TotalAmenityItems });
         }
 
         public CityCategoryCount Category(string id)
@@ -175,7 +185,12 @@ namespace Placemaker.Core.City
             CurrentFraction = Math.Max(0, Math.Min(1, fraction));
         }
 
-        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt, double seconds)
+        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt, double seconds) =>
+            ChunkDone(index, groupId, itemsBuilt, zoneCellsBuilt, waterBuilt, powerBuilt, 0, 0, seconds);
+
+        /// <summary>(V5) Adds the service buildings and amenity blocks completed inside the chunk.</summary>
+        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt,
+            int servicesBuilt, int amenitiesBuilt, double seconds)
         {
             if (Finished || Bad(index)) return;
             var c = _chunks[index];
@@ -186,6 +201,8 @@ namespace Placemaker.Core.City
             c.ZoneCellsBuilt = Math.Max(0, Math.Min(c.ZoneCellsPlanned, zoneCellsBuilt));
             c.WaterItemsBuilt = Math.Max(0, Math.Min(c.WaterItemsPlanned, waterBuilt));
             c.PowerItemsBuilt = Math.Max(0, Math.Min(c.PowerItemsPlanned, powerBuilt));
+            c.ServiceItemsBuilt = Math.Max(0, Math.Min(c.ServiceItemsPlanned, servicesBuilt));
+            c.AmenityItemsBuilt = Math.Max(0, Math.Min(c.AmenityItemsPlanned, amenitiesBuilt));
             c.Seconds = Math.Max(0, seconds);
             Done++;
             var roads = Category(CityJob.RoadsCategoryId);
@@ -196,6 +213,10 @@ namespace Placemaker.Core.City
             if (water != null) water.Built += c.WaterItemsBuilt;
             var power = Category(CityJob.PowerCategoryId);
             if (power != null) power.Built += c.PowerItemsBuilt;
+            var services = Category(CityJob.ServicesCategoryId);
+            if (services != null) services.Built += c.ServiceItemsBuilt;
+            var amenities = Category(CityJob.AmenitiesCategoryId);
+            if (amenities != null) amenities.Built += c.AmenityItemsBuilt;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 

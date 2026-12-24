@@ -192,7 +192,7 @@ namespace Placemaker.Tests
             Assert.Equal(plans.Sum(p => p.PowerItems), job.TotalPowerItems);
             Assert.Equal(0, job.TotalWaterItems);      // dry flat site: no groundwater, no shoreline
             Assert.True(job.TotalPowerItems > 0, "region power plants");
-            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + job.TotalWaterItems + job.TotalPowerItems, job.TotalItems);
+            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + job.TotalWaterItems + job.TotalPowerItems + job.TotalServiceItems + job.TotalAmenityItems, job.TotalItems);
             Assert.Equal(new[] { "1", "2", "3", "4" }, job.Chunks.Select(c => c.Id));
             Assert.Equal(CityScopeKind.Region, job.Scope.Kind);
         }
@@ -241,7 +241,7 @@ namespace Placemaker.Tests
             Assert.True(job.TotalZoneCells > 0, "whole-map zoning cells");
             Assert.Equal(0, job.TotalWaterItems);      // dry map: no groundwater, no shoreline
             Assert.True(job.TotalPowerItems > 0, "whole-map power plants");
-            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + job.TotalWaterItems + job.TotalPowerItems, job.TotalItems);
+            Assert.Equal(job.TotalRoadItems + job.TotalZoneCells + job.TotalWaterItems + job.TotalPowerItems + job.TotalServiceItems + job.TotalAmenityItems, job.TotalItems);
 
             // deterministic
             var again = CityLayout.Plan(site, CityScope.WholeMap());
@@ -344,9 +344,11 @@ namespace Placemaker.Tests
             Assert.Equal(3, st.SkippedObstacle);
             Assert.Equal(33, layout.Blocks.Count);
             Assert.True(st.Connected);
-            // no kept road within its half width + clearance of the existing net
+            // no kept grid road within its half width + clearance of the existing net; the V5 access road is the
+            // deliberate exception: it ends on the existing road to attach to it
             foreach (var e in layout.Roads)
             {
+                if (e.GridKind < 0) continue;
                 for (int k = 0; k <= 20; k++)
                 {
                     float2 p = math.lerp(e.A.xz, e.D.xz, k / 20f);
@@ -354,6 +356,13 @@ namespace Placemaker.Tests
                         Assert.True(math.abs(p.y - 150f) > e.Width * 0.5f + 2.5f - 1.02f, $"road {e.Index} at {p} overlaps the existing road");
                 }
             }
+            // V5: one access road leaves a perimeter node and attaches to the existing road
+            Assert.Equal(1, st.ExternalLinks);
+            var access = layout.Roads.Where(e => e.GridKind < 0).ToList();
+            Assert.Single(access);
+            Assert.Equal(77, access[0].EndAttach);
+            Assert.True(access[0].StartNode >= 0);
+            Assert.True(st.Connected);
         }
 
         // ───────────── job / progress / UI model ─────────────
@@ -548,8 +557,8 @@ namespace Placemaker.Tests
         public void UiStateIdlePlanningPlannedAndBuilding()
         {
             // idle: setup page
-            var idle = CityUi.State(new CityUiInput { ScopeKind = CityScopeKind.SingleTile }, 27);
-            Assert.Equal(27, idle["protocol"].AsNumber());
+            var idle = CityUi.State(new CityUiInput { ScopeKind = CityScopeKind.SingleTile }, 28);
+            Assert.Equal(28, idle["protocol"].AsNumber());
             Assert.False(idle["view"].AsBool());
             Assert.Equal("idle", idle["stage"].AsString());
             Assert.Equal("tile", idle["scope"]["kind"].AsString());
@@ -563,7 +572,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "planning", ScopeKind = CityScopeKind.Region, HasScopeCenter = true, ScopeCenter = new float2(10f, 20f),
                 PlanningProgress = 0.42, PlanningSeconds = 3.5, PlanningPhase = "chunks",
-            }, 27);
+            }, 28);
             Assert.Equal("planning", planning["stage"].AsString());
             Assert.True(planning["view"].AsBool());
             Assert.Equal("region", planning["scope"]["kind"].AsString());
@@ -582,7 +591,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "planned", ScopeKind = CityScopeKind.SingleTile, HasScopeCenter = true, ScopeCenter = float2.zero,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), PlanMs = 123.4,
-            }, 27);
+            }, 28);
             Assert.Equal("planned", planned["stage"].AsString());
             var plan = planned["plan"];
             Assert.Equal("tile", plan["scopeKind"].AsString());
@@ -600,10 +609,16 @@ namespace Placemaker.Tests
             Assert.True(mix.Items.Count >= 2, "zone mix entries");
             int mixSum = mix.Items.Sum(z => (int)z["cells"].AsNumber());
             Assert.True(mixSum > 0 && mixSum <= plan["zoningCells"].AsNumber());
+            int planServices = (int)(plan["servicesFire"].AsNumber() + plan["servicesPolice"].AsNumber() + plan["servicesHealth"].AsNumber()
+                + plan["servicesEducation"].AsNumber() + plan["servicesGarbage"].AsNumber() + plan["servicesDeathcare"].AsNumber() + plan["servicesPark"].AsNumber());
             Assert.Equal(
                 System.Math.Round(CityUi.EstimateBuildSeconds(1, 84, (int)plan["zoningCells"].AsNumber(),
-                    (int)(plan["utilityWater"].AsNumber() + plan["utilitySewage"].AsNumber()), (int)plan["utilityPower"].AsNumber()), 1),
+                    (int)(plan["utilityWater"].AsNumber() + plan["utilitySewage"].AsNumber()), (int)plan["utilityPower"].AsNumber(),
+                    planServices, (int)plan["amenities"].AsNumber()), 1),
                 plan["estimateSeconds"].AsNumber(), 3);
+            Assert.True(planServices > 0, "planned services " + planServices);
+            Assert.Equal(layout.Stats.ServiceUnmet, plan["serviceUnmet"].AsNumber());
+            Assert.True(plan["amenities"].AsNumber() > 0, "planned amenity blocks");
             Assert.Equal(45, plan["junctions"].AsNumber());
             Assert.True(plan["connected"].AsBool());
             Assert.Equal(0, plan["skippedWater"].AsNumber());
@@ -622,7 +637,7 @@ namespace Placemaker.Tests
                 View = true, Stage = "building", ScopeKind = CityScopeKind.SingleTile,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = plans.Sum(p => p.Items), Progress = progress,
                 UnlockAll = true, UnlimitedMoney = true, UnlockMapTiles = true,
-            }, 27);
+            }, 28);
             var build = building["build"];
             Assert.Equal("building", building["stage"].AsString());
             Assert.Equal(1, build["total"].AsNumber());
@@ -635,7 +650,7 @@ namespace Placemaker.Tests
             Assert.Equal(0.35, build["current"]["progress"].AsNumber(), 3);
             Assert.Equal(84, build["categories"].Items[0]["planned"].AsNumber());
             Assert.Equal("roads", build["categories"].Items[0]["id"].AsString());
-            Assert.Equal(3, build["categories"].Items.Count());   // dry tile: roads, zones, power (no shoreline / groundwater)
+            Assert.Equal(5, build["categories"].Items.Count());   // dry tile: roads, zones, power, services, amenities (no shoreline / groundwater)
             Assert.Equal("zones", build["categories"].Items[1]["id"].AsString());
             Assert.Equal(layout.Stats.ZoningCells, build["categories"].Items[1]["planned"].AsNumber());
             Assert.Equal(0, build["categories"].Items[1]["built"].AsNumber());
@@ -662,7 +677,7 @@ namespace Placemaker.Tests
             {
                 View = true, Stage = "failed", ScopeKind = CityScopeKind.SingleTile,
                 Plan = layout.Stats, PlanChunks = plans.Count, PlanItems = 84, Progress = progress,
-            }, 27);
+            }, 28);
             Assert.Equal("failed", failed["stage"].AsString());
             Assert.Equal("failed", failed["build"]["chunks"].Items[0]["phase"].AsString());
             Assert.Equal("Placemaker.Issue.PlanFailed", failed["build"]["chunks"].Items[0]["error"]["key"].AsString());

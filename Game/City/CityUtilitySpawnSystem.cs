@@ -41,6 +41,10 @@ namespace Placemaker.Game.City
             public float Yaw;
             public CityUtilityKind Kind;
             public int Chunk;
+            /// <summary>(V5) A city service building (fire / police / health / school / garbage / deathcare / park).</summary>
+            public bool Service;
+            /// <summary>Log label (utility kind or service prefab name).</summary>
+            public string Label;
         }
 
         private sealed class Item
@@ -137,19 +141,19 @@ namespace Placemaker.Game.City
                         }
                         if (hit == Entity.Null)
                         {
-                            if (it.Frames > 180) { Mod.Log.Warn($"Placemaker city: utility building '{it.Req.Kind}' at ({it.Req.Position.x:F0},{it.Req.Position.z:F0}) did not appear"); it.State = 4; }
+                            if (it.Frames > 180) { Mod.Log.Warn($"Placemaker city: " + (it.Req.Service ? "service" : "utility") + $" building '{it.Req.Label}' at ({it.Req.Position.x:F0},{it.Req.Position.z:F0}) did not appear"); it.State = 4; }
                             continue;
                         }
                         used.Add(hit);
                         it.Building = hit;
                         var trh = EntityManager.GetComponentData<Transform>(hit);
-                        Mod.Log.Info($"Placemaker city: utility spawned — {it.Req.Kind} at ({trh.m_Position.x:F0},{trh.m_Position.z:F0})");
+                        Mod.Log.Info($"Placemaker city: " + (it.Req.Service ? "service" : "utility") + $" spawned — {it.Req.Label} at ({trh.m_Position.x:F0},{trh.m_Position.z:F0})");
                         it.State = 2;
                     }
                     else if (it.State == 2)
                     {
                         int kids = EmitSubObjects(it);
-                        Mod.Log.Info($"Placemaker city: utility children — {kids} sub-object(s) for {it.Req.Kind} at ({it.Req.Position.x:F0},{it.Req.Position.z:F0})");
+                        Mod.Log.Info($"Placemaker city: " + (it.Req.Service ? "service" : "utility") + $" children — {kids} sub-object(s) for {it.Req.Label} at ({it.Req.Position.x:F0},{it.Req.Position.z:F0})");
                         it.State = 3;
                         it.DoneFrame = UnityEngine.Time.frameCount + 3;
                     }
@@ -235,7 +239,7 @@ namespace Placemaker.Game.City
                     var sn = NetUtils.GetSubNet(subNets, k, lefthand, ref geomLookup);
                     CreateSubNet(sn.m_Prefab, sn.m_Curve, sn.m_NodeIndex, sn.m_ParentMesh, sn.m_Upgrades, nodePositions, pos, rot, owner);
                 }
-                Mod.Log.Info($"Placemaker city: utility sub-nets — {subNets.Length} marker subnet(s) for {it.Req.Kind} at ({pos.x:F0},{pos.z:F0})");
+                Mod.Log.Info($"Placemaker city: " + (it.Req.Service ? "service" : "utility") + $" sub-nets — {subNets.Length} marker subnet(s) for {it.Req.Label} at ({pos.x:F0},{pos.z:F0})");
             }
         }
 

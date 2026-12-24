@@ -1,0 +1,54 @@
+{
+  "set": "city-v5",
+  "description": "V5 towns: a 600 m tile and a 2 x 2 tile (1,200 m) town, each with a lake and existing ring roads, are planned and built (roads, zoning, utilities, city services, amenity blocks filled by existing recipes) and grown; the suite reads the plan summary, the build UI (services / amenities categories), external road links and the grew facts (services, coverage, city statistics, land value, water / power networks).",
+  "scenarios": [
+    {
+      "id": "v5tile",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [600, 600], "ground": "flat", "water": { "side": "east", "shore": 80, "width": 90, "depth": 4, "bank": 0.04 }, "roads": "around", "gap": 26 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "tile" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v5tile-plan-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "v5tile-preview", "shotMode": "overlay" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "wait", "timeout": 900 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v5tile-done-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "v5tile-built-45", "shotMode": "render" },
+        { "do": "grow", "seconds": 40, "fast": true },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "v5tile-grown-45", "shotMode": "render" },
+        { "do": "city", "action": "back" }
+      ]
+    },
+    {
+      "id": "v5two",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [1200, 1200], "ground": "flat", "water": { "side": "east", "shore": 180, "width": 90, "depth": 4, "bank": 0.04 }, "roads": "around", "gap": 26 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "two" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v5two-plan-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "view": "top", "distance": 2600, "fov": 35, "shot": "v5two-preview", "shotMode": "overlay" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "wait", "timeout": 900 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v5two-done-ui", "shotMode": "ui" },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 2000, "shot": "v5two-built-45", "shotMode": "render" },
+        { "do": "grow", "seconds": 40, "fast": true },
+        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 2000, "shot": "v5two-grown-45", "shotMode": "render" },
+        { "do": "city", "action": "back" }
+      ]
+    }
+  ]
+}

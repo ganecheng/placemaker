@@ -178,7 +178,9 @@ namespace Placemaker.Core.City
                 float t = maxDist > 1f ? 1f - dist[k] / maxDist : 1f;
                 bool edge = b.Row == 0 || b.Col == 0 || b.Row == n - 1 || b.Col == n - 1;
                 bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
-                bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 9 == 0;
+                // (V5) 1/4 of the non-industrial blocks are reserved for the city services and amenity recipes
+                // (was 1/9 in V3; a town needs blocks for fire/police/health/schools/garbage/deathcare/park + parks).
+                bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
                 if (industrial) cls[k] = CityLandClass.Industrial;
                 else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
                 else if (t >= 0.75f) cls[k] = CityLandClass.Core;

@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 27;
+export const PROTOCOL = 28;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -497,13 +497,13 @@ export interface ManagedGroup {
 // Values: "city" (CityState). Triggers: cityView, cityScope, cityPlan, cityPlanCancel, cityStart, cityCancel.
 
 export type CityStage = "idle" | "planning" | "planned" | "building" | "done" | "cancelled" | "failed";
-export type CityScopeKind = "tile" | "region" | "map";
+export type CityScopeKind = "tile" | "two" | "region" | "map";
 export type CityChunkPhase = "waiting" | "building" | "done" | "failed" | "cancelled";
 
 export interface CityScopeView {
   kind: CityScopeKind;
-  sizeM: number;             // side of the scope, metres (600 / 1800 / 14336)
-  center?: [number, number]; // chosen centre (tile / region around the camera); absent for the whole map
+  sizeM: number;             // side of the scope, metres (600 / 1200 / 1800 / 14336)
+  center?: [number, number]; // chosen centre (tile / two / region around the camera); absent for the whole map
 }
 
 export interface CityPlanningView {
@@ -536,6 +536,18 @@ export interface CityPlanView {
   utilityWaterDemand: number;     // estimated water (and sewage) need
   utilityPowerDemand: number;     // estimated electricity need
   utilityUnmet: number;           // utility buildings that could not be sited (0 = every block served)
+  externalLinks: number;          // (V5) access roads from the grid to existing roads near a small scope (0 = no external traffic)
+  servicesFire: number;           // (V5) planned service buildings by kind (education = elementary + high, park = recreation)
+  servicesPolice: number;
+  servicesHealth: number;
+  servicesEducation: number;
+  servicesGarbage: number;
+  servicesDeathcare: number;
+  servicesPark: number;
+  serviceUnmet: number;           // service buildings that could not be sited on the reserved blocks
+  serviceResidents: number;       // planned residents the service demand was sized for
+  serviceJobs: number;            // planned jobs
+  amenities: number;              // (V5) reserved blocks handed to existing recipes (park / plaza / parking / shops)
   estimateSeconds: number;   // estimated build time shown on the review page (not a promise)
   junctions: number;
   gates: number;             // road outside connections in scope
@@ -559,8 +571,8 @@ export interface CityZoneMixView {
 }
 
 export interface CityCategoryView {
-  id: string;                // "roads" | "zones" | "water" | "power"; label key Placemaker.UI.City.Category.<id>
-  planned: number;           // items planned over all chunks (road nets / zone cells)
+  id: string;                // "roads" | "zones" | "water" | "power" | "services" | "amenities"; label key Placemaker.UI.City.Category.<id>
+  planned: number;           // items planned over all chunks (road nets / zone cells / buildings / amenity blocks)
   built: number;             // items built
   skipped: number;           // planned - built (left out by the game, or in a failed chunk)
 }
@@ -577,6 +589,10 @@ export interface CityChunkView {
   waterItemsBuilt?: number;
   powerItemsPlanned?: number;   // power plants in this chunk
   powerItemsBuilt?: number;
+  serviceItemsPlanned?: number; // (V5) service buildings in this chunk
+  serviceItemsBuilt?: number;
+  amenityItemsPlanned?: number; // (V5) amenity blocks composed & built in this chunk
+  amenityItemsBuilt?: number;
   groupId?: number;
   seconds?: number;
   error?: LocText;

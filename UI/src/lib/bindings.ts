@@ -309,10 +309,10 @@ export function normalizeCity(raw: unknown): CityState {
     const v = parseJson(raw);
     if (!isObj(v)) return EMPTY_CITY;
     const sc = isObj(v.scope) ? v.scope : {};
-    const scopeKind: CityScopeKind = sc.kind === "region" || sc.kind === "map" ? sc.kind : "tile";
+    const scopeKind: CityScopeKind = sc.kind === "two" || sc.kind === "region" || sc.kind === "map" ? sc.kind : "tile";
     const scope: CityScopeView = {
         kind: scopeKind,
-        sizeM: Number(sc.sizeM) || (scopeKind === "map" ? 14336 : scopeKind === "region" ? 1800 : 600),
+        sizeM: Number(sc.sizeM) || (scopeKind === "map" ? 14336 : scopeKind === "region" ? 1800 : scopeKind === "two" ? 1200 : 600),
         center: normPoint(sc.center),
     };
     let planning: CityPlanningView | undefined;
@@ -325,7 +325,7 @@ export function normalizeCity(raw: unknown): CityState {
     let plan: CityPlanView | undefined;
     if (isObj(v.plan)) {
         const p = v.plan;
-        const pk: CityScopeKind = p.scopeKind === "region" || p.scopeKind === "map" ? p.scopeKind : "tile";
+        const pk: CityScopeKind = p.scopeKind === "two" || p.scopeKind === "region" || p.scopeKind === "map" ? p.scopeKind : "tile";
         plan = {
             scopeKind: pk,
             roadKm: Number(p.roadKm) || 0,
@@ -351,6 +351,18 @@ export function normalizeCity(raw: unknown): CityState {
             utilityWaterDemand: Number(p.utilityWaterDemand) || 0,
             utilityPowerDemand: Number(p.utilityPowerDemand) || 0,
             utilityUnmet: Number(p.utilityUnmet) || 0,
+            externalLinks: Number(p.externalLinks) || 0,
+            servicesFire: Number(p.servicesFire) || 0,
+            servicesPolice: Number(p.servicesPolice) || 0,
+            servicesHealth: Number(p.servicesHealth) || 0,
+            servicesEducation: Number(p.servicesEducation) || 0,
+            servicesGarbage: Number(p.servicesGarbage) || 0,
+            servicesDeathcare: Number(p.servicesDeathcare) || 0,
+            servicesPark: Number(p.servicesPark) || 0,
+            serviceUnmet: Number(p.serviceUnmet) || 0,
+            serviceResidents: Number(p.serviceResidents) || 0,
+            serviceJobs: Number(p.serviceJobs) || 0,
+            amenities: Number(p.amenities) || 0,
             estimateSeconds: Number(p.estimateSeconds) || 0,
             junctions: Number(p.junctions) || 0,
             gates: Number(p.gates) || 0,
@@ -401,6 +413,10 @@ export function normalizeCity(raw: unknown): CityState {
                     waterItemsBuilt: Number(c.waterItemsBuilt) || 0,
                     powerItemsPlanned: Number(c.powerItemsPlanned) || 0,
                     powerItemsBuilt: Number(c.powerItemsBuilt) || 0,
+                    serviceItemsPlanned: Number(c.serviceItemsPlanned) || 0,
+                    serviceItemsBuilt: Number(c.serviceItemsBuilt) || 0,
+                    amenityItemsPlanned: Number(c.amenityItemsPlanned) || 0,
+                    amenityItemsBuilt: Number(c.amenityItemsBuilt) || 0,
                     groupId: typeof c.groupId === "number" ? c.groupId : undefined,
                     seconds: typeof c.seconds === "number" ? c.seconds : undefined,
                     error: normalizeLoc(c.error),

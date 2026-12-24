@@ -40,12 +40,13 @@ namespace Placemaker.Tests
             var lu = layout.LandUse;
             var st = layout.Stats;
             Assert.Equal(36, layout.Blocks.Count);
-            Assert.Equal(4, lu.BlockClass.Count(c => c == CityLandClass.Core));
-            Assert.Equal(8, lu.BlockClass.Count(c => c == CityLandClass.Inner));
-            Assert.Equal(20, lu.BlockClass.Count(c => c == CityLandClass.Outer));
+            // V5: 1/4 of the non-industrial blocks are reserved for services & parks (was 1/9 in V3)
+            Assert.Equal(3, lu.BlockClass.Count(c => c == CityLandClass.Core));
+            Assert.Equal(7, lu.BlockClass.Count(c => c == CityLandClass.Inner));
+            Assert.Equal(18, lu.BlockClass.Count(c => c == CityLandClass.Outer));
             Assert.Equal(2, lu.BlockClass.Count(c => c == CityLandClass.Industrial));
-            Assert.Equal(2, lu.BlockClass.Count(c => c == CityLandClass.Reserved));
-            Assert.Equal(2, st.ReservedBlocks);
+            Assert.Equal(6, lu.BlockClass.Count(c => c == CityLandClass.Reserved));
+            Assert.Equal(6, st.ReservedBlocks);
             Assert.Equal(st.ReservedBlocks, lu.BlockFamily.Count(f => f == CityBlockFamily.Reserved));
 
             Assert.True(st.ZoningCells > 2000, "tile zoning cells " + st.ZoningCells);
