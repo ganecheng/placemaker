@@ -60,7 +60,7 @@ namespace Placemaker.Game.City
                     var chunks = CityChunkPlans.Build(layout, token, p =>
                     {
                         if (_startedId == id) _progress = (float)(0.8 + 0.2 * p);
-                    });
+                    }, lazy: true);
                     if (_startedId == id) _progress = 1f;
                     sw.Stop();
                     return new Outcome { Id = id, Scope = scope, Site = site, Layout = layout, Chunks = chunks, Ms = sw.Elapsed.TotalMilliseconds };

@@ -71,6 +71,7 @@ namespace Placemaker.Core.City
         private readonly CityJob _job;
         private readonly List<CityChunkResult> _chunks = new List<CityChunkResult>();
         private readonly List<CityCategoryCount> _categories = new List<CityCategoryCount>();
+        private readonly List<CityChunkResult> _failures = new List<CityChunkResult>();
 
         public CityJob Job => _job;
         public CityJobStage Stage { get; private set; } = CityJobStage.Idle;
@@ -109,6 +110,8 @@ namespace Placemaker.Core.City
 
         public IReadOnlyList<CityChunkResult> Chunks => _chunks;
         public IReadOnlyList<CityCategoryCount> Categories => _categories;
+        /// <summary>(V6) Failed chunks in failure order (single-chunk failures are isolated; the job continues).</summary>
+        public IReadOnlyList<CityChunkResult> Failures => _failures;
 
         public bool Active => Stage == CityJobStage.Building;
         public bool Finished => Stage == CityJobStage.Done || Stage == CityJobStage.Cancelled || Stage == CityJobStage.Failed;
@@ -230,6 +233,7 @@ namespace Placemaker.Core.City
             c.ErrorArgs = errorArgs;
             c.Seconds = Math.Max(0, seconds);
             Failed++;
+            _failures.Add(c);
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 

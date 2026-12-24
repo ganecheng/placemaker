@@ -78,6 +78,20 @@ namespace Placemaker.Core.City
         public float RoadM;
     }
 
+    /// <summary>(V6) One town of the whole-map multi-centre plan: a (2·Radius+1)² square of cells around (Row, Col).</summary>
+    public sealed class CityTown
+    {
+        public int Index;
+        public int Row, Col, Radius;
+        /// <summary>The main town (core / inner / outer grading); the others are satellite towns (inner / outer).</summary>
+        public bool Main;
+        public int Chunk;
+        public float2 Center;
+        public int Cells;
+        /// <summary>Passable cells found in the town square when it was chosen.</summary>
+        public int LandCells;
+    }
+
     public sealed class CityLayoutStats
     {
         public double AreaM2;
@@ -116,6 +130,8 @@ namespace Placemaker.Core.City
         public int ServiceResidents, ServiceJobs;
         public int AmenityBlocks;
         public string ServiceNote = "";
+        // V6: multi-centre towns, stitching roads between road-network components, cells outside every town.
+        public int Towns, Connectors, ComponentsKept, SkippedRural;
 
         public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway;
         public double HighwayKm => RoadMHighway / 1000.0;
@@ -184,6 +200,19 @@ namespace Placemaker.Core.City
         public string[] AmenityRecipes = { "park", "plaza", "parking", "highStreet" };
         /// <summary>(V5) City service buildings (capacities / ranges / lot sizes come from the real prefabs before planning).</summary>
         public CityServiceSpec[] Services = CityServiceSpec.Defaults();
+        // V6 (whole map): multi-centre / satellite towns. Only town squares (Chebyshev radius around a centre cell)
+        // carry local streets, blocks, zoning, services and amenities; the arterial / collector backbone connects
+        // the towns (and the gates) across the countryside. Density: the main town grades core/inner/outer; the
+        // satellite towns only grade inner (a small centre) / outer (low rise).
+        public int TownGrid = 3;              // towns per axis (0 or 1 = old one-grid whole map)
+        public int TownMainRadius = 5;        // town square radius in cells (city block ~ 11 x 11 cells)
+        public int TownSatelliteRadius = 4;   // satellite town square radius (9 x 9 cells)
+        public float TownMinLand = 0.16f;     // minimum passable fraction of the satellite square to found a town
+        /// <summary>Stitch straight collector roads between non-highway road components up to this distance (0 = never).</summary>
+        public float ConnectorMaxM = 1600f;
+        public int ConnectorMax = 48;
+        /// <summary>Distance used as the service range of facilities whose prefab has no coverage radius (garbage, deathcare).</summary>
+        public float ServiceFallbackRange = 2500f;
 
         public static CityLayoutSettings For(CityScopeKind kind)
         {
@@ -237,6 +266,8 @@ namespace Placemaker.Core.City
         public List<CityRoadEdge> Roads = new List<CityRoadEdge>();
         public List<CityBlock> Blocks = new List<CityBlock>();
         public List<CityChunkInfo> Chunks = new List<CityChunkInfo>();
+        /// <summary>(V6) Multi-centre towns of a whole-map plan (empty on single tiles / regions and when TownGrid &lt; 2).</summary>
+        public List<CityTown> Towns = new List<CityTown>();
         public CityLayoutStats Stats = new CityLayoutStats();
         /// <summary>Land use of the blocks and the zoning strips (V3); filled by <see cref="LandUse.Apply"/>.</summary>
         public CityLandUse LandUse = new CityLandUse();
@@ -393,6 +424,127 @@ namespace Placemaker.Core.City
                     nodeOk[j * n1 + i] = NodePassable(gMin + new float2(i * S2.x, j * S2.y), widest);
                 }
 
+            // ── 1b. (V6) whole-map towns: a grid of town squares, each around the best passable centre of its
+            //        superblock slot; only town cells get local streets, blocks and zoning.
+            bool townsActive = scope.Kind == CityScopeKind.WholeMap && settings.TownGrid >= 2 && chunkCols >= 2;
+            var townOfCell = new int[n * n];
+            for (int k = 0; k < townOfCell.Length; k++) townOfCell[k] = -1;
+            if (townsActive)
+            {
+                int rs = math.clamp(settings.TownSatelliteRadius, 1, chunkCells / 2);
+                int rm = math.clamp(settings.TownMainRadius, rs, chunkCells / 2);
+                // prefix sum of passable cell centres (water / steep / occupied)
+                var land = new int[(n + 1) * (n + 1)];
+                float clrT = math.max(1f, settings.Clearance);
+                for (int j = 0; j < n; j++)
+                    for (int i = 0; i < n; i++)
+                    {
+                        float2 c = gMin + new float2((i + 0.5f) * S2.x, (j + 0.5f) * S2.y);
+                        bool ok = site.WaterAt(c) <= settings.WaterDepth && site.SlopeAt(c) <= settings.MaxGrade && !site.Occupied(c, clrT);
+                        int row = (j + 1) * (n + 1) + (i + 1);
+                        land[row] = land[row - 1] + land[row - (n + 1)] - land[row - (n + 1) - 1] + (ok ? 1 : 0);
+                    }
+                int LandRect(int r0, int c0, int r1, int c1)
+                {
+                    r0 = math.clamp(r0, 0, n); c0 = math.clamp(c0, 0, n); r1 = math.clamp(r1, 0, n); c1 = math.clamp(c1, 0, n);
+                    if (r1 <= r0 || c1 <= c0) return 0;
+                    return land[r1 * (n + 1) + c1] - land[r0 * (n + 1) + c1] - land[r1 * (n + 1) + c0] + land[r0 * (n + 1) + c0];
+                }
+                int tg = settings.TownGrid;
+                var slots = new List<int>(tg);
+                for (int t = 0; t < tg; t++) slots.Add(math.clamp((int)math.floor((t + 0.5f) * chunkCols / tg), 0, chunkCols - 1));
+                var picked = new List<(int Row, int Col, int Radius, int Land, int SlotRow, int SlotCol)>();
+                float minFrac = math.clamp(settings.TownMinLand, 0f, 0.95f);
+                foreach (int sc in slots)
+                    foreach (int sr in slots)
+                    {
+                        // best centre for a satellite square inside this superblock (tie: nearest the block's centre)
+                        int r0 = sr * chunkCells + rs, r1 = sr * chunkCells + chunkCells - 1 - rs;
+                        int c0 = sc * chunkCells + rs, c1 = sc * chunkCells + chunkCells - 1 - rs;
+                        if (r1 < r0 || c1 < c0) continue;
+                        float mr = (sr + 0.5f) * chunkCells - 0.5f, mc = (sc + 0.5f) * chunkCells - 0.5f;
+                        int bestR = -1, bestC = -1, bestLand = -1;
+                        for (int cr = r0; cr <= r1; cr++)
+                            for (int cc = c0; cc <= c1; cc++)
+                            {
+                                int cnt = LandRect(cr - rs, cc - rs, cr + rs + 1, cc + rs + 1);
+                                if (cnt > bestLand
+                                    || (cnt == bestLand && bestR >= 0
+                                        && math.distancesq(new float2(cc, cr), new float2(mc, mr)) < math.distancesq(new float2(bestC, bestR), new float2(mc, mr))))
+                                { bestLand = cnt; bestR = cr; bestC = cc; }
+                            }
+                        int sq = (2 * rs + 1) * (2 * rs + 1);
+                        if (bestR < 0 || bestLand < (int)Math.Ceiling(minFrac * sq)) continue;
+                        picked.Add((bestR, bestC, rs, bestLand, sr, sc));
+                    }
+                if (picked.Count > 0)
+                {
+                    // the main town is the largest one (tie: nearest the map centre)
+                    int mainI = 0;
+                    for (int k = 1; k < picked.Count; k++)
+                    {
+                        var a = picked[k]; var b = picked[mainI];
+                        if (a.Land > b.Land
+                            || (a.Land == b.Land && math.distancesq(new float2(a.Col, a.Row), new float2(n * 0.5f - 0.5f, n * 0.5f - 0.5f))
+                                < math.distancesq(new float2(b.Col, b.Row), new float2(n * 0.5f - 0.5f, n * 0.5f - 0.5f))))
+                            mainI = k;
+                    }
+                    {
+                        var m = picked[mainI];
+                        int sr = m.SlotRow, sc = m.SlotCol;
+                        int r0 = sr * chunkCells + rm, r1 = sr * chunkCells + chunkCells - 1 - rm;
+                        int c0 = sc * chunkCells + rm, c1 = sc * chunkCells + chunkCells - 1 - rm;
+                        if (r1 >= r0 && c1 >= c0)
+                        {
+                            float mr = (sr + 0.5f) * chunkCells - 0.5f, mc = (sc + 0.5f) * chunkCells - 0.5f;
+                            int bestR = -1, bestC = -1, bestLand = -1;
+                            for (int cr = r0; cr <= r1; cr++)
+                                for (int cc = c0; cc <= c1; cc++)
+                                {
+                                    int cnt = LandRect(cr - rm, cc - rm, cr + rm + 1, cc + rm + 1);
+                                    if (cnt > bestLand
+                                        || (cnt == bestLand && bestR >= 0
+                                            && math.distancesq(new float2(cc, cr), new float2(mc, mr)) < math.distancesq(new float2(bestC, bestR), new float2(mc, mr))))
+                                    { bestLand = cnt; bestR = cr; bestC = cc; }
+                                }
+                            int sqm = (2 * rm + 1) * (2 * rm + 1);
+                            if (bestR >= 0 && bestLand >= (int)Math.Ceiling(minFrac * sqm))
+                                picked[mainI] = (bestR, bestC, rm, bestLand, sr, sc);
+                        }
+                    }
+                    int mainSlotRow = picked[mainI].SlotRow, mainSlotCol = picked[mainI].SlotCol;
+                    picked.Sort((a, b) => a.SlotRow != b.SlotRow ? a.SlotRow.CompareTo(b.SlotRow) : a.SlotCol.CompareTo(b.SlotCol));
+                    // layout.Towns with main flag; cells assigned by town centre (squares never overlap here)
+                    for (int k = 0; k < picked.Count; k++)
+                    {
+                        var p = picked[k];
+                        int col = p.Col, row = p.Row;
+                        var town = new CityTown
+                        {
+                            Index = layout.Towns.Count, Row = row, Col = col, Radius = p.Radius,
+                            Main = p.SlotRow == mainSlotRow && p.SlotCol == mainSlotCol,
+                            Center = gMin + new float2((col + 0.5f) * S2.x, (row + 0.5f) * S2.y),
+                            LandCells = p.Land,
+                            Chunk = math.clamp(row / chunkCells, 0, chunkCols - 1) * chunkCols + math.clamp(col / chunkCells, 0, chunkCols - 1),
+                        };
+                        layout.Towns.Add(town);
+                    }
+                    for (int k = 0; k < layout.Towns.Count; k++)
+                    {
+                        var t = layout.Towns[k];
+                        for (int dr = -t.Radius; dr <= t.Radius; dr++)
+                            for (int dc = -t.Radius; dc <= t.Radius; dc++)
+                            {
+                                int r = t.Row + dr, c = t.Col + dc;
+                                if (r < 0 || r >= n || c < 0 || c >= n) continue;
+                                int id = r * n + c;
+                                if (townOfCell[id] < 0) { townOfCell[id] = k; t.Cells++; }
+                            }
+                    }
+                }
+                stats.Towns = layout.Towns.Count;
+            }
+
             var bases = new List<BaseEdge>();
             // vertical edges: line i, cell row j (j -> j+1)
             for (int i = 0; i < n1; i++)
@@ -400,6 +552,9 @@ namespace Placemaker.Core.City
                 {
                     if (!nodeOk[j * n1 + i] || !nodeOk[(j + 1) * n1 + i]) continue;
                     var cl = ClassOf(i);
+                    // (V6) local streets exist only in and around the town squares (the backbone stays everywhere)
+                    if (townsActive && cl == CityRoadClass.Local
+                        && !(i > 0 && townOfCell[j * n + i - 1] >= 0) && !(i < n && townOfCell[j * n + i] >= 0)) continue;
                     float2 a = gMin + new float2(i * S2.x, j * S2.y), b = gMin + new float2(i * S2.x, (j + 1) * S2.y);
                     if (!EdgePassable(a, b, cl)) continue;
                     bases.Add(new BaseEdge { P0 = a, P1 = b, Class = cl, NodeA = j * n1 + i, NodeB = (j + 1) * n1 + i, BaseKind = 0, BaseI = i, BaseJ = j, Length = math.distance(a, b) });
@@ -410,6 +565,8 @@ namespace Placemaker.Core.City
                 {
                     if (!nodeOk[j * n1 + i] || !nodeOk[j * n1 + i + 1]) continue;
                     var cl = ClassOf(j);
+                    if (townsActive && cl == CityRoadClass.Local
+                        && !(j > 0 && townOfCell[(j - 1) * n + i] >= 0) && !(j < n && townOfCell[j * n + i] >= 0)) continue;
                     float2 a = gMin + new float2(i * S2.x, j * S2.y), b = gMin + new float2((i + 1) * S2.x, j * S2.y);
                     if (!EdgePassable(a, b, cl)) continue;
                     bases.Add(new BaseEdge { P0 = a, P1 = b, Class = cl, NodeA = j * n1 + i, NodeB = j * n1 + i + 1, BaseKind = 1, BaseI = i, BaseJ = j, Length = math.distance(a, b) });
@@ -636,6 +793,102 @@ namespace Placemaker.Core.City
                         });
                 }
             }
+            // ── 4c. (V6) whole-map: stitch the non-highway road components (pipes / power follow roads) with straight
+            //        collector connectors where two components come close on passable land. Keeps satellites on one
+            //        utility network without joining locals/collectors to the highway corridors.
+            if (townsActive && settings.ConnectorMaxM > 0f && settings.ConnectorMax > 0 && final.Count > 0)
+            {
+                var ufC = new UnionFind(nodes.Count);
+                var nodeUsed = new bool[nodes.Count];
+                foreach (var e in final)
+                {
+                    if (e.Class == CityRoadClass.Highway) continue;
+                    if (e.NodeA >= 0 && e.NodeA < nodeUsed.Length) nodeUsed[e.NodeA] = true;
+                    if (e.NodeB >= 0 && e.NodeB < nodeUsed.Length) nodeUsed[e.NodeB] = true;
+                    if (e.NodeA >= 0 && e.NodeB >= 0) ufC.Union(e.NodeA, e.NodeB);
+                }
+                float bucket = Math.Max(50f, settings.ConnectorMaxM);
+                float2 bmin = gMin - new float2(1f);
+                var buckets = new Dictionary<long, List<int>>();
+                var used = new List<int>();
+                for (int k = 0; k < nodes.Count && k < nodeUsed.Length; k++)
+                {
+                    if (!nodeUsed[k]) continue;
+                    long key = NodeBucketKey(nodes[k], bmin, bucket);
+                    if (!buckets.TryGetValue(key, out var list)) buckets[key] = list = new List<int>();
+                    list.Add(k);
+                    used.Add(k);
+                }
+                var cand = new List<(float Dist, int A, int B)>();
+                foreach (int a in used)
+                {
+                    var pa = nodes[a];
+                    int bx = (int)math.floor((pa.x - bmin.x) / bucket), by = (int)math.floor((pa.y - bmin.y) / bucket);
+                    int ra = ufC.Find(a);
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            long key = ((long)(bx + dx) << 32) | (uint)(by + dy);
+                            if (!buckets.TryGetValue(key, out var list)) continue;
+                            for (int li = 0; li < list.Count; li++)
+                            {
+                                int b = list[li];
+                                if (b <= a) continue;
+                                if (ufC.Find(b) == ra) continue;
+                                float d = math.distance(pa, nodes[b]);
+                                if (d < 12f || d > settings.ConnectorMaxM) continue;
+                                cand.Add((d, a, b));
+                            }
+                        }
+                }
+                cand.Sort((x, y) => x.Dist.CompareTo(y.Dist));
+                int connectors = 0, attempts = 0;
+                float halfC = settings.WidthOf(CityRoadClass.Collector) * 0.5f + settings.Clearance;
+                foreach (var c in cand)
+                {
+                    if (connectors >= settings.ConnectorMax) break;
+                    if (attempts++ > 4000) break;
+                    if (ufC.Find(c.A) == ufC.Find(c.B)) continue;
+                    float2 pa = nodes[c.A], pb = nodes[c.B];
+                    bool ok = true;
+                    int steps = math.max(2, (int)math.ceil(c.Dist / math.max(2f, settings.SampleStep)));
+                    for (int k = 1; k < steps && ok; k++)
+                    {
+                        float2 p = math.lerp(pa, pb, k / (float)steps);
+                        if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade || site.Occupied(p, halfC)) ok = false;
+                    }
+                    if (!ok) continue;
+                    final.Add(new FinalEdge { A = pa, B = pb, Class = CityRoadClass.Collector, NodeA = c.A, NodeB = c.B, AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = c.Dist });
+                    ufC.Union(c.A, c.B);
+                    connectors++;
+                }
+                // second pass: components still apart (hills / cliffs between their grid roads) get a connector
+                // on steep ground too — the build pipeline uses anarchy and keeps the road, so water & sewage
+                // pipes reach the satellite towns that the highway alone cannot carry water to. Water and
+                // existing structures are still never crossed.
+                if (connectors < settings.ConnectorMax)
+                {
+                    int steepAttempts = 0;
+                    foreach (var c in cand)
+                    {
+                        if (connectors >= settings.ConnectorMax || steepAttempts++ > 4000) break;
+                        if (ufC.Find(c.A) == ufC.Find(c.B)) continue;
+                        float2 pa = nodes[c.A], pb = nodes[c.B];
+                        bool ok = true;
+                        int steps = math.max(2, (int)math.ceil(c.Dist / Math.Max(2f, settings.SampleStep)));
+                        for (int k = 1; k < steps && ok; k++)
+                        {
+                            float2 p = math.lerp(pa, pb, k / (float)steps);
+                            if (site.WaterAt(p) > settings.WaterDepth || site.Occupied(p, halfC)) ok = false;
+                        }
+                        if (!ok) continue;
+                        final.Add(new FinalEdge { A = pa, B = pb, Class = CityRoadClass.Collector, NodeA = c.A, NodeB = c.B, AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = c.Dist });
+                        ufC.Union(c.A, c.B);
+                        connectors++;
+                    }
+                }
+                stats.Connectors = connectors;
+            }
             progress?.Invoke(0.78);
             cancel.ThrowIfCancellationRequested();
 
@@ -668,6 +921,9 @@ namespace Placemaker.Core.City
                 if (e.AttachA >= 0) AddAttach(ci, e.AttachA);
                 if (e.AttachB >= 0) AddAttach(ci, e.AttachB);
             }
+            // (V6) whole map: the connectors above tried to stitch road components first; any component
+            // still apart from the main network is dropped like on the small scopes, so every kept block
+            // and town lies on one connected network (utilities / traffic reach all of it).
             int bestRoot = -1; CompInfo best = null;
             foreach (var kv in comps)
             {
@@ -686,16 +942,41 @@ namespace Placemaker.Core.City
                 }
                 if (better) { best = c; bestRoot = kv.Key; }
             }
+            var keptRoots = new HashSet<int>();
+            if (bestRoot >= 0) keptRoots.Add(bestRoot);
             var kept = new List<FinalEdge>(final.Count);
             int droppedEdges = 0;
             for (int fi = 0; fi < final.Count; fi++)
             {
-                if (KeyOf(fi) == bestRoot) kept.Add(final[fi]); else droppedEdges++;
+                if (keptRoots.Contains(KeyOf(fi))) kept.Add(final[fi]); else droppedEdges++;
             }
-            stats.ComponentsDropped = math.max(0, comps.Count - 1);
+            stats.ComponentsDropped = math.max(0, comps.Count - keptRoots.Count);
+            stats.ComponentsKept = keptRoots.Count;
             stats.IsolatedEdgesDropped = droppedEdges;
-            // After pruning, every kept edge is in one component and every kept block borders it: the plan is connected.
-            stats.Connected = kept.Count > 0;
+            // After pruning, every kept block borders the kept roads; Connected means one single network.
+            stats.Connected = keptRoots.Count == 1 && kept.Count > 0;
+            if (townsActive)
+            {
+                int keptConn = 0;
+                foreach (var e in kept)
+                    if (e.Class == CityRoadClass.Collector && e.BaseKind == -1) keptConn++;
+                stats.Connectors = keptConn;
+                int keptTowns = 0;
+                foreach (var t in layout.Towns)
+                {
+                    bool any = false;
+                    foreach (var e in kept)
+                    {
+                        if (e.Class == CityRoadClass.Highway) continue;
+                        float2 mid = (e.A + e.B) * 0.5f;
+                        int col = math.clamp((int)math.floor((mid.x - gMin.x) / S2.x), 0, n - 1);
+                        int row = math.clamp((int)math.floor((mid.y - gMin.y) / S2.y), 0, n - 1);
+                        if (math.abs(row - t.Row) <= t.Radius && math.abs(col - t.Col) <= t.Radius) { any = true; break; }
+                    }
+                    if (any) keptTowns++;
+                }
+                stats.Towns = keptTowns;
+            }
             stats.GatesAttached = best != null ? best.Gates.Count : 0;
             stats.ExternalLinks = best != null ? best.Links : 0;
             progress?.Invoke(0.86);
@@ -790,13 +1071,14 @@ namespace Placemaker.Core.City
             }
 
             // block classification
-            var cellKind = new byte[n * n];      // 0 land/candidate, 1 water, 2 steep, 3 obstacle, 4 highway
-            int waterCells = 0, steepCells = 0, obstacleCells = 0, highwayCells = 0;
+            var cellKind = new byte[n * n];      // 0 land/candidate, 1 water, 2 steep, 3 obstacle, 4 highway, 5 countryside
+            int waterCells = 0, steepCells = 0, obstacleCells = 0, highwayCells = 0, ruralCells = 0;
             float clearance = settings.Clearance;
             for (int j = 0; j < n; j++)
                 for (int i = 0; i < n; i++)
                 {
                     int id = j * n + i;
+                    if (townsActive && townOfCell[id] < 0) { cellKind[id] = 5; ruralCells++; continue; }
                     float2 c0 = gMin + new float2(i * S2.x, j * S2.y);
                     float2 center = c0 + S2 * 0.5f;
                     byte kind = 0;
@@ -848,6 +1130,7 @@ namespace Placemaker.Core.City
             stats.SkippedObstacle = obstacleCells;
             stats.SkippedIsolated = isolatedCells;
             stats.SkippedHighway = highwayCells;
+            stats.SkippedRural = ruralCells;
             stats.SkippedAreaM2 = stats.SkippedCells * (double)S * S;
 
             // chunks (only chunk squares that hold at least one road edge), row-major, sequential indices
@@ -1251,6 +1534,9 @@ namespace Placemaker.Core.City
             }
             private void Swap(int a, int b) { int ti = _id[a]; _id[a] = _id[b]; _id[b] = ti; float tf = _f[a]; _f[a] = _f[b]; _f[b] = tf; }
         }
+
+        private static long NodeBucketKey(float2 p, float2 origin, float bucket) =>
+            ((long)(int)math.floor((p.x - origin.x) / bucket) << 32) | (uint)(int)math.floor((p.y - origin.y) / bucket);
 
         /// <summary>Nearest point on a cubic Bézier (XZ) to <paramref name="p"/>: sample the curve, project onto each
         /// sampled chord (same approximation the game's attach search uses, finer).</summary>

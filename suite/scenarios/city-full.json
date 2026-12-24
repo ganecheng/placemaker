@@ -1,0 +1,171 @@
+{
+  "set": "city-full",
+  "description": "V6 whole-map full run: new sandbox game, plan the entire 14.3 km map (multi-town layout, services, utilities, zoning), build to 100% in the paused game while recording frame times and memory, review the UI (progress, summary, failure list), then grow the city for 30 minutes at speed 4 with fast spawn (stable 0 = full duration) and log the city facts every 5 s. Pictures: plan preview, built map (top / 45 degree / zone overlay), grown map overview, the main town and satellite towns.",
+  "scenarios": [
+    {
+      "id": "city-full",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72
+        },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "map" },
+        { "do": "shot", "name": "city-full-setup-ui", "shotMode": "ui" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-full-plan-ui", "shotMode": "ui" },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-full-preview-top",
+          "shotMode": "overlay"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "yaw": 30,
+          "pitch": 50,
+          "fov": 70,
+          "distance": 50000,
+          "shot": "city-full-preview-45",
+          "shotMode": "overlay"
+        },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "wait", "timeout": 3600 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "city-full-done-ui", "shotMode": "ui" },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-full-built-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "yaw": 30,
+          "pitch": 50,
+          "fov": 70,
+          "distance": 50000,
+          "shot": "city-full-built-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-full-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        },
+        { "do": "city", "action": "back" },
+        { "do": "grow", "seconds": 1800, "fast": true, "stable": 0 },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-full-grown-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "yaw": 30,
+          "pitch": 50,
+          "fov": 70,
+          "distance": 50000,
+          "shot": "city-full-grown-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [0, 0],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-full-grown-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [1086, 1086],
+          "abs": true,
+          "yaw": 28,
+          "pitch": 42,
+          "fov": 55,
+          "distance": 4200,
+          "shot": "city-full-grown-main-town-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [-3653, -3653],
+          "abs": true,
+          "view": "top",
+          "distance": 3600,
+          "fov": 55,
+          "shot": "city-full-grown-satellite-nw",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [5824, 5824],
+          "abs": true,
+          "yaw": 30,
+          "pitch": 45,
+          "fov": 55,
+          "distance": 3600,
+          "shot": "city-full-grown-satellite-se",
+          "shotMode": "render"
+        }
+      ],
+      "land": {
+        "size": [512, 512],
+        "ground": "flat",
+        "water": "east",
+        "roads": "none",
+        "gap": 10
+      }
+    }
+  ]
+}

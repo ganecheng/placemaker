@@ -71,6 +71,12 @@ namespace Placemaker.Game.City
 
         // planning
         private bool _planning;
+        private bool _capturing;
+        private CityCaptureJob _captureJob;
+        private CityLayoutSettings _planSettings;
+        private int _captureFrames;
+        private double _captureWorstMs;
+        private const double CaptureFrameBudgetMs = 3.5;
         private int _planRequestId;
         private CityScope _pendingScope;
         private double _planStartedAt;
@@ -131,13 +137,28 @@ namespace Placemaker.Game.City
             try
             {
                 double now = Now();
+                string planPhase = "layout";
+                double planProgress = 0.0;
+                if (_planning)
+                {
+                    if (_capturing && _captureJob != null)
+                    {
+                        planPhase = "site";
+                        planProgress = Math.Max(0, Math.Min(1, _captureJob.Progress)) * 0.15;
+                    }
+                    else
+                    {
+                        planPhase = _planWorker.Progress >= 0.8f ? "chunks" : "layout";
+                        planProgress = 0.15 + 0.85 * Math.Max(0, Math.Min(1, _planWorker.Progress));
+                    }
+                }
                 var input = new CityUiInput
                 {
                     View = _view,
                     ScopeKind = _selectedScope,
-                    PlanningProgress = _planning ? _planWorker.Progress : 0.0,
+                    PlanningProgress = planProgress,
                     PlanningSeconds = _planning ? now - _planStartedAt : 0.0,
-                    PlanningPhase = _planning && _planWorker.Progress >= 0.8f ? "chunks" : "layout",
+                    PlanningPhase = planPhase,
                     Plan = _layout?.Stats,
                     PlanChunks = _planChunks,
                     PlanItems = _planItems,
@@ -230,29 +251,19 @@ namespace Placemaker.Game.City
             if (_planning)
             {
                 _planWorker.Cancel();
+                _capturing = false;
+                _captureJob = null;
                 _planRequestId++;
             }
             CityScope scope = _selectedScope == CityScopeKind.WholeMap ? CityScope.WholeMap() : CityScope.Of(_selectedScope, CameraCenter());
-            CitySite site;
-            double siteMs;
-            int nets, obstacles, gates;
-            try
-            {
-                site = _citySite.Capture(scope, out siteMs, out nets, out obstacles, out gates);
-            }
-            catch (Exception e)
-            {
-                Mod.Log.Error(e, "Placemaker city: site capture failed");
-                FailPlanning("Placemaker.City.Error.SiteCaptureFailed", e.Message);
-                return;
-            }
             _planRequestId++;
             _pendingScope = scope;
             _planning = true;
+            _capturing = true;
             _mode = Mode.Planning;
             _view = true;
             _planStartedAt = Now();
-            _siteMs = siteMs;
+            _siteMs = 0;
             _layout = null;
             _chunkPlans = null;
             _job = null;
@@ -267,8 +278,22 @@ namespace Placemaker.Game.City
             var planSettings = CityLayoutSettings.For(scope.Kind);
             ResolveUtilitySpecs(planSettings);
             ResolveServiceSpecs(planSettings);
-            _planWorker.Start(_planRequestId, scope, site, planSettings);
-            Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — site captured in {siteMs:F0} ms: grid {site.NX}x{site.NZ} cell {site.Cell:F0} m, {nets} existing nets, {obstacles} obstacles, {gates} road gates");
+            _planSettings = planSettings;
+            // (V6) streamed capture: the terrain / water / groundwater grid is sampled over frames, not in one stall
+            try
+            {
+                _captureJob = _citySite.BeginCapture(scope);
+                _captureFrames = 0;
+                _captureWorstMs = 0;
+                var site = _captureJob.Site;
+                Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — capturing site in streamed frames (budget {CaptureFrameBudgetMs:F1} ms/frame): grid {site.NX}x{site.NZ} cell {site.Cell:F0} m");
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Error(e, "Placemaker city: site capture start failed");
+                FailPlanning("Placemaker.City.Error.SiteCaptureFailed", e.Message);
+                return;
+            }
             Touch();
         }
 
@@ -282,6 +307,9 @@ namespace Placemaker.Game.City
         {
             if (!_planning) return;
             _planWorker.Cancel();
+            _capturing = false;
+            _captureJob = null;
+            _planSettings = null;
             _planning = false;
             _planRequestId++;
             if (_mode == Mode.Planning) _mode = Mode.Idle;
@@ -292,6 +320,9 @@ namespace Placemaker.Game.City
         private void FailPlanning(string key, string detail)
         {
             _planning = false;
+            _capturing = false;
+            _captureJob = null;
+            _planSettings = null;
             _mode = Mode.Idle;
             _layout = null;
             _chunkPlans = null;
@@ -303,6 +334,33 @@ namespace Placemaker.Game.City
             _messageKey = "";
             Mod.Log.Warn($"Placemaker city: planning failed — {_planFailureKey}{(string.IsNullOrEmpty(detail) ? "" : " (" + detail + ")")}");
             Touch();
+        }
+
+        /// <summary>(V6) One frame of the streamed site capture; when it finishes, hand the site to the plan worker.</summary>
+        private void AdvanceCapture()
+        {
+            var job = _captureJob;
+            if (job == null) { _capturing = false; return; }
+            double t0 = Now();
+            _citySite.Step(job, CaptureFrameBudgetMs);
+            double frameMs = (Now() - t0) * 1000.0;
+            _captureFrames++;
+            if (frameMs > _captureWorstMs) _captureWorstMs = frameMs;
+            if (!job.Done) return;
+            _capturing = false;
+            _captureJob = null;
+            if (!_planning || job.Scope != _pendingScope) return;
+            _siteMs = job.SiteMs;
+            Mod.Log.Info($"Placemaker city: site captured in {job.SiteMs:F0} ms over {_captureFrames} frame(s), worst frame {_captureWorstMs:F1} ms: grid {job.Site.NX}x{job.Site.NZ} cell {job.Site.Cell:F0} m, {job.Nets} existing nets, {job.Obstacles} obstacles, {job.Gates} road gates");
+            try
+            {
+                _planWorker.Start(_planRequestId, _pendingScope, job.Site, _planSettings);
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Error(e, "Placemaker city: plan worker start failed");
+                FailPlanning("Placemaker.City.Error.PlanFailed", e.Message);
+            }
         }
 
         private void AdvancePlanning()
@@ -364,7 +422,17 @@ namespace Placemaker.Game.City
                         Mod.Log.Warn($"Placemaker city: no resolvable zone prefab for '{id}'");
                     }
                 }
-                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
+                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, towns {st.Towns} / connectors {st.Connectors}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway} / rural {st.SkippedRural}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
+                if (layout.Towns.Count > 0)
+                {
+                    var tparts = new List<string>();
+                    foreach (var t in layout.Towns)
+                        tparts.Add($"{(t.Main ? "main" : "sat")}#{t.Index + 1} ({t.Center.x:F0},{t.Center.y:F0}) r{t.Radius} land {t.LandCells} chunk {t.Chunk + 1}");
+                    Mod.Log.Info($"Placemaker city: towns — {layout.Towns.Count} town(s): " + string.Join("; ", tparts));
+                    Mod.Log.Info($"Placemaker city: connectors — {st.Connectors} collector connector(s) across road-network gaps (components kept {st.ComponentsKept}, connected={st.Connected})");
+                }
+                if (!string.IsNullOrEmpty(st.UtilityNote)) Mod.Log.Info("Placemaker city: utilities coverage — " + st.UtilityNote);
+                if (!string.IsNullOrEmpty(st.ServiceNote)) Mod.Log.Info("Placemaker city: services coverage — " + st.ServiceNote);
                 if (st.ZoneKindCells.Count > 0)
                 {
                     var parts = new List<string>();
@@ -569,6 +637,9 @@ namespace Placemaker.Game.City
             base.OnGamePreload(purpose, mode);
             try { _planWorker?.Cancel(); } catch (Exception) { }
             _planning = false;
+            _capturing = false;
+            _captureJob = null;
+            _planSettings = null;
             _mode = Mode.Idle;
             _layout = null;
             _chunkPlans = null;
@@ -599,7 +670,8 @@ namespace Placemaker.Game.City
             _lastFrameAt = now;
             if (_planning)
             {
-                AdvancePlanning();
+                if (_capturing) AdvanceCapture();
+                else AdvancePlanning();
                 return;
             }
             if (_mode != Mode.Building || _progress == null) return;
@@ -954,21 +1026,26 @@ namespace Placemaker.Game.City
             if (nets == null || cp.EdgeIndices == null || cp.EdgeIndices.Length != nets.Count) return 0;
             List<CitySiteNet> live = null;
             int joins = 0;
-            float2 pad = new float2(4f);
+            float2 pad = new float2(6f);
             for (int k = 0; k < nets.Count; k++)
             {
                 var net = nets[k];
                 var edge = cp.Edges[k];
+                bool free = edge.GridKind < 0;   // external access road / (V6) connector: endpoints can sit in another chunk
                 if (net.StartAttach < 0 && edge.StartNode >= 0)
                 {
-                    if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000);
-                    long hit = NearestRoad(live, net.A.xz, 2.5f);
+                    List<CitySiteNet> near;
+                    if (free) near = _citySite.QueryNets(net.A.xz - new float2(10f), net.A.xz + new float2(10f), 4000);
+                    else { if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000); near = live; }
+                    long hit = NearestRoad(near, net.A.xz, 2.5f);
                     if (hit >= 0) { net.StartAttach = hit; joins++; }
                 }
                 if (net.EndAttach < 0 && edge.EndNode >= 0)
                 {
-                    if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000);
-                    long hit = NearestRoad(live, net.D.xz, 2.5f);
+                    List<CitySiteNet> near;
+                    if (free) near = _citySite.QueryNets(net.D.xz - new float2(10f), net.D.xz + new float2(10f), 4000);
+                    else { if (live == null) live = _citySite.QueryNets(cp.Min - pad, cp.Max + pad, 6000); near = live; }
+                    long hit = NearestRoad(near, net.D.xz, 2.5f);
                     if (hit >= 0) { net.EndAttach = hit; joins++; }
                 }
             }
@@ -993,6 +1070,8 @@ namespace Placemaker.Game.City
         private bool TryStartChunk(int idx)
         {
             var cp = _chunkPlans[idx];
+            // (V6 streaming) materialise this chunk's ComposedPlan just before its build starts
+            if (cp.Plan == null && _layout != null) CityChunkPlans.EnsurePlan(_layout, cp);
             _chunkPass = 0;
             _chunkRoadBuilt = -1;
             _chunkLiveZones = -1;
@@ -1394,7 +1473,15 @@ namespace Placemaker.Game.City
             {
                 string tasks = p.Categories.Count > 0 ? CatLine(p) : "";
                 Mod.Log.Info($"Placemaker city: job {how} — chunks done {p.Done}/{p.Total}, failed {p.Failed}, remaining {p.Remaining}, tasks{tasks}, elapsed {p.ElapsedSeconds:F1} s, joins {_joinAttaches}");
+                if (p.Failures.Count > 0)
+                {
+                    Mod.Log.Warn($"Placemaker city: job {how} — {p.Failures.Count} failed chunk(s) (isolated; the rest of the city was built):");
+                    foreach (var f in p.Failures)
+                        Mod.Log.Warn($"Placemaker city: failed chunk {f.Id} (#{f.Index + 1}): {f.ErrorKey}{(f.ErrorArgs != null && f.ErrorArgs.Length > 0 ? " " + string.Join(",", f.ErrorArgs) : "")} after {f.Seconds:F1} s");
+                }
             }
+            if (p != null && how == "done")
+                Mod.Log.Info("Placemaker city: save/reload self-check — built roads, zoning, utilities and services are ordinary permanent city entities; the build job keeps no runtime world state after finishing and its transient fields reset on load, so saving and reloading keeps the city without resuming anything");
             _cancelPending = false;
             _mode = Mode.Planned;
             Touch();

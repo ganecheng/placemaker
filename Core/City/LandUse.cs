@@ -159,36 +159,87 @@ namespace Placemaker.Core.City
                 }
             }
 
-            // 1. land-use class per block: centre = mean of the blocks, distance decides the rings
-            float2 core = float2.zero;
-            foreach (var b in blocks) core += b.Center;
-            core /= blocks.Count;
-            var dist = new float[blocks.Count];
-            float maxDist = 0f;
-            for (int k = 0; k < blocks.Count; k++)
-            {
-                dist[k] = math.distance(blocks[k].Center, core);
-                maxDist = math.max(maxDist, dist[k]);
-            }
+            // 1. land-use class per block. (V6) whole-map towns: rings by distance to the nearest town centre; the
+            //    main town grades core / inner / outer, satellites only inner (a small centre) / outer (low rise).
+            //    Single tiles / regions (no towns): the single centre = mean of the blocks (V3-V5).
+            var towns = layout.Towns;
+            bool townsMode = towns != null && towns.Count > 0;
             var cls = new CityLandClass[blocks.Count];
             float industrialRange = 1.5f * math.max(S2.x, S2.y);
-            for (int k = 0; k < blocks.Count; k++)
+            float2 core = float2.zero;
+            if (townsMode)
             {
-                var b = blocks[k];
-                float t = maxDist > 1f ? 1f - dist[k] / maxDist : 1f;
-                bool edge = b.Row == 0 || b.Col == 0 || b.Row == n - 1 || b.Col == n - 1;
-                bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
-                // (V5) 1/4 of the non-industrial blocks are reserved for the city services and amenity recipes
-                // (was 1/9 in V3; a town needs blocks for fire/police/health/schools/garbage/deathcare/park + parks).
-                bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
-                if (industrial) cls[k] = CityLandClass.Industrial;
-                else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
-                else if (t >= 0.75f) cls[k] = CityLandClass.Core;
-                else if (t >= 0.45f) cls[k] = CityLandClass.Inner;
-                else cls[k] = CityLandClass.Outer;
+                var blockTown = new int[blocks.Count];
+                var blockDist = new float[blocks.Count];
+                var townMax = new float[towns.Count];
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    var b = blocks[k];
+                    int ti = 0;
+                    float bestScore = float.MaxValue, bestDist = float.MaxValue;
+                    for (int t = 0; t < towns.Count; t++)
+                    {
+                        var tw = towns[t];
+                        float d = math.distance(b.Center, tw.Center);
+                        bool inside = math.abs(b.Row - tw.Row) <= tw.Radius && math.abs(b.Col - tw.Col) <= tw.Radius;
+                        float score = inside ? d - 1e7f : d;
+                        if (score < bestScore) { bestScore = score; bestDist = d; ti = t; }
+                    }
+                    blockTown[k] = ti;
+                    blockDist[k] = bestDist;
+                    townMax[ti] = math.max(townMax[ti], bestDist);
+                }
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    var b = blocks[k];
+                    int ti = blockTown[k];
+                    var tw = towns[ti];
+                    float maxD = math.max(1f, townMax[ti]);
+                    float t = 1f - blockDist[k] / maxD;
+                    bool edge = math.abs(b.Row - tw.Row) == tw.Radius || math.abs(b.Col - tw.Col) == tw.Radius;
+                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
+                    bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
+                    if (industrial) cls[k] = CityLandClass.Industrial;
+                    else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
+                    else if (tw.Main)
+                    {
+                        if (t >= 0.75f) cls[k] = CityLandClass.Core;
+                        else if (t >= 0.45f) cls[k] = CityLandClass.Inner;
+                        else cls[k] = CityLandClass.Outer;
+                    }
+                    else cls[k] = t >= 0.80f ? CityLandClass.Inner : CityLandClass.Outer;
+                }
+                core = towns[0].Center;
+            }
+            else
+            {
+                foreach (var b in blocks) core += b.Center;
+                core /= blocks.Count;
+                var dist = new float[blocks.Count];
+                float maxDist = 0f;
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    dist[k] = math.distance(blocks[k].Center, core);
+                    maxDist = math.max(maxDist, dist[k]);
+                }
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    var b = blocks[k];
+                    float t = maxDist > 1f ? 1f - dist[k] / maxDist : 1f;
+                    bool edge = b.Row == 0 || b.Col == 0 || b.Row == n - 1 || b.Col == n - 1;
+                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
+                    // (V5) 1/4 of the non-industrial blocks are reserved for the city services and amenity recipes
+                    // (was 1/9 in V3; a town needs blocks for fire/police/health/schools/garbage/deathcare/park + parks).
+                    bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
+                    if (industrial) cls[k] = CityLandClass.Industrial;
+                    else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
+                    else if (t >= 0.75f) cls[k] = CityLandClass.Core;
+                    else if (t >= 0.45f) cls[k] = CityLandClass.Inner;
+                    else cls[k] = CityLandClass.Outer;
+                }
             }
             lu.Core = core;
-            lu.MaxDist = maxDist;
+            lu.MaxDist = 1f;
             lu.BlockClass = cls;
 
             // 2. zoning strips per road side facing a block

@@ -57,7 +57,7 @@ namespace Placemaker.Core.City
             return new AreaShape { Ring = ring, Source = AreaSource.Drawn };
         }
 
-        public static List<CityChunkPlan> Build(CityLayout layout, CancellationToken cancel = default, Action<double> progress = null)
+        public static List<CityChunkPlan> Build(CityLayout layout, CancellationToken cancel = default, Action<double> progress = null, bool lazy = false)
         {
             if (layout == null) throw new ArgumentNullException(nameof(layout));
             var byChunk = new List<CityRoadEdge>[layout.Chunks.Count];
@@ -98,35 +98,26 @@ namespace Placemaker.Core.City
                 cancel.ThrowIfCancellationRequested();
                 var chunk = layout.Chunks[ci];
                 var edges = byChunk[ci] ?? new List<CityRoadEdge>();
-                var plan = new ComposedPlan();
-                var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city" };
                 var indices = new int[edges.Count];
-                for (int k = 0; k < edges.Count; k++)
-                {
-                    var e = edges[k];
-                    indices[k] = e.Index;
-                    area.Nets.Add(new PlannedNet
-                    {
-                        A = e.A, B = e.B, C = e.C, D = e.D,
-                        Role = e.Class == CityRoadClass.Highway || e.Class == CityRoadClass.Arterial ? NetRole.Avenue : NetRole.Street,
-                        Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
-                        FollowTerrain = true,
-                        StartAttach = e.StartAttach,
-                        EndAttach = e.EndAttach,
-                    });
-                }
+                for (int k = 0; k < edges.Count; k++) indices[k] = edges[k].Index;
                 int zoneCells = 0, zoneQuads = 0;
                 var zq = quadsByChunk[ci];
                 if (zq != null)
                     foreach (var q in zq)
                     {
-                        area.Zoning.Add(new PlannedZoning { A = q.A, B = q.B, C = q.C, D = q.D, ZoneId = q.ZoneId });
                         zoneCells += q.Cells;
                         zoneQuads++;
                     }
-                plan.Layers.Add(area);
-                int items = 0;
-                try { items = PlanWork.Flatten(plan, null).DefinitionCount; } catch (Exception) { }
+                // Lazy chunk plans (V6 streaming): keep only the tiny metadata here; the ComposedPlan is
+                // materialised by EnsurePlan when this chunk's build starts, so a whole-map plan does not
+                // hold every chunk's plan objects at once. The count is the same: one net item per edge.
+                ComposedPlan plan = null;
+                int items = edges.Count;
+                if (!lazy)
+                {
+                    plan = BuildPlan(layout, edges, zq);
+                    try { items = PlanWork.Flatten(plan, null).DefinitionCount; } catch (Exception) { }
+                }
                 float roadM = 0f;
                 foreach (var e in edges) roadM += e.LengthM;
 
@@ -176,6 +167,46 @@ namespace Placemaker.Core.City
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);
             }
             return result;
+        }
+
+        /// <summary>Compose one chunk's road + zoning plan from the layout's edges and zoning quads.</summary>
+        private static ComposedPlan BuildPlan(CityLayout layout, IReadOnlyList<CityRoadEdge> edges, IReadOnlyList<CityZoneQuad> quads)
+        {
+            var settings = layout.Settings;
+            var plan = new ComposedPlan();
+            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city" };
+            if (edges != null)
+                for (int k = 0; k < edges.Count; k++)
+                {
+                    var e = edges[k];
+                    area.Nets.Add(new PlannedNet
+                    {
+                        A = e.A, B = e.B, C = e.C, D = e.D,
+                        Role = e.Class == CityRoadClass.Highway || e.Class == CityRoadClass.Arterial ? NetRole.Avenue : NetRole.Street,
+                        Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
+                        FollowTerrain = true,
+                        StartAttach = e.StartAttach,
+                        EndAttach = e.EndAttach,
+                    });
+                }
+            if (quads != null)
+                foreach (var q in quads)
+                    area.Zoning.Add(new PlannedZoning { A = q.A, B = q.B, C = q.C, D = q.D, ZoneId = q.ZoneId });
+            plan.Layers.Add(area);
+            return plan;
+        }
+
+        /// <summary>(V6 streaming) Materialise a lazy chunk plan (no-op when it is already built).</summary>
+        public static ComposedPlan EnsurePlan(CityLayout layout, CityChunkPlan cp)
+        {
+            if (layout == null || cp == null) return cp?.Plan;
+            if (cp.Plan != null) return cp.Plan;
+            var quads = new List<CityZoneQuad>();
+            if (layout.LandUse?.Quads != null)
+                foreach (var q in layout.LandUse.Quads)
+                    if (q.Chunk == cp.Index) quads.Add(q);
+            cp.Plan = BuildPlan(layout, cp.Edges, quads);
+            return cp.Plan;
         }
     }
 }

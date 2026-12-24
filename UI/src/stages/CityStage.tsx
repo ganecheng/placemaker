@@ -161,6 +161,18 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     {num(p.chunks)}
                 </span>
             </div>
+            {p.towns > 0 || p.skippedRural > 0 ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanTowns", "Towns")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-towns">
+                        {t("Placemaker.UI.City.TownsValue", "{0} towns · {1} connector(s) · {2} rural cells skipped", [
+                            num(p.towns),
+                            num(p.connectors),
+                            num(p.skippedRural),
+                        ])}
+                    </span>
+                </div>
+            ) : null}
             <div className={s.row}>
                 <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanItems", "Road items")}</span>
                 <span className={s.rowValue} data-testid="city-sum-items">
@@ -415,14 +427,26 @@ export const CityStage = ({ city }: { city: CityState }) => {
         </div>
     );
 
-    const chunkErrors = (b: CityBuildView) =>
-        b.chunks
-            .filter((c) => c.phase === "failed" && c.error)
-            .map((c) => (
-                <div className={s.blockError} key={`e${c.index}`}>
-                    #{c.id}: {tl(c.error)}
-                </div>
-            ));
+    const failureList = (b: CityBuildView) => {
+        const fails =
+            b.failures && b.failures.length > 0
+                ? b.failures
+                : b.chunks
+                      .filter((c) => c.phase === "failed" && c.error)
+                      .map((c) => ({ index: c.index, id: c.id, error: c.error!, seconds: c.seconds || 0 }));
+        if (fails.length === 0) return null;
+        return (
+            <div className={s.card} data-testid="city-failures">
+                <div className={s.subRow}>{t("Placemaker.UI.City.FailuresTitle", "Failed chunks ({0})", [fails.length])}</div>
+                {fails.map((f) => (
+                    <div className={s.blockError} key={`e${f.index}`} data-testid={`city-failure-${f.id}`}>
+                        #{f.id}: {tl(f.error)}
+                        {f.seconds > 0 ? " · " + clock(f.seconds) : ""}
+                    </div>
+                ))}
+            </div>
+        );
+    };
 
     const sandboxNote = (
         <div className={s.note} data-testid="city-sandbox">
@@ -493,9 +517,11 @@ export const CityStage = ({ city }: { city: CityState }) => {
                             {Math.round((planning?.progress ?? 0) * 100)}%
                         </div>
                         <div className={s.phase} data-testid="city-plan-phase">
-                            {planning?.phase === "chunks"
-                                ? t("Placemaker.UI.City.PlanningChunks", "Writing the build plans…")
-                                : t("Placemaker.UI.City.PlanningLayout", "Planning roads and blocks…")}
+                            {planning?.phase === "site"
+                                ? t("Placemaker.UI.City.PlanningSite", "Reading the terrain…")
+                                : planning?.phase === "chunks"
+                                  ? t("Placemaker.UI.City.PlanningChunks", "Writing the build plans…")
+                                  : t("Placemaker.UI.City.PlanningLayout", "Planning roads and blocks…")}
                         </div>
                     </div>
                     <div className={s.bar}>
@@ -577,7 +603,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     {catRows(build)}
                     {timesRow(build, true)}
                     {build.chunks.length <= 8 ? <div className={s.card}>{build.chunks.map(chunkRow)}</div> : null}
-                    {chunkErrors(build)}
+                    {failureList(build)}
                     {sandboxNote}
                     <div className={s.actions}>
                         <Btn className={s.actionBtn} variant="solid" label={t("Placemaker.UI.City.Cancel", "Cancel")} onClick={act.cityCancel} testId="city-cancel" />
@@ -603,7 +629,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     ) : build.failed > 0 ? (
                         <div className={s.card}>{build.chunks.filter((c) => c.phase === "failed").map(chunkRow)}</div>
                     ) : null}
-                    {chunkErrors(build)}
+                    {failureList(build)}
                     {plan ? planCard(plan) : null}
                     <div className={s.actions}>
                         {planBtn(true, t("Placemaker.UI.City.PlanAgain", "Plan again"))}

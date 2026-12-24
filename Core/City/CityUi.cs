@@ -127,6 +127,9 @@ namespace Placemaker.Core.City
                 .Set("gates", st.Gates)
                 .Set("gatesAttached", st.GatesAttached)
                 .Set("connected", st.Connected)
+                .Set("towns", st.Towns)
+                .Set("connectors", st.Connectors)
+                .Set("skippedRural", st.SkippedRural)
                 .Set("skippedWater", st.SkippedWater)
                 .Set("skippedSteep", st.SkippedSteep)
                 .Set("skippedObstacle", st.SkippedObstacle)
@@ -216,6 +219,14 @@ namespace Placemaker.Core.City
                 var chunks = JsonValue.Arr();
                 foreach (var c in p.Chunks) chunks.Add(Chunk(c));
                 b.Set("chunks", chunks);
+                var failures = JsonValue.Arr();
+                foreach (var c in p.Failures)
+                    failures.Add(JsonValue.Obj()
+                        .Set("index", c.Index)
+                        .Set("id", c.Id ?? "")
+                        .Set("error", new LocText(c.ErrorKey, c.ErrorArgs).ToJson())
+                        .Set("seconds", Round(c.Seconds, 2)));
+                b.Set("failures", failures);
                 o.Set("build", b);
             }
 

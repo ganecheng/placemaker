@@ -222,8 +222,15 @@ namespace Placemaker.Tests
             Assert.True(st.RoadMHighway >= 25_000.0, "highway m " + st.RoadMHighway);
             Assert.True(st.EdgesArterial > 1_700, "arterial edges " + st.EdgesArterial);
             Assert.True(st.EdgesCollector > 3_000, "collector edges " + st.EdgesCollector);
-            Assert.True(st.Blocks > 4_000, "blocks " + st.Blocks);
-            Assert.True(st.SkippedHighway > 0);
+            Assert.True(st.Blocks > 700, "blocks " + st.Blocks);
+            // V6 multi-town: 3 × 3 towns, rural cells between them left unbuilt
+            Assert.Equal(9, st.Towns);
+            Assert.Equal(9, layout.Towns.Count);
+            Assert.True(st.SkippedRural > 4_000, "rural cells " + st.SkippedRural);
+            Assert.Contains(layout.Towns, t => t.Main);
+            Assert.Equal(1, layout.Towns.Count(t => t.Main));
+            // flat map: every cell outside the towns is rural (highway corridors run through the countryside)
+            Assert.Equal(0, st.SkippedCells);
             Assert.True(st.Connected);
             Assert.Equal(0, st.SkippedWater);
             Assert.Equal(0, st.SkippedSteep);
@@ -249,6 +256,146 @@ namespace Placemaker.Tests
             Assert.Equal(st.EdgesHighway, again.Stats.EdgesHighway);
             Assert.Equal(st.GatesAttached, again.Stats.GatesAttached);
             Assert.Equal(Fingerprint(layout), Fingerprint(again));
+        }
+
+        [Fact]
+        public void WholeMapConnectorStitchesRoadComponentsAcrossAPassableGap()
+        {
+            // A thin water band between two grid columns (full height) except a narrow land gap between two
+            // grid rows: the grid edges cannot cross the band, but a straight diagonal connector can pass the gap.
+            float2 mn = new float2(-7168f), mx = new float2(7168f);
+            var site = CitySite.Create(mn, mx, 28f);
+            float gMin = -7168f + 60f, S = 14216f / 72f;
+            float bandX = gMin + 34.5f * S;
+            float row34 = gMin + 34f * S, row35 = gMin + 35f * S;
+            float gapLo = row34 + 15f, gapHi = row35 - 13f;
+            for (int j = 0; j < site.NZ; j++)
+            {
+                float z = mn.y + j * site.Cell;
+                for (int i = 0; i < site.NX; i++)
+                {
+                    float x = mn.x + i * site.Cell;
+                    if (Math.Abs(x - bandX) < 56f && (z < gapLo || z > gapHi)) site.SetWater(i, j, 5f);
+                }
+            }
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var st = layout.Stats;
+            Assert.True(st.Connectors >= 1, "connectors " + st.Connectors);
+            Assert.Equal(1, st.ComponentsKept);
+            Assert.True(st.Connected);
+            Assert.True(st.Towns >= 2 && st.Blocks > 0);
+            var connectors = layout.Roads.Where(e => e.GridKind == -1 && e.Class == CityRoadClass.Collector).ToList();
+            Assert.NotEmpty(connectors);
+            Assert.All(connectors, c => Assert.True(c.StartNode >= 0 && c.EndNode >= 0 && c.LengthM > 12f));
+
+            var again = CityLayout.Plan(site, CityScope.WholeMap());
+            Assert.Equal(st.Connectors, again.Stats.Connectors);
+            Assert.Equal(layout.Roads.Count, again.Roads.Count);
+            Assert.Equal(st.Blocks, again.Stats.Blocks);
+        }
+
+        [Fact]
+        public void WholeMapLazyChunkPlansMatchEagerAndMaterialiseOnDemand()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var eager = CityChunkPlans.Build(layout);
+            var lazy = CityChunkPlans.Build(layout, lazy: true);
+            Assert.Equal(36, eager.Count);
+            Assert.Equal(eager.Count, lazy.Count);
+            for (int i = 0; i < eager.Count; i++)
+            {
+                Assert.NotNull(eager[i].Plan);
+                Assert.Null(lazy[i].Plan);
+                Assert.Equal(eager[i].Items, lazy[i].Items);
+                Assert.Equal(eager[i].Items, lazy[i].EdgeIndices.Length);   // one net item per road edge
+                Assert.Equal(eager[i].ZoneCells, lazy[i].ZoneCells);
+                Assert.Equal(eager[i].ZoneQuads, lazy[i].ZoneQuads);
+                Assert.Equal(eager[i].EdgeIndices, lazy[i].EdgeIndices);
+                Assert.Equal(eager[i].Utilities.Length, lazy[i].Utilities.Length);
+                Assert.Equal(eager[i].Services.Length, lazy[i].Services.Length);
+                Assert.Equal(eager[i].Amenities.Length, lazy[i].Amenities.Length);
+                Assert.Equal(eager[i].UtilityPlan == null, lazy[i].UtilityPlan == null);
+            }
+            // job totals are identical from the lightweight metadata alone
+            var je = CityJob.FromLayout(layout, eager);
+            var jl = CityJob.FromLayout(layout, lazy);
+            Assert.Equal(je.TotalRoadItems, jl.TotalRoadItems);
+            Assert.Equal(je.TotalZoneCells, jl.TotalZoneCells);
+            Assert.Equal(je.TotalWaterItems, jl.TotalWaterItems);
+            Assert.Equal(je.TotalPowerItems, jl.TotalPowerItems);
+            Assert.Equal(je.TotalServiceItems, jl.TotalServiceItems);
+            Assert.Equal(je.TotalAmenityItems, jl.TotalAmenityItems);
+            Assert.Equal(je.TotalItems, jl.TotalItems);
+
+            // materialise one town chunk on demand: same nets / zoning as the eager plan, cached afterwards
+            int ci = eager.FindIndex(c => c.Items > 0 && c.ZoneQuads > 0);
+            Assert.True(ci >= 0, "no chunk with roads and zoning");
+            var cp = lazy[ci];
+            var plan = CityChunkPlans.EnsurePlan(layout, cp);
+            Assert.NotNull(plan);
+            Assert.Same(plan, cp.Plan);
+            Assert.Same(plan, CityChunkPlans.EnsurePlan(layout, cp));
+            var eagerPlan = eager[ci].Plan;
+            Assert.Equal(eagerPlan.Layers[0].Nets.Count, plan.Layers[0].Nets.Count);
+            Assert.Equal(eagerPlan.Layers[0].Zoning.Count, plan.Layers[0].Zoning.Count);
+            Assert.Equal(eagerPlan.Layers[0].Nets[0].Asset.Id, plan.Layers[0].Nets[0].Asset.Id);
+            Assert.Equal(eagerPlan.Layers[0].Nets[0].A, plan.Layers[0].Nets[0].A);
+            Assert.Equal(eagerPlan.Layers[0].Zoning[0].ZoneId, plan.Layers[0].Zoning[0].ZoneId);
+
+            // deterministic lazy metadata
+            var lazy2 = CityChunkPlans.Build(layout, lazy: true);
+            for (int i = 0; i < lazy.Count; i++)
+            {
+                Assert.Equal(lazy[i].Items, lazy2[i].Items);
+                Assert.Equal(lazy[i].ZoneCells, lazy2[i].ZoneCells);
+                Assert.Equal(lazy[i].EdgeIndices, lazy2[i].EdgeIndices);
+            }
+        }
+
+        [Fact]
+        public void FailedChunksAreIsolatedListedAndShownInUi()
+        {
+            var p = new CityProgress(FakeJob(4, 10));
+            p.BeginBuild();
+            p.BeginChunk(0);
+            p.ChunkDone(0, 0, 10, 0, 0, 0, 1.0);
+            p.BeginChunk(1);
+            p.ChunkFailed(1, "Placemaker.Build.Failed", new object[] { "Roads" }, 1.2);
+            p.ChunkFailed(1, "Placemaker.Build.Failed", null, 1.3);   // duplicate failure is ignored
+            Assert.Single(p.Failures);
+            Assert.Equal(1, p.Failures[0].Index);
+            Assert.Equal("2", p.Failures[0].Id);
+            Assert.Equal("Placemaker.Build.Failed", p.Failures[0].ErrorKey);
+            Assert.Equal(1, p.Failed);
+            AssertProgressInvariants(p);
+
+            // the job continues after an isolated chunk failure and still finishes Done
+            p.BeginChunk(2);
+            p.ChunkDone(2, 0, 10, 0, 0, 0, 0.8);
+            p.BeginChunk(3);
+            p.ChunkDone(3, 0, 10, 0, 0, 0, 0.4);
+            p.Finish();
+            Assert.Equal(CityJobStage.Done, p.Stage);
+            Assert.Equal(3, p.Done);
+            Assert.Equal(1, p.Failed);
+            Assert.Single(p.Failures);
+            AssertProgressInvariants(p);
+
+            var ui = CityUi.State(new CityUiInput { View = true, Stage = "done", ScopeKind = CityScopeKind.Region, Progress = p }, 29);
+            var failures = ui["build"]["failures"];
+            Assert.NotNull(failures);
+            Assert.Equal(1, failures.Items.Count);
+            var f0 = failures.Items[0];
+            Assert.Equal(1, f0["index"].AsNumber());
+            Assert.Equal("2", f0["id"].AsString());
+            Assert.Equal("Placemaker.Build.Failed", f0["error"]["key"].AsString());
+            Assert.Equal(1.2, f0["seconds"].AsNumber(), 2);
+
+            // streaming capture phase is part of the planning contract
+            var sitePhase = CityUi.State(new CityUiInput { View = true, Stage = "planning", PlanningPhase = "site", PlanningProgress = 0.05 }, 29);
+            Assert.Equal("site", sitePhase["planning"]["phase"].AsString());
+            Assert.Equal(0.05, sitePhase["planning"]["progress"].AsNumber(), 3);
         }
 
         // ───────────── clipping: water / steep / obstacles / existing nets ─────────────

@@ -136,7 +136,8 @@ namespace Placemaker.Tests
             var st = layout.Stats;
             Assert.Equal(st.Blocks, layout.LandUse.BlockClass.Length);
             Assert.True(st.ReservedBlocks > 0);
-            Assert.True(st.ZoningCells > 500_000, "map zoning cells " + st.ZoningCells);
+            Assert.Equal(9, st.Towns);
+            Assert.True(st.ZoningCells > 200_000, "map zoning cells " + st.ZoningCells);
             Assert.Equal(st.ZoningCells, layout.LandUse.Quads.Sum(q => q.Cells));
             var families = new HashSet<CityBlockFamily>(layout.LandUse.Quads.Select(q => LandUse.FamilyOfKind(q.Kind)));
             Assert.Contains(CityBlockFamily.Residential, families);
@@ -157,6 +158,42 @@ namespace Placemaker.Tests
             var plans = CityChunkPlans.Build(layout);
             Assert.Equal(st.ZoningCells, plans.Sum(p => p.ZoneCells));
             Assert.All(plans, p => Assert.Equal(p.ZoneQuads, p.Plan.Layers[0].Zoning.Count));
+        }
+
+        [Fact]
+        public void WholeMapTownDensityGradesMainTownAndKeepsSatellitesLowRise()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            Assert.Equal(9, layout.Towns.Count);
+            var classesByTown = new HashSet<CityLandClass>[layout.Towns.Count];
+            for (int t = 0; t < layout.Towns.Count; t++) classesByTown[t] = new HashSet<CityLandClass>();
+            foreach (var b in layout.Blocks)
+            {
+                for (int t = 0; t < layout.Towns.Count; t++)
+                {
+                    var tw = layout.Towns[t];
+                    if (Math.Abs(b.Row - tw.Row) <= tw.Radius && Math.Abs(b.Col - tw.Col) <= tw.Radius)
+                    {
+                        classesByTown[t].Add(layout.LandUse.BlockClass[b.Index]);
+                        break;
+                    }
+                }
+            }
+            int main = layout.Towns.FindIndex(t => t.Main);
+            Assert.True(main >= 0);
+            Assert.Contains(CityLandClass.Core, classesByTown[main]);
+            Assert.Contains(CityLandClass.Inner, classesByTown[main]);
+            Assert.Contains(CityLandClass.Outer, classesByTown[main]);
+            bool anySatelliteInner = false;
+            for (int t = 0; t < layout.Towns.Count; t++)
+            {
+                if (t == main) continue;
+                Assert.DoesNotContain(CityLandClass.Core, classesByTown[t]);
+                if (classesByTown[t].Contains(CityLandClass.Inner)) anySatelliteInner = true;
+                Assert.True(classesByTown[t].Contains(CityLandClass.Outer), "satellite town " + t + " has no outer ring");
+            }
+            Assert.True(anySatelliteInner, "satellite towns should still have a small inner centre");
         }
     }
 }

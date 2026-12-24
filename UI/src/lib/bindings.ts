@@ -320,7 +320,7 @@ export function normalizeCity(raw: unknown): CityState {
         planning = {
             progress: Math.max(0, Math.min(1, Number(v.planning.progress) || 0)),
             elapsedSeconds: Number(v.planning.elapsedSeconds) || 0,
-            phase: v.planning.phase === "chunks" ? "chunks" : "layout",
+            phase: v.planning.phase === "chunks" ? "chunks" : v.planning.phase === "site" ? "site" : "layout",
         };
     let plan: CityPlanView | undefined;
     if (isObj(v.plan)) {
@@ -368,6 +368,9 @@ export function normalizeCity(raw: unknown): CityState {
             gates: Number(p.gates) || 0,
             gatesAttached: Number(p.gatesAttached) || 0,
             connected: p.connected === true,
+            towns: Number(p.towns) || 0,
+            connectors: Number(p.connectors) || 0,
+            skippedRural: Number(p.skippedRural) || 0,
             skippedWater: Number(p.skippedWater) || 0,
             skippedSteep: Number(p.skippedSteep) || 0,
             skippedObstacle: Number(p.skippedObstacle) || 0,
@@ -420,6 +423,14 @@ export function normalizeCity(raw: unknown): CityState {
                     groupId: typeof c.groupId === "number" ? c.groupId : undefined,
                     seconds: typeof c.seconds === "number" ? c.seconds : undefined,
                     error: normalizeLoc(c.error),
+                })),
+            failures: arr<any>(b.failures)
+                .filter((f) => isObj(f))
+                .map((f, i) => ({
+                    index: Number(f.index) || i,
+                    id: typeof f.id === "string" ? f.id : String(i + 1),
+                    error: normalizeLoc(f.error) || { key: "", args: [] },
+                    seconds: Number(f.seconds) || 0,
                 })),
         };
     }

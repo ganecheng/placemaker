@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 28;
+export const PROTOCOL = 29;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -509,7 +509,7 @@ export interface CityScopeView {
 export interface CityPlanningView {
   progress: number;          // 0..1 of the running plan request
   elapsedSeconds: number;
-  phase: "layout" | "chunks"; // layout = road skeleton & blocks; chunks = build plans / item counts
+  phase: "site" | "layout" | "chunks"; // site = streaming terrain snapshot; layout = road skeleton & blocks; chunks = build plans / item counts
 }
 
 /** Plan summary of a reviewed CityLayout (the "plan" value of CityState). */
@@ -553,6 +553,9 @@ export interface CityPlanView {
   gates: number;             // road outside connections in scope
   gatesAttached: number;     // of those, how many the highway attaches to
   connected: boolean;        // kept plan is one network and every block borders it
+  towns: number;             // (V6) whole-map multi-centre towns (main + satellites); 0 on smaller scopes
+  connectors: number;        // (V6) collector connectors stitching road-network components across gaps
+  skippedRural: number;      // (V6) cells outside every town left unbuilt on the whole map
   skippedWater: number;      // skipped cells (grid cells of one layout cell size)
   skippedSteep: number;
   skippedObstacle: number;
@@ -604,6 +607,13 @@ export interface CityCurrentView {
   progress: number;          // 0..1 inside the current chunk
 }
 
+export interface CityFailureView {
+  index: number;
+  id: string;                // chunk id "1".."N"
+  error: LocText;
+  seconds: number;
+}
+
 export interface CityBuildView {
   total: number;             // chunks
   done: number;              // chunks built
@@ -615,6 +625,7 @@ export interface CityBuildView {
   current?: CityCurrentView;
   categories: CityCategoryView[];
   chunks: CityChunkView[];
+  failures: CityFailureView[]; // (V6) failed chunks with their reason (single-chunk failure isolation)
 }
 
 export interface CitySandboxView {

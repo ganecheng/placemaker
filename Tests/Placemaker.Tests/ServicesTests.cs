@@ -386,5 +386,36 @@ namespace Placemaker.Tests
             Assert.Equal(cp0.AmenityItems, chunk0["amenityItemsPlanned"].AsNumber());
             Assert.Equal(cp0.AmenityItems, chunk0["amenityItemsBuilt"].AsNumber());
         }
+
+        [Fact]
+        public void WholeMapMultiTownServicesCoverEveryTownOnReservedBlocks()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var st = layout.Stats;
+            var svc = layout.Services;
+            Assert.Equal(9, st.Towns);
+            Assert.Equal(0, st.ServiceUnmet);
+            Assert.Equal(st.Towns, st.AmenityBlocks);
+            Assert.Equal(st.Towns, svc.Amenities.Count);
+            Assert.True(svc.Buildings.Count > 0);
+            Assert.All(svc.Lines, line =>
+            {
+                string what = line.Kind + "-" + line.Role;
+                Assert.True(line.Demand > 0f, what + " has no demand");
+                Assert.True(line.Count >= 1, what + " placed nothing");
+                Assert.True(line.InRange, what + " is not fully covered within range");
+                Assert.True(line.Covered >= line.Demand - 1e-3f, $"{what} covered {line.Covered:F0} of {line.Demand:F0}");
+                Assert.True(line.Capacity >= line.Demand - 1e-3f, $"{what} capacity {line.Capacity} below demand {line.Demand:F0}");
+                Assert.Equal(line.Need, line.Count);
+                Assert.Equal(0, line.Unmet);
+            });
+            AssertServicesSitOnReservedBlocks(layout);
+            AssertClearsEverything(layout);
+            // coverage is deterministic
+            var again = CityLayout.Plan(FlatSite(float2.zero, CityScope.MapSizeMeters, 112f), CityScope.WholeMap());
+            Assert.Equal(svc.Buildings.Count, again.Services.Buildings.Count);
+            Assert.Equal(svc.Lines.Select(l => l.Kind + ":" + l.Count + ":" + l.Need + ":" + System.Math.Round(l.Covered)), again.Services.Lines.Select(l => l.Kind + ":" + l.Count + ":" + l.Need + ":" + System.Math.Round(l.Covered)));
+        }
     }
 }

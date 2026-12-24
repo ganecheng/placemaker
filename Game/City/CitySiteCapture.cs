@@ -1,13 +1,15 @@
 // Placemaker — City mode: main-thread snapshot of the world for the city-scale planner (GPL-3.0).
 //
-// Copies what Core/City/CityLayout needs into a plain CitySite: a terrain height grid and a
-// water-depth grid over the scope, existing ground nets (as cubic curves with widths), building
-// footprints, and (whole map) the four road outside connections with the nearest outside net
-// edge to attach a highway to. Runs on the main thread once per plan request; QueryNets is also
-// used while building chunks to attach new roads to roads an earlier chunk already built.
+// Copies what Core/City/CityLayout needs into a plain CitySite: a terrain height grid, a
+// water-depth grid, groundwater, existing ground nets (as cubic curves with widths), building
+// footprints, and (whole map) the road outside connections with the nearest outside net edge to
+// attach a highway to. (V6) Whole-map capture runs as a frame-budgeted stream (BeginCapture /
+// Step) so the main thread never stalls for the whole snapshot; QueryNets is also used while
+// building chunks to attach new roads to roads an earlier chunk already built.
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Colossal.Collections;
 using Colossal.Mathematics;
 using Game.City;
@@ -26,15 +28,40 @@ using Unity.Mathematics;
 
 namespace Placemaker.Game.City
 {
+    /// <summary>(V6) One streamed site capture: call Step once per frame until Done.</summary>
+    public sealed class CityCaptureJob
+    {
+        public CityScope Scope;
+        public CitySite Site;
+        public float2 RectMin, RectMax;
+        public float Cell;
+        /// <summary>0 heights, 1 water, 2 groundwater, 3 nets, 4 obstacles, 5 gates, 6 done.</summary>
+        public int Phase;
+        public int Row;
+        public int Box;
+        public float Progress;
+        public double SiteMs;
+        public int Nets, Obstacles, Gates;
+        public float MaxGroundwater;
+        public int WetGroundwater;
+        public bool Done;
+        public double StartedAt;
+        internal bool HeightFailed, WaterFailed, GroundFailed;
+        internal readonly HashSet<long> NetIds = new HashSet<long>();
+        internal readonly HashSet<Entity> ObstacleSeen = new HashSet<Entity>();
+    }
+
     public sealed class CitySiteCaptureService
     {
         private const int SiteNetCap = 8000;
         private const int ObstacleCap = 4000;
+        private const int BoxesPerAxis = 8;
 
         private readonly EntityManager _em;
         private readonly World _world;
         private readonly TerrainSystem _terrain;
         private readonly WaterSystem _water;
+        private readonly GroundWaterSystem _ground;
         private readonly global::Game.Net.SearchSystem _netSearch;
         private readonly global::Game.Objects.SearchSystem _objectSearch;
         private readonly CityConfigurationSystem _cityConfig;
@@ -45,88 +72,202 @@ namespace Placemaker.Game.City
             _world = world;
             _terrain = world.GetOrCreateSystemManaged<TerrainSystem>();
             _water = world.GetOrCreateSystemManaged<WaterSystem>();
+            _ground = world.GetOrCreateSystemManaged<GroundWaterSystem>();
             _netSearch = world.GetOrCreateSystemManaged<global::Game.Net.SearchSystem>();
             _objectSearch = world.GetOrCreateSystemManaged<global::Game.Objects.SearchSystem>();
             _cityConfig = world.GetOrCreateSystemManaged<CityConfigurationSystem>();
         }
 
+        /// <summary>Blocking capture (tests / small synchronous callers): runs the stream to completion.</summary>
         public CitySite Capture(CityScope scope, out double siteMs, out int nets, out int obstacles, out int gates)
+        {
+            var job = BeginCapture(scope);
+            while (!job.Done) Step(job, 60_000.0);
+            siteMs = job.SiteMs;
+            nets = job.Nets;
+            obstacles = job.Obstacles;
+            gates = job.Gates;
+            return job.Site;
+        }
+
+        public CityCaptureJob BeginCapture(CityScope scope)
         {
             double t0 = UnityEngine.Time.realtimeSinceStartupAsDouble;
             var rect = scope.Bounds;
             float size = scope.SizeMeters;
             float cell = math.max(8f, size / 512f);
             var site = CitySite.Create(rect.Min, rect.Max, cell);
+            return new CityCaptureJob
+            {
+                Scope = scope, Site = site, RectMin = rect.Min, RectMax = rect.Max, Cell = cell,
+                Phase = 0, Row = 0, Box = 0, Progress = 0f, StartedAt = t0,
+            };
+        }
 
+        /// <summary>(V6) Advance a streamed capture for at most ~budgetMs of main-thread work (at least one unit).</summary>
+        public void Step(CityCaptureJob job, double budgetMs = 3.5)
+        {
+            if (job == null || job.Done) return;
+            var sw = Stopwatch.StartNew();
+            // one unit always makes progress, even if a single unit costs more than the budget
+            int guard = 0;
+            while (!job.Done && (guard++ == 0 || sw.Elapsed.TotalMilliseconds < budgetMs))
+            {
+                switch (job.Phase)
+                {
+                    case 0: StepHeights(job, sw, budgetMs); break;
+                    case 1: StepWater(job, sw, budgetMs); break;
+                    case 2: StepGround(job, sw, budgetMs); break;
+                    case 3: StepNets(job, sw, budgetMs); break;
+                    case 4: StepObstacles(job, sw, budgetMs); break;
+                    case 5: StepGates(job); break;
+                    default: job.Done = true; break;
+                }
+            }
+        }
+
+        private void StepHeights(CityCaptureJob job, Stopwatch sw, double budgetMs)
+        {
+            var site = job.Site;
             try
             {
                 var heights = _terrain.GetHeightData();
-                for (int j = 0; j < site.NZ; j++)
+                do
                 {
-                    float z = rect.Min.y + j * cell;
+                    float z = job.RectMin.y + job.Row * job.Cell;
                     for (int i = 0; i < site.NX; i++)
-                        site.SetHeight(i, j, TerrainUtils.SampleHeight(ref heights, new float3(rect.Min.x + i * cell, 0f, z)));
-                }
+                        site.SetHeight(i, job.Row, TerrainUtils.SampleHeight(ref heights, new float3(job.RectMin.x + i * job.Cell, 0f, z)));
+                    job.Row++;
+                    job.Progress = 0.35f * job.Row / Math.Max(1, site.NZ);
+                } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
-                Mod.Log.Warn("Placemaker city: height capture failed: " + e.Message);
+                if (!job.HeightFailed) Mod.Log.Warn("Placemaker city: height capture failed: " + e.Message);
+                job.HeightFailed = true;
+                job.Row = site.NZ;
             }
+            if (job.Row >= site.NZ) { job.Phase = 1; job.Row = 0; job.Progress = 0.35f; }
+        }
+
+        private void StepWater(CityCaptureJob job, Stopwatch sw, double budgetMs)
+        {
+            var site = job.Site;
             try
             {
                 var surfaces = _water.GetSurfacesData(out var deps);
                 deps.Complete();
-                for (int j = 0; j < site.NZ; j++)
+                do
                 {
-                    float z = rect.Min.y + j * cell;
+                    float z = job.RectMin.y + job.Row * job.Cell;
                     for (int i = 0; i < site.NX; i++)
-                        site.SetWater(i, j, WaterUtils.SampleDepth(ref surfaces, new float3(rect.Min.x + i * cell, 0f, z)));
-                }
+                        site.SetWater(i, job.Row, WaterUtils.SampleDepth(ref surfaces, new float3(job.RectMin.x + i * job.Cell, 0f, z)));
+                    job.Row++;
+                    job.Progress = 0.35f + 0.25f * job.Row / Math.Max(1, site.NZ);
+                } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
-                Mod.Log.Warn("Placemaker city: water capture failed (" + e.Message + "); assuming dry ground");
+                if (!job.WaterFailed) Mod.Log.Warn("Placemaker city: water capture failed (" + e.Message + "); assuming dry ground");
+                job.WaterFailed = true;
+                job.Row = site.NZ;
             }
+            if (job.Row >= site.NZ) { job.Phase = 2; job.Row = 0; job.Progress = 0.60f; }
+        }
+
+        private void StepGround(CityCaptureJob job, Stopwatch sw, double budgetMs)
+        {
+            var site = job.Site;
             try
             {
-                var ground = _world.GetOrCreateSystemManaged<GroundWaterSystem>();
-                var map = ground.GetMap(true, out var gdeps);
+                var map = _ground.GetMap(true, out var gdeps);
                 gdeps.Complete();
-                float maxGw = 0f;
-                int wet = 0;
-                for (int j = 0; j < site.NZ; j++)
+                do
                 {
-                    float z = rect.Min.y + j * cell;
+                    float z = job.RectMin.y + job.Row * job.Cell;
                     for (int i = 0; i < site.NX; i++)
                     {
-                        var gw = GroundWaterSystem.GetGroundWater(new float3(rect.Min.x + i * cell, 0f, z), map);
+                        var gw = GroundWaterSystem.GetGroundWater(new float3(job.RectMin.x + i * job.Cell, 0f, z), map);
                         float amount = gw.m_Amount;
-                        site.SetGround(i, j, amount);
-                        if (amount > maxGw) maxGw = amount;
-                        if (amount > 500f) wet++;
+                        site.SetGround(i, job.Row, amount);
+                        if (amount > job.MaxGroundwater) job.MaxGroundwater = amount;
+                        if (amount > 500f) job.WetGroundwater++;
                     }
-                }
-                Mod.Log.Info($"Placemaker city: groundwater {site.NX}x{site.NZ}: max amount {maxGw:F0}, {wet} nodes above 500 (of {site.NX * site.NZ})");
+                    job.Row++;
+                    job.Progress = 0.60f + 0.25f * job.Row / Math.Max(1, site.NZ);
+                } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
-                Mod.Log.Warn("Placemaker city: groundwater capture failed (" + e.Message + "); assuming no groundwater");
+                if (!job.GroundFailed) Mod.Log.Warn("Placemaker city: groundwater capture failed (" + e.Message + "); assuming no groundwater");
+                job.GroundFailed = true;
+                job.Row = site.NZ;
             }
-
-            float margin = scope.Kind == CityScopeKind.WholeMap ? 250f : 150f;   // V5: nearby roads within external reach
-            var netList = QueryNets(rect.Min - new float2(margin), rect.Max + new float2(margin), SiteNetCap);
-            site.Nets.AddRange(netList);
-            nets = site.Nets.Count;
-            obstacles = CaptureObstacles(rect.Min, rect.Max, site);
-            gates = 0;
-            if (scope.Kind == CityScopeKind.WholeMap)
+            if (job.Row >= site.NZ)
             {
-                CaptureGates(site);
-                gates = site.Gates.Count;
+                if (!job.GroundFailed)
+                    Mod.Log.Info($"Placemaker city: groundwater {site.NX}x{site.NZ}: max amount {job.MaxGroundwater:F0}, {job.WetGroundwater} nodes above 500 (of {site.NX * site.NZ})");
+                job.Phase = 3; job.Box = 0; job.Row = 0; job.Progress = 0.85f;
             }
-            site.LeftHandTraffic = _cityConfig != null && _cityConfig.leftHandTraffic;
-            siteMs = (UnityEngine.Time.realtimeSinceStartupAsDouble - t0) * 1000.0;
-            return site;
+        }
+
+        private void StepNets(CityCaptureJob job, Stopwatch sw, double budgetMs)
+        {
+            var site = job.Site;
+            float margin = job.Scope.Kind == CityScopeKind.WholeMap ? 250f : 150f;
+            var expMin = job.RectMin - new float2(margin);
+            var expMax = job.RectMax + new float2(margin);
+            var step = (expMax - expMin) / BoxesPerAxis;
+            do
+            {
+                int bx = job.Box % BoxesPerAxis, by = job.Box / BoxesPerAxis;
+                float2 bmin = expMin + new float2(step.x * bx, step.y * by);
+                float2 bmax = bmin + step;
+                if (site.Nets.Count < SiteNetCap)
+                {
+                    var list = QueryNets(bmin, bmax, SiteNetCap);
+                    foreach (var n in list)
+                    {
+                        if (site.Nets.Count >= SiteNetCap) break;
+                        if (job.NetIds.Add(n.Id)) site.Nets.Add(n);
+                    }
+                }
+                job.Box++;
+                job.Progress = 0.85f + 0.10f * job.Box / (BoxesPerAxis * BoxesPerAxis);
+            } while (job.Box < BoxesPerAxis * BoxesPerAxis && sw.Elapsed.TotalMilliseconds < budgetMs);
+            if (job.Box >= BoxesPerAxis * BoxesPerAxis) { job.Nets = site.Nets.Count; job.Phase = 4; job.Box = 0; job.Progress = 0.95f; }
+        }
+
+        private void StepObstacles(CityCaptureJob job, Stopwatch sw, double budgetMs)
+        {
+            var site = job.Site;
+            var size = job.RectMax - job.RectMin;
+            var step = size / BoxesPerAxis;
+            do
+            {
+                int bx = job.Box % BoxesPerAxis, by = job.Box / BoxesPerAxis;
+                float2 bmin = job.RectMin + new float2(step.x * bx, step.y * by);
+                float2 bmax = bmin + step;
+                if (site.Obstacles.Count < ObstacleCap)
+                    CaptureObstaclesBox(bmin, bmax, site, job.ObstacleSeen);
+                job.Box++;
+                job.Progress = 0.95f + 0.04f * job.Box / (BoxesPerAxis * BoxesPerAxis);
+            } while (job.Box < BoxesPerAxis * BoxesPerAxis && sw.Elapsed.TotalMilliseconds < budgetMs);
+            if (job.Box >= BoxesPerAxis * BoxesPerAxis) { job.Obstacles = site.Obstacles.Count; job.Phase = 5; job.Progress = 0.99f; }
+        }
+
+        private void StepGates(CityCaptureJob job)
+        {
+            if (job.Scope.Kind == CityScopeKind.WholeMap)
+            {
+                CaptureGates(job.Site);
+                job.Gates = job.Site.Gates.Count;
+            }
+            job.Site.LeftHandTraffic = _cityConfig != null && _cityConfig.leftHandTraffic;
+            job.SiteMs = (UnityEngine.Time.realtimeSinceStartupAsDouble - job.StartedAt) * 1000.0;
+            job.Phase = 6;
+            job.Progress = 1f;
+            job.Done = true;
         }
 
         // ───────────────────────── nets ─────────────────────────
@@ -198,7 +339,7 @@ namespace Placemaker.Game.City
 
         // ───────────────────────── obstacles (existing buildings) ─────────────────────────
 
-        private int CaptureObstacles(float2 min, float2 max, CitySite site)
+        private int CaptureObstaclesBox(float2 min, float2 max, CitySite site, HashSet<Entity> seen)
         {
             if (_objectSearch == null) return 0;
             var tree = _objectSearch.GetStaticSearchTree(true, out var deps);
@@ -209,7 +350,6 @@ namespace Placemaker.Game.City
             {
                 var it = new NetIterator { Bounds = new Bounds2(min, max), Results = results };
                 tree.Iterate(ref it);
-                var seen = new HashSet<Entity>();
                 for (int i = 0; i < results.Length && site.Obstacles.Count < ObstacleCap; i++)
                 {
                     var e = results[i];

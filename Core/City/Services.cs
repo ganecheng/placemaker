@@ -78,6 +78,8 @@ namespace Placemaker.Core.City
         public string Role = "";
         public string Prefab = "";
         public float Demand;
+        /// <summary>(V6) demand units within the coverage range of a placed building of this line (same service region).</summary>
+        public float Covered;
         public int Need, Count, Capacity, Unmet;
         /// <summary>True when every placed building of this line covers the whole scope within its range.</summary>
         public bool InRange = true;
@@ -199,43 +201,37 @@ namespace Placemaker.Core.City
                 compOfEdge[k] = ci;
             }
 
-            // ── residents / jobs per service region from the zoned quads ──
-            var cRes = new float[compCount];
-            var cJobs = new float[compCount];
-            var cCx = new float[compCount];
-            var cCy = new float[compCount];
-            var cWeight = new float[compCount];
+            // ── (V6) demand per block; facilities go near the demand they serve (capacity + coverage range) ──
+            var blockRes = new float[blocks.Count];
+            var blockJobs = new float[blocks.Count];
+            var blockComp = new int[blocks.Count];
+            for (int k = 0; k < blocks.Count; k++) blockComp[k] = -1;
             foreach (var q in layout.LandUse.Quads)
             {
-                if (q.Cells <= 0) continue;
-                int ci = q.Edge >= 0 && q.Edge < compOfEdge.Length ? compOfEdge[q.Edge] : -1;
-                if (ci < 0) continue;
-                var (r, j) = Utilities.PerCell(q.Kind);
+                if (q.Cells <= 0 || q.Block < 0 || q.Block >= blocks.Count) continue;
+                var (qr, qj) = Utilities.PerCell(q.Kind);
                 float w = q.Cells;
-                cRes[ci] += w * r;
-                cJobs[ci] += w * j;
-                cCx[ci] += ((q.A.xz + q.B.xz + q.C.xz + q.D.xz) * 0.25f).x * w;
-                cCy[ci] += ((q.A.xz + q.B.xz + q.C.xz + q.D.xz) * 0.25f).y * w;
-                cWeight[ci] += w;
+                blockRes[q.Block] += w * qr;
+                blockJobs[q.Block] += w * qj;
+                if (blockComp[q.Block] < 0 && q.Edge >= 0 && q.Edge < compOfEdge.Length) blockComp[q.Block] = compOfEdge[q.Edge];
             }
             float totalRes = 0f, totalJobs = 0f;
-            for (int ci = 0; ci < compCount; ci++)
+            for (int k = 0; k < blocks.Count; k++)
             {
-                totalRes += cRes[ci];
-                totalJobs += cJobs[ci];
-                if (cWeight[ci] > 0f) { cCx[ci] /= cWeight[ci]; cCy[ci] /= cWeight[ci]; }
+                totalRes += blockRes[k];
+                totalJobs += blockJobs[k];
+                if (blockRes[k] <= 0f && blockJobs[k] <= 0f) blockComp[k] = -1;
             }
             u.Residents = totalRes;
             u.Jobs = totalJobs;
 
-            // ── reserved blocks (shared with Utilities, so keep their buildings as occupied rects) ──
+            // reserved blocks (shared with Utilities, so keep their buildings as occupied rects)
             var reserved = new List<CityBlock>();
             foreach (var b in blocks)
                 if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved) reserved.Add(b);
             var placed = new List<(float2 Min, float2 Max)>();
             foreach (var ub in layout.Utilities.Buildings)
                 if (ub.Min.x <= ub.Max.x && ub.Min.y <= ub.Max.y) placed.Add((ub.Min, ub.Max));
-
             float margin = settings.UtilityMargin;
             bool Overlaps(float rx0, float rz0, float rx1, float rz1)
             {
@@ -244,12 +240,11 @@ namespace Placemaker.Core.City
                 return false;
             }
 
-            // scope corners for the coverage check (coverage is a disc of Range around the building)
-            var rect = layout.Scope.Bounds;
+            var rectS = layout.Scope.Bounds;
             var scopeCorners = new[]
             {
-                new float2(rect.Min.x, rect.Min.y), new float2(rect.Max.x, rect.Min.y),
-                new float2(rect.Max.x, rect.Max.y), new float2(rect.Min.x, rect.Max.y),
+                new float2(rectS.Min.x, rectS.Min.y), new float2(rectS.Max.x, rectS.Min.y),
+                new float2(rectS.Max.x, rectS.Max.y), new float2(rectS.Min.x, rectS.Max.y),
             };
             float ReachOf(float2 at)
             {
@@ -258,33 +253,25 @@ namespace Placemaker.Core.City
                 return far;
             }
 
-            // ── a service building on a reserved block side of service region `comp` ──
-            var blockOrder = new List<CityBlock>[compCount];
-            CityServiceBuilding TryPlace(CityServiceSpec spec, int comp)
+            // a service building on a reserved block side of service region `comp`, nearest `at` first
+            // (flat ground: the first fitting spot wins; slopes: the flattest up to UtilityMaxGrade × long side)
+            CityServiceBuilding TryPlace(CityServiceSpec spec, int comp, float2 at)
             {
                 if (spec == null || string.IsNullOrEmpty(spec.Prefab) || reserved.Count == 0) return null;
-                if (comp < 0 || comp >= compCount) return null;
+                if (comp < 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
                 float maxRange = math.max(0.8f, settings.UtilityMaxGrade * math.max(W, D));
-                var centre = new float2(cCx[comp], cCy[comp]);
-                // reserved blocks nearest to the region's demand centre first (cached per region): on flat ground
-                // the first fitting spot wins, so large maps stay fast
-                var order = blockOrder[comp];
-                if (order == null)
+                var order = new List<CityBlock>(reserved);
+                order.Sort((a, b) =>
                 {
-                    order = new List<CityBlock>(reserved);
-                    order.Sort((a, b) =>
-                    {
-                        float da = math.distance(a.Center, centre), db = math.distance(b.Center, centre);
-                        if (math.abs(da - db) > 1e-3f) return da.CompareTo(db);
-                        return (a.Row * n1 + a.Col).CompareTo(b.Row * n1 + b.Col);
-                    });
-                    blockOrder[comp] = order;
-                }
-                CityServiceBuilding best = null;
-                float bestFlat = float.MaxValue, bestDist = float.MaxValue;
+                    float da = math.distance(a.Center, at), db = math.distance(b.Center, at);
+                    if (math.abs(da - db) > 1e-3f) return da.CompareTo(db);
+                    return (a.Row * n1 + a.Col).CompareTo(b.Row * n1 + b.Col);
+                });
                 foreach (var b in order)
                 {
+                    CityServiceBuilding best = null;
+                    float bestFlat = float.MaxValue, bestDist = float.MaxValue;
                     float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
                     int cL = b.Col < n ? vChunk[b.Col * n + b.Row] : -1;
                     int cR = vChunk[(b.Col + 1) * n + b.Row];
@@ -307,34 +294,33 @@ namespace Placemaker.Core.City
                         float hi = alongX ? ix1 - margin : iz1 - margin;
                         float room = alongX ? iz1 - iz0 : ix1 - ix0;
                         if (hi - lo < W || room < D + 2f * margin) continue;
-                        // slide along the side from the centre outwards in 4 m steps until the whole side is covered
                         float maxOff = (hi - lo - W) * 0.5f;
                         float mid = (lo + hi) * 0.5f;
                         for (int k = 0; k < 256; k++)
                         {
                             float off = k == 0 ? 0f : ((k & 1) == 1 ? 1f : -1f) * (((k + 1) / 2) * LotCell);
                             if (math.abs(off) > maxOff + 1e-3f) break;
-                            float at = mid + off;
+                            float at2 = mid + off;
                             float rx0, rx1, rz0, rz1, px, pz, yaw;
                             if (side == 0)
                             {
-                                rx0 = at - W * 0.5f; rx1 = at + W * 0.5f; rz0 = iz0 + margin; rz1 = rz0 + D;
-                                px = at; pz = rz1; yaw = math.PI;
+                                rx0 = at2 - W * 0.5f; rx1 = at2 + W * 0.5f; rz0 = iz0 + margin; rz1 = rz0 + D;
+                                px = at2; pz = rz1; yaw = math.PI;
                             }
                             else if (side == 1)
                             {
-                                rx0 = at - W * 0.5f; rx1 = at + W * 0.5f; rz1 = iz1 - margin; rz0 = rz1 - D;
-                                px = at; pz = rz0; yaw = 0f;
+                                rx0 = at2 - W * 0.5f; rx1 = at2 + W * 0.5f; rz1 = iz1 - margin; rz0 = rz1 - D;
+                                px = at2; pz = rz0; yaw = 0f;
                             }
                             else if (side == 2)
                             {
-                                rz0 = at - W * 0.5f; rz1 = at + W * 0.5f; rx0 = ix0 + margin; rx1 = rx0 + D;
-                                px = rx1; pz = at; yaw = -math.PI * 0.5f;
+                                rz0 = at2 - W * 0.5f; rz1 = at2 + W * 0.5f; rx0 = ix0 + margin; rx1 = rx0 + D;
+                                px = rx1; pz = at2; yaw = -math.PI * 0.5f;
                             }
                             else
                             {
-                                rz0 = at - W * 0.5f; rz1 = at + W * 0.5f; rx1 = ix1 - margin; rx0 = rx1 - D;
-                                px = rx0; pz = at; yaw = math.PI * 0.5f;
+                                rz0 = at2 - W * 0.5f; rz1 = at2 + W * 0.5f; rx1 = ix1 - margin; rx0 = rx1 - D;
+                                px = rx0; pz = at2; yaw = math.PI * 0.5f;
                             }
                             if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
                             if (Overlaps(rx0, rz0, rx1, rz1)) continue;
@@ -348,7 +334,7 @@ namespace Placemaker.Core.City
                                 }
                             float flat = hmax - hmin;
                             if (flat > maxRange) continue;
-                            float dist = math.distance(new float2((rx0 + rx1) * 0.5f, (rz0 + rz1) * 0.5f), centre);
+                            float dist = math.distance(new float2((rx0 + rx1) * 0.5f, (rz0 + rz1) * 0.5f), at);
                             bool better = best == null
                                 || flat < bestFlat - 1e-3f
                                 || (math.abs(flat - bestFlat) <= 1e-3f && dist < bestDist - 1e-3f);
@@ -366,20 +352,24 @@ namespace Placemaker.Core.City
                             };
                             if (flat <= 1e-3f)
                             {
-                                // flat ground: the nearest fitting spot wins
-                                placed.Add((best.Min, best.Max));
-                                return best;
+                                // flat enough on this (nearest fitting) block: keep it only for this block's best spot
+                                continue;
                             }
                         }
                     }
+                    if (best != null)
+                    {
+                        placed.Add((best.Min, best.Max));
+                        return best;
+                    }
                 }
-                if (best != null) placed.Add((best.Min, best.Max));
-                return best;
+                return null;
             }
 
-            // ── per service region × spec: demand, capacity need, placement ──
+            // ── V6 coverage: whole map = towns (one town = one walkable district); smaller scopes = the scope ──
+            //    Every demand block is covered by a facility of its own service region within the prefab range
+            //    (distance-free services use ServiceFallbackRange); capacity is topped up near overloaded blocks.
             var specs = settings.Services ?? CityServiceSpec.Defaults();
-            // placement order: biggest lots first so small buildings fill the gaps (stat lines stay in spec order)
             var order = new List<int>();
             for (int k = 0; k < specs.Length; k++) if (specs[k] != null) order.Add(k);
             order.Sort((a, b) =>
@@ -391,34 +381,146 @@ namespace Placemaker.Core.City
             for (int oi = 0; oi < order.Count; oi++)
             {
                 int si = order[oi];
-                var spec = specs[si];
-                lines[si] = new CityServiceLine { Kind = spec.Kind, Role = spec.Role ?? "", Prefab = spec.Prefab };
+                lines[si] = new CityServiceLine { Kind = specs[si].Kind, Role = specs[si].Role ?? "", Prefab = specs[si].Prefab };
             }
+            var demand = new float[blocks.Count];
+            var cover = new int[blocks.Count];
+            var assign = new int[blocks.Count];
+            var failed = new bool[blocks.Count];
+            var overHandled = new bool[blocks.Count];
             for (int oi = 0; oi < order.Count; oi++)
             {
                 int si = order[oi];
                 var spec = specs[si];
                 var line = lines[si];
                 if (spec.Capacity <= 0) continue;
-                for (int comp = 0; comp < compCount; comp++)
+                float totalDemand = 0f;
+                for (int k = 0; k < blocks.Count; k++)
                 {
-                    float demand = DemandOf(spec, cRes[comp], cJobs[comp]);
-                    if (demand <= 0f) continue;
-                    int need = math.max(1, (int)Math.Ceiling(demand / spec.Capacity));
-                    int count = 0;
-                    for (int k = 0; k < need && k < 64; k++)
-                    {
-                        var b = TryPlace(spec, comp);
-                        if (b == null) break;
-                        u.Buildings.Add(b);
-                        count++;
-                        if (!b.CoversScope) line.InRange = false;
-                    }
-                    line.Demand += demand;
-                    line.Need += need;
-                    line.Count += count;
-                    line.Capacity += count * spec.Capacity;
+                    demand[k] = blockComp[k] >= 0 ? DemandOf(spec, blockRes[k], blockJobs[k]) : 0f;
+                    totalDemand += demand[k];
+                    cover[k] = -1;
+                    failed[k] = false;
+                    overHandled[k] = false;
                 }
+                if (totalDemand <= 0f) continue;
+                float range = spec.Range > 0f ? spec.Range : math.max(100f, settings.ServiceFallbackRange);
+                var facs = new List<CityServiceBuilding>();
+                var facComp = new List<int>();
+                var facPos = new List<float2>();
+                var facCap = new List<int>();
+                int failedFacilities = 0;
+                void AddFacility(CityServiceBuilding pl, int comp)
+                {
+                    facs.Add(pl);
+                    facComp.Add(comp);
+                    facPos.Add(new float2((pl.Min.x + pl.Max.x) * 0.5f, (pl.Min.y + pl.Max.y) * 0.5f));
+                    facCap.Add(pl.Capacity);
+                }
+                void CoverAround(int fi)
+                {
+                    var fp = facPos[fi];
+                    int fc = facComp[fi];
+                    for (int k = 0; k < blocks.Count; k++)
+                        if (demand[k] > 0f && blockComp[k] == fc && cover[k] < 0 && math.distance(blocks[k].Center, fp) <= range + 1e-3f)
+                            cover[k] = fi;
+                }
+                // 1. coverage: pick the largest still-uncovered block, place a facility on the nearest free
+                //    reserved block of its region, and mark the blocks its range covers
+                int guard = 0;
+                while (guard++ < 2048)
+                {
+                    int pick = -1; float pickDem = 0f;
+                    for (int k = 0; k < blocks.Count; k++)
+                    {
+                        if (demand[k] <= 0f || cover[k] >= 0 || failed[k] || blockComp[k] < 0) continue;
+                        if (pick < 0 || demand[k] > pickDem + 1e-4f) { pick = k; pickDem = demand[k]; }
+                    }
+                    if (pick < 0) break;
+                    var pl = TryPlace(spec, blockComp[pick], blocks[pick].Center);
+                    if (pl == null) { failed[pick] = true; failedFacilities++; continue; }
+                    AddFacility(pl, blockComp[pick]);
+                    int fi = facs.Count - 1;
+                    // the new facility is at the block itself; mark every block inside its range
+                    CoverAround(fi);
+                    if (cover[pick] < 0) cover[pick] = fi;   // its own block is served even on a tight lot
+                }
+                // 2. capacity: assign each covered block to its nearest covering facility of the same region;
+                //    overloaded facilities get an extra one near the farthest assigned block (until it fits or fails)
+                for (int iter = 0; iter < 512; iter++)
+                {
+                    int nf = facs.Count;
+                    if (nf == 0) break;
+                    var load = new float[nf];
+                    for (int k = 0; k < blocks.Count; k++)
+                    {
+                        assign[k] = -1;
+                        if (demand[k] <= 0f || blockComp[k] < 0) continue;
+                        int bestF = -1; float bestD = float.MaxValue;
+                        for (int f = 0; f < nf; f++)
+                        {
+                            if (facComp[f] != blockComp[k]) continue;
+                            float d = math.distance(blocks[k].Center, facPos[f]);
+                            if (d > range + 1e-3f) continue;
+                            if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
+                        }
+                        assign[k] = bestF;
+                        if (bestF >= 0) load[bestF] += demand[k];
+                    }
+                    int overF = -1; float overExcess = 0f;
+                    for (int f = 0; f < nf; f++)
+                    {
+                        float ex = load[f] - facCap[f];
+                        if (ex > 1e-3f && ex > overExcess) { overF = f; overExcess = ex; }
+                    }
+                    if (overF < 0) break;
+                    int pick = -1; float far = -1f;
+                    for (int k = 0; k < blocks.Count; k++)
+                    {
+                        if (assign[k] != overF || overHandled[k]) continue;
+                        float d = math.distance(blocks[k].Center, facPos[overF]);
+                        if (pick < 0 || d > far + 1e-4f) { pick = k; far = d; }
+                    }
+                    if (pick < 0) break;
+                    var pl = TryPlace(spec, blockComp[pick], blocks[pick].Center);
+                    if (pl == null) { failedFacilities++; overHandled[pick] = true; continue; }
+                    AddFacility(pl, blockComp[pick]);
+                }
+                // 3. final coverage / capacity accounting
+                int nfFinal = facs.Count;
+                var finalLoad = new float[nfFinal];
+                float coveredDemand = 0f;
+                for (int k = 0; k < blocks.Count; k++)
+                {
+                    if (demand[k] <= 0f || blockComp[k] < 0) continue;
+                    int bestF = -1; float bestD = float.MaxValue;
+                    for (int f = 0; f < nfFinal; f++)
+                    {
+                        if (facComp[f] != blockComp[k]) continue;
+                        float d = math.distance(blocks[k].Center, facPos[f]);
+                        if (d > range + 1e-3f) continue;
+                        if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
+                    }
+                    if (bestF < 0) continue;
+                    coveredDemand += demand[k];
+                    finalLoad[bestF] += demand[k];
+                }
+                float totalCap = 0f;
+                bool capOk = true;
+                for (int f = 0; f < nfFinal; f++)
+                {
+                    totalCap += facCap[f];
+                    if (finalLoad[f] > facCap[f] + 1e-2f) capOk = false;
+                }
+                bool covOk = coveredDemand >= totalDemand - 1e-3f;
+                int unmetHere = failedFacilities + ((!covOk || !capOk) && failedFacilities == 0 ? 1 : 0);
+                line.Demand += totalDemand;
+                line.Covered += coveredDemand;
+                line.Count += nfFinal;
+                line.Need += nfFinal + unmetHere;
+                line.Capacity += (int)Math.Round(totalCap);
+                if (!covOk || !capOk) line.InRange = false;
+                u.Buildings.AddRange(facs);
             }
             int fire = 0, police = 0, health = 0, education = 0, garbage = 0, deathcare = 0, park = 0, unmet = 0;
             var parts = new List<string>();
@@ -439,8 +541,11 @@ namespace Placemaker.Core.City
                     case CityServiceKind.Deathcare: deathcare += line.Count; break;
                     default: park += line.Count; break;
                 }
-                if (line.Need > 0)
-                    parts.Add($"{KindId(line.Kind)}{(string.IsNullOrEmpty(line.Role) ? "" : "-" + line.Role)} {line.Count}/{line.Need} ({line.Demand:F0}/{line.Capacity}{(line.InRange ? "" : " out-of-range")})");
+                if (line.Demand > 0f)
+                {
+                    float pct = line.Demand > 1e-3f ? line.Covered / line.Demand * 100f : 100f;
+                    parts.Add($"{KindId(line.Kind)}{(string.IsNullOrEmpty(line.Role) ? "" : "-" + line.Role)} {line.Count}/{line.Need} ({line.Capacity} cap, cover {pct:F0}%{(line.InRange && line.Unmet == 0 ? "" : " — GAP")})");
+                }
             }
             u.Unmet = unmet;
 

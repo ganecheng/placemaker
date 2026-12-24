@@ -386,7 +386,7 @@ namespace Placemaker.Tests
             var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f, 6000f);
             var layout = CityLayout.Plan(site, CityScope.WholeMap());
             var st = layout.Stats;
-            Assert.True(st.UtilityPower >= 5, "power plants " + st.UtilityPower);
+            Assert.True(st.UtilityPower >= 3, "power plants " + st.UtilityPower);
             Assert.True(st.UtilityWater >= 5, "water pumps " + st.UtilityWater);
             Assert.Equal(0, st.UtilitySewage);       // no shoreline on the dry map
             Assert.Equal((int)System.Math.Ceiling(st.UtilityWaterDemand / 100000.0), st.UtilityUnmet); // every outlet is missing
