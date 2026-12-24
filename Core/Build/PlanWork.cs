@@ -68,6 +68,7 @@ namespace Placemaker.Core.Build
                 case ObjectRole.AccessPoint: return BuildCategories.AccessPoint;
                 case ObjectRole.CulDeSacCap: return BuildCategories.CulDeSacCap;
                 case ObjectRole.RoundaboutIsland: return BuildCategories.RoundaboutIsland;
+                case ObjectRole.Utility: return AssetCategories.Building;
                 default: return AssetCategories.Decoration;
             }
         }
@@ -157,7 +158,7 @@ namespace Placemaker.Core.Build
         /// (log: "ghost 71: 1823/1823 parts, 0 rejected, 1095 optional objects dropped"; only the 5 m accessible and a
         /// few EV decals survived). Built non-optional, as ParkingLotTool builds them, they stay.
         /// </summary>
-        public static bool IsFunctional(ObjectRole role) => role == ObjectRole.ParkingBay || role == ObjectRole.Charger || role == ObjectRole.Arrow;
+        public static bool IsFunctional(ObjectRole role) => role == ObjectRole.ParkingBay || role == ObjectRole.Charger || role == ObjectRole.Arrow || role == ObjectRole.Utility;
 
         /// <summary>
         /// (s44) Objects the build emits with a hair of negative elevation so the game never collides them (s21 decal sink,

@@ -46,6 +46,8 @@ namespace Placemaker.Core.City
         public float Cell;
         public float[] Height = Array.Empty<float>();
         public float[] Water = Array.Empty<float>();
+        /// <summary>V4: groundwater amount per node (game GroundWater.m_Amount, 0..10000; 0 = none).</summary>
+        public float[] Ground = Array.Empty<float>();
 
         public List<CitySiteNet> Nets = new List<CitySiteNet>();
         public List<CitySiteQuad> Obstacles = new List<CitySiteQuad>();
@@ -62,12 +64,13 @@ namespace Placemaker.Core.City
             return new CitySite
             {
                 Min = min, Max = max, Cell = cell, NX = nx, NZ = nz,
-                Height = new float[nx * nz], Water = new float[nx * nz],
+                Height = new float[nx * nz], Water = new float[nx * nz], Ground = new float[nx * nz],
             };
         }
 
         public void SetHeight(int i, int j, float h) => Height[j * NX + i] = h;
         public void SetWater(int i, int j, float depth) => Water[j * NX + i] = depth;
+        public void SetGround(int i, int j, float amount) => Ground[j * NX + i] = amount;
 
         /// <summary>Node world position (i, j): Min + (i·Cell, j·Cell).</summary>
         public float2 NodeAt(int i, int j) => Min + new float2(i * Cell, j * Cell);
@@ -85,6 +88,7 @@ namespace Placemaker.Core.City
 
         public float HeightAt(float2 p) => Bilinear(Height, NX, NZ, Cell, Min, p);
         public float WaterAt(float2 p) => Bilinear(Water, NX, NZ, Cell, Min, p);
+        public float GroundwaterAt(float2 p) => Bilinear(Ground, NX, NZ, Cell, Min, p);
 
         /// <summary>Ground grade (rise / run) at p from a central difference one cell across.</summary>
         public float SlopeAt(float2 p)

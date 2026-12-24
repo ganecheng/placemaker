@@ -11,6 +11,9 @@ namespace Placemaker.Game.City
         public static void Register(UpdateSystem updateSystem)
         {
             updateSystem.UpdateBefore<CityDirectorSystem, Placemaker.Game.UI.PlacemakerUISystem>(SystemUpdatePhase.UIUpdate);
+            // spawns the utility buildings as permanent game entities (their prefab sub-nets and child objects included),
+            // in Modification1 right before GenerateObjectsSystem consumes the definitions (runs while the game is paused)
+            updateSystem.UpdateBefore<CityUtilitySpawnSystem, global::Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
         }
     }
 }

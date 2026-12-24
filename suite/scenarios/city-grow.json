@@ -1,12 +1,12 @@
 {
   "set": "city-grow",
-  "description": "V3 land use and zoning: a 1.8 km region is planned and built (roads + zoning), then grown for 15 minutes at speed 4 with fast spawn (stable 0 = the full 900 s). Grow facts are logged every 5 s: buildings, zoned cells, citizens, abandoned/condemned buildings and the residential/commercial/industrial/office demands; screenshots before and after growth, plus the game's zone grid.",
+  "description": "V4 utilities: a 1.8 km region with a lake is planned and built (roads, zoning, water pumps, sewage outlet, power plant), then grown for 15 minutes at speed 4 with fast spawn (stable 0 = the full 900 s). Grow facts are logged every 5 s: buildings, zoned cells, citizens, abandoned/condemned buildings, demands and the utilities' connectivity and capacity; screenshots before and after growth, plus the game's zone grid.",
   "scenarios": [
     {
       "id": "city-grow",
       "site": "flat",
       "pace": "settled",
-      "land": { "size": [1900, 1900], "ground": "flat", "roads": "none", "gap": 10 },
+      "land": { "size": [1900, 1900], "ground": "flat", "water": "east", "roads": "none", "gap": 10 },
       "steps": [
         { "do": "camera", "target": "block", "view": "top" },
         { "do": "city", "action": "open" },

@@ -32,6 +32,7 @@ namespace Placemaker.Game.City
         private const int ObstacleCap = 4000;
 
         private readonly EntityManager _em;
+        private readonly World _world;
         private readonly TerrainSystem _terrain;
         private readonly WaterSystem _water;
         private readonly global::Game.Net.SearchSystem _netSearch;
@@ -41,6 +42,7 @@ namespace Placemaker.Game.City
         public CitySiteCaptureService(EntityManager em, World world)
         {
             _em = em;
+            _world = world;
             _terrain = world.GetOrCreateSystemManaged<TerrainSystem>();
             _water = world.GetOrCreateSystemManaged<WaterSystem>();
             _netSearch = world.GetOrCreateSystemManaged<global::Game.Net.SearchSystem>();
@@ -84,6 +86,31 @@ namespace Placemaker.Game.City
             catch (Exception e)
             {
                 Mod.Log.Warn("Placemaker city: water capture failed (" + e.Message + "); assuming dry ground");
+            }
+            try
+            {
+                var ground = _world.GetOrCreateSystemManaged<GroundWaterSystem>();
+                var map = ground.GetMap(true, out var gdeps);
+                gdeps.Complete();
+                float maxGw = 0f;
+                int wet = 0;
+                for (int j = 0; j < site.NZ; j++)
+                {
+                    float z = rect.Min.y + j * cell;
+                    for (int i = 0; i < site.NX; i++)
+                    {
+                        var gw = GroundWaterSystem.GetGroundWater(new float3(rect.Min.x + i * cell, 0f, z), map);
+                        float amount = gw.m_Amount;
+                        site.SetGround(i, j, amount);
+                        if (amount > maxGw) maxGw = amount;
+                        if (amount > 500f) wet++;
+                    }
+                }
+                Mod.Log.Info($"Placemaker city: groundwater {site.NX}x{site.NZ}: max amount {maxGw:F0}, {wet} nodes above 500 (of {site.NX * site.NZ})");
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warn("Placemaker city: groundwater capture failed (" + e.Message + "); assuming no groundwater");
             }
 
             float margin = scope.Kind == CityScopeKind.WholeMap ? 250f : 40f;

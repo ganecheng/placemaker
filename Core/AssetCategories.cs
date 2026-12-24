@@ -63,6 +63,9 @@ namespace Placemaker.Core
         // Zoning
         public const string Zone = "zone";
 
+        // Buildings (V4: utility buildings placed by name; the catalog resolves existing building prefabs)
+        public const string Building = "building";
+
         // ───── Leisure workstream (round 4). Subcategories ("a.b") are always ALSO classified as their
         // parent where one exists, so a layer can ask for the specific thing and fall back to the general
         // one. Curation against ModsData/Placemaker/catalog-dump.json happens in Core/Build/LeisureHeuristics.cs;

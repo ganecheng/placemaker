@@ -304,7 +304,7 @@ function normPoint(v: unknown): [number, number] | undefined {
     return Array.isArray(v) && v.length >= 2 ? ([Number(v[0]) || 0, Number(v[1]) || 0] as [number, number]) : undefined;
 }
 
-/** PROTOCOL 26: tolerant normaliser — a missing binding or partial payload renders the setup page. */
+/** PROTOCOL 27: tolerant normaliser — a missing binding or partial payload renders the setup page. */
 export function normalizeCity(raw: unknown): CityState {
     const v = parseJson(raw);
     if (!isObj(v)) return EMPTY_CITY;
@@ -342,6 +342,15 @@ export function normalizeCity(raw: unknown): CityState {
             zoneMix: arr<any>(p.zoneMix)
                 .filter((z) => isObj(z) && typeof z.kind === "string")
                 .map((z) => ({ kind: String(z.kind), cells: Number(z.cells) || 0 })),
+            utilityWater: Number(p.utilityWater) || 0,
+            utilitySewage: Number(p.utilitySewage) || 0,
+            utilityPower: Number(p.utilityPower) || 0,
+            utilityWaterCapacity: Number(p.utilityWaterCapacity) || 0,
+            utilitySewageCapacity: Number(p.utilitySewageCapacity) || 0,
+            utilityPowerCapacity: Number(p.utilityPowerCapacity) || 0,
+            utilityWaterDemand: Number(p.utilityWaterDemand) || 0,
+            utilityPowerDemand: Number(p.utilityPowerDemand) || 0,
+            utilityUnmet: Number(p.utilityUnmet) || 0,
             estimateSeconds: Number(p.estimateSeconds) || 0,
             junctions: Number(p.junctions) || 0,
             gates: Number(p.gates) || 0,
@@ -388,6 +397,10 @@ export function normalizeCity(raw: unknown): CityState {
                     itemsBuilt: Number(c.itemsBuilt) || 0,
                     zoneCellsPlanned: Number(c.zoneCellsPlanned) || 0,
                     zoneCellsBuilt: Number(c.zoneCellsBuilt) || 0,
+                    waterItemsPlanned: Number(c.waterItemsPlanned) || 0,
+                    waterItemsBuilt: Number(c.waterItemsBuilt) || 0,
+                    powerItemsPlanned: Number(c.powerItemsPlanned) || 0,
+                    powerItemsBuilt: Number(c.powerItemsBuilt) || 0,
                     groupId: typeof c.groupId === "number" ? c.groupId : undefined,
                     seconds: typeof c.seconds === "number" ? c.seconds : undefined,
                     error: normalizeLoc(c.error),

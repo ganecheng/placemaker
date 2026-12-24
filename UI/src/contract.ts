@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 26;
+export const PROTOCOL = 27;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -527,6 +527,15 @@ export interface CityPlanView {
   zoningCells: number;       // planned 8 m zone cells over all blocks (counted in the job's tasks)
   zoningQuads: number;       // zoning strips (marquee quads) in the plan
   zoneMix: CityZoneMixView[]; // planned zone cells by land-use family
+  utilityWater: number;      // groundwater pumps planned
+  utilitySewage: number;     // sewage outlets planned
+  utilityPower: number;      // power plants planned
+  utilityWaterCapacity: number;   // effective water capacity of the planned pumps
+  utilitySewageCapacity: number;  // effective sewage capacity of the planned outlets
+  utilityPowerCapacity: number;   // planned electricity production
+  utilityWaterDemand: number;     // estimated water (and sewage) need
+  utilityPowerDemand: number;     // estimated electricity need
+  utilityUnmet: number;           // utility buildings that could not be sited (0 = every block served)
   estimateSeconds: number;   // estimated build time shown on the review page (not a promise)
   junctions: number;
   gates: number;             // road outside connections in scope
@@ -550,7 +559,7 @@ export interface CityZoneMixView {
 }
 
 export interface CityCategoryView {
-  id: string;                // "roads" | "zones"; label key Placemaker.UI.City.Category.<id>
+  id: string;                // "roads" | "zones" | "water" | "power"; label key Placemaker.UI.City.Category.<id>
   planned: number;           // items planned over all chunks (road nets / zone cells)
   built: number;             // items built
   skipped: number;           // planned - built (left out by the game, or in a failed chunk)
@@ -564,6 +573,10 @@ export interface CityChunkView {
   itemsBuilt: number;
   zoneCellsPlanned: number;
   zoneCellsBuilt: number;
+  waterItemsPlanned?: number;   // utility buildings of the water/sewage category in this chunk
+  waterItemsBuilt?: number;
+  powerItemsPlanned?: number;   // power plants in this chunk
+  powerItemsBuilt?: number;
   groupId?: number;
   seconds?: number;
   error?: LocText;

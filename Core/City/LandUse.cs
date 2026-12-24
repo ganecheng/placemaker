@@ -33,6 +33,8 @@ namespace Placemaker.Core.City
         /// <summary>Zone-cell rows (8 m each) from the road edge, inclusive.</summary>
         public int DepthFrom, DepthTo;
         public CityRoadClass Road;
+        /// <summary>Kept grid road edge index (CityLayout.Roads) this strip faces: its utility service region.</summary>
+        public int Edge = -1;
         public string Kind = "";
         public string ZoneId = "";
         public float3 A, B, C, D;
@@ -138,12 +140,23 @@ namespace Placemaker.Core.City
             // Kept grid sides and the chunk of the road pieces that build their zone cells.
             var vChunk = new int[n1 * n];
             var hChunk = new int[n1 * n];
-            for (int k = 0; k < vChunk.Length; k++) { vChunk[k] = -1; hChunk[k] = -1; }
-            foreach (var e in layout.Roads)
+            var vEdge = new int[n1 * n];
+            var hEdge = new int[n1 * n];
+            for (int k = 0; k < vChunk.Length; k++) { vChunk[k] = -1; hChunk[k] = -1; vEdge[k] = -1; hEdge[k] = -1; }
+            for (int ei = 0; ei < layout.Roads.Count; ei++)
             {
+                var e = layout.Roads[ei];
                 if (e.Chunk < 0) continue;
-                if (e.GridKind == 0 && e.GridI >= 0 && e.GridI < n1 && e.GridJ >= 0 && e.GridJ < n) vChunk[e.GridI * n + e.GridJ] = e.Chunk;
-                else if (e.GridKind == 1 && e.GridJ >= 0 && e.GridJ < n1 && e.GridI >= 0 && e.GridI < n) hChunk[e.GridJ * n + e.GridI] = e.Chunk;
+                if (e.GridKind == 0 && e.GridI >= 0 && e.GridI < n1 && e.GridJ >= 0 && e.GridJ < n)
+                {
+                    vChunk[e.GridI * n + e.GridJ] = e.Chunk;
+                    vEdge[e.GridI * n + e.GridJ] = ei;
+                }
+                else if (e.GridKind == 1 && e.GridJ >= 0 && e.GridJ < n1 && e.GridI >= 0 && e.GridI < n)
+                {
+                    hChunk[e.GridJ * n + e.GridI] = e.Chunk;
+                    hEdge[e.GridJ * n + e.GridI] = ei;
+                }
             }
 
             // 1. land-use class per block: centre = mean of the blocks, distance decides the rings
@@ -179,7 +192,7 @@ namespace Placemaker.Core.City
             // 2. zoning strips per road side facing a block
             var quads = new List<CityZoneQuad>();
 
-            void AddQuad(int bi, int side, CityRoadClass road, int chunk, string kind, int r0, int r1,
+            void AddQuad(int bi, int side, CityRoadClass road, int chunk, int edge, string kind, int r0, int r1,
                 float2 p0, float2 p1, float2 p2, float2 p3)
             {
                 var ring = Poly.EnsureCcw(new[] { p0, p1, p2, p3 });
@@ -192,6 +205,7 @@ namespace Placemaker.Core.City
                     Col = blocks[bi].Col,
                     Side = side,
                     Road = road,
+                    Edge = edge,
                     DepthFrom = r0,
                     DepthTo = r1,
                     Kind = kind,
@@ -202,7 +216,7 @@ namespace Placemaker.Core.City
                 });
             }
 
-            void Bands(int bi, int side, CityRoadClass road, int chunk, int maxRows, float hw, float line, float along0, float along1)
+            void Bands(int bi, int side, CityRoadClass road, int chunk, int edge, int maxRows, float hw, float line, float along0, float along1)
             {
                 if (maxRows <= 0) return;
                 var c = cls[bi];
@@ -214,13 +228,13 @@ namespace Placemaker.Core.City
                     if (r1 < r0) return;
                     float d0 = hw + ZoneCell * r0, d1 = hw + ZoneCell * (r1 + 1);
                     if (side == 0)
-                        AddQuad(bi, side, road, chunk, kind, r0, r1, new float2(line + d0, along0), new float2(line + d1, along0), new float2(line + d1, along1), new float2(line + d0, along1));
+                        AddQuad(bi, side, road, chunk, edge, kind, r0, r1, new float2(line + d0, along0), new float2(line + d1, along0), new float2(line + d1, along1), new float2(line + d0, along1));
                     else if (side == 1)
-                        AddQuad(bi, side, road, chunk, kind, r0, r1, new float2(line - d0, along0), new float2(line - d1, along0), new float2(line - d1, along1), new float2(line - d0, along1));
+                        AddQuad(bi, side, road, chunk, edge, kind, r0, r1, new float2(line - d0, along0), new float2(line - d1, along0), new float2(line - d1, along1), new float2(line - d0, along1));
                     else if (side == 2)
-                        AddQuad(bi, side, road, chunk, kind, r0, r1, new float2(along0, line + d0), new float2(along1, line + d0), new float2(along1, line + d1), new float2(along0, line + d1));
+                        AddQuad(bi, side, road, chunk, edge, kind, r0, r1, new float2(along0, line + d0), new float2(along1, line + d0), new float2(along1, line + d1), new float2(along0, line + d1));
                     else
-                        AddQuad(bi, side, road, chunk, kind, r0, r1, new float2(along0, line - d0), new float2(along1, line - d0), new float2(along1, line - d1), new float2(along0, line - d1));
+                        AddQuad(bi, side, road, chunk, edge, kind, r0, r1, new float2(along0, line - d0), new float2(along1, line - d0), new float2(along1, line - d1), new float2(along0, line - d1));
                 }
 
                 switch (c)
@@ -259,6 +273,7 @@ namespace Placemaker.Core.City
                     int row = j;
                     int chunk = vChunk[i * n + row];
                     if (chunk < 0) continue;
+                    int edge = vEdge[i * n + row];
                     float z0 = gMin.y + row * S2.y, z1 = z0 + S2.y;
                     bool crossLo = (i > 0 && hChunk[row * n + (i - 1)] >= 0) || (i < n && hChunk[row * n + i] >= 0);
                     bool crossHi = (i > 0 && hChunk[(row + 1) * n + (i - 1)] >= 0) || (i < n && hChunk[(row + 1) * n + i] >= 0);
@@ -268,12 +283,12 @@ namespace Placemaker.Core.City
                     if (i < n)
                     {
                         int bi = blockAt[row * n + i];
-                        if (bi >= 0) Bands(bi, 0, road, chunk, maxRows, hw, xLine, za, zb);
+                        if (bi >= 0) Bands(bi, 0, road, chunk, edge, maxRows, hw, xLine, za, zb);
                     }
                     if (i > 0)
                     {
                         int bi = blockAt[row * n + i - 1];
-                        if (bi >= 0) Bands(bi, 1, road, chunk, maxRows, hw, xLine, za, zb);
+                        if (bi >= 0) Bands(bi, 1, road, chunk, edge, maxRows, hw, xLine, za, zb);
                     }
                 }
             }
@@ -292,6 +307,7 @@ namespace Placemaker.Core.City
                     int col = i, line = j;
                     int chunk = hChunk[line * n + col];
                     if (chunk < 0) continue;
+                    int edge = hEdge[line * n + col];
                     float x0 = gMin.x + col * S2.x, x1 = x0 + S2.x;
                     bool crossLo = (line > 0 && vChunk[col * n + (line - 1)] >= 0) || (line < n && vChunk[col * n + line] >= 0);
                     bool crossHi = (line > 0 && vChunk[(col + 1) * n + (line - 1)] >= 0) || (line < n && vChunk[(col + 1) * n + line] >= 0);
@@ -301,12 +317,12 @@ namespace Placemaker.Core.City
                     if (line < n)
                     {
                         int bi = blockAt[line * n + col];
-                        if (bi >= 0) Bands(bi, 2, road, chunk, maxRows, hw, zLine, xa, xb);
+                        if (bi >= 0) Bands(bi, 2, road, chunk, edge, maxRows, hw, zLine, xa, xb);
                     }
                     if (line > 0)
                     {
                         int bi = blockAt[(line - 1) * n + col];
-                        if (bi >= 0) Bands(bi, 3, road, chunk, maxRows, hw, zLine, xa, xb);
+                        if (bi >= 0) Bands(bi, 3, road, chunk, edge, maxRows, hw, zLine, xa, xb);
                     }
                 }
             }

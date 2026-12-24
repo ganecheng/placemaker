@@ -7,21 +7,119 @@
       "site": "flat",
       "pace": "settled",
       "steps": [
-        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72 },
-        { "do": "city", "action": "open" },
-        { "do": "city", "action": "scope", "kind": "map" },
-        { "do": "city", "action": "plan" },
-        { "do": "city", "action": "planwait", "timeout": 600 },
-        { "do": "city", "action": "read" },
-        { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "wait", "timeout": 1800 },
-        { "do": "city", "action": "read" },
-        { "do": "city", "action": "back" },
-        { "do": "grow", "seconds": 180, "fast": true, "stable": 0 },
-        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-grow-top", "shotMode": "render" },
-        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "yaw": 30, "pitch": 50, "fov": 70, "distance": 50000, "shot": "city-map-grow-45", "shotMode": "render" },
-        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72, "shot": "city-map-grow-zoning", "shotMode": "overlay", "zones": true }
-      ]
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [
+            0,
+            0
+          ],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72
+        },
+        {
+          "do": "city",
+          "action": "open"
+        },
+        {
+          "do": "city",
+          "action": "scope",
+          "kind": "map"
+        },
+        {
+          "do": "city",
+          "action": "plan"
+        },
+        {
+          "do": "city",
+          "action": "planwait",
+          "timeout": 600
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "city",
+          "action": "start",
+          "speed": 4
+        },
+        {
+          "do": "city",
+          "action": "wait",
+          "timeout": 1800
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "city",
+          "action": "back"
+        },
+        {
+          "do": "grow",
+          "seconds": 180,
+          "fast": true,
+          "stable": 0
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [
+            0,
+            0
+          ],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-map-grow-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [
+            0,
+            0
+          ],
+          "abs": true,
+          "yaw": 30,
+          "pitch": 50,
+          "fov": 70,
+          "distance": 50000,
+          "shot": "city-map-grow-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "point",
+          "at": [
+            0,
+            0
+          ],
+          "abs": true,
+          "view": "top",
+          "distance": 50000,
+          "fov": 72,
+          "shot": "city-map-grow-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        }
+      ],
+      "land": {
+        "size": [
+          512,
+          512
+        ],
+        "ground": "flat",
+        "water": "east",
+        "roads": "none",
+        "gap": 10
+      }
     }
   ]
 }

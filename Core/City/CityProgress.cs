@@ -1,8 +1,8 @@
 // Placemaker — City mode: build progress model (GPL-3.0).
 //
 // Pure state machine over one CityJob: the units are chunks (superblocks) built one at a time;
-// items (road nets) are the category counters. The game layer feeds events; the UI only sees a
-// snapshot built by CityUi.
+// tasks (road items, zone cells, utility buildings) are the category counters. The game layer
+// feeds events; the UI only sees a snapshot built by CityUi.
 //
 // Invariants (unit-tested):
 //   * Total == Done + Failed + Remaining, always; Total is fixed when the job is created.
@@ -52,6 +52,10 @@ namespace Placemaker.Core.City
         public int ItemsBuilt;
         public int ZoneCellsPlanned;
         public int ZoneCellsBuilt;
+        public int WaterItemsPlanned;
+        public int WaterItemsBuilt;
+        public int PowerItemsPlanned;
+        public int PowerItemsBuilt;
         public int GroupId;
         public string ErrorKey = "";
         public object[] ErrorArgs;
@@ -113,10 +117,16 @@ namespace Placemaker.Core.City
                 {
                     Index = c.Index, Id = c.Id ?? "", ItemsPlanned = Math.Max(0, c.ItemsPlanned),
                     ZoneCellsPlanned = Math.Max(0, c.ZoneCellsPlanned),
+                    WaterItemsPlanned = Math.Max(0, c.WaterItemsPlanned),
+                    PowerItemsPlanned = Math.Max(0, c.PowerItemsPlanned),
                 });
             _categories.Add(new CityCategoryCount { Id = CityJob.RoadsCategoryId, Planned = job.TotalRoadItems });
             if (job.TotalZoneCells > 0)
                 _categories.Add(new CityCategoryCount { Id = CityJob.ZonesCategoryId, Planned = job.TotalZoneCells });
+            if (job.TotalWaterItems > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.WaterCategoryId, Planned = job.TotalWaterItems });
+            if (job.TotalPowerItems > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.PowerCategoryId, Planned = job.TotalPowerItems });
         }
 
         public CityCategoryCount Category(string id)
@@ -165,7 +175,7 @@ namespace Placemaker.Core.City
             CurrentFraction = Math.Max(0, Math.Min(1, fraction));
         }
 
-        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, double seconds)
+        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt, double seconds)
         {
             if (Finished || Bad(index)) return;
             var c = _chunks[index];
@@ -174,12 +184,18 @@ namespace Placemaker.Core.City
             c.GroupId = groupId;
             c.ItemsBuilt = Math.Max(0, Math.Min(c.ItemsPlanned, itemsBuilt));
             c.ZoneCellsBuilt = Math.Max(0, Math.Min(c.ZoneCellsPlanned, zoneCellsBuilt));
+            c.WaterItemsBuilt = Math.Max(0, Math.Min(c.WaterItemsPlanned, waterBuilt));
+            c.PowerItemsBuilt = Math.Max(0, Math.Min(c.PowerItemsPlanned, powerBuilt));
             c.Seconds = Math.Max(0, seconds);
             Done++;
             var roads = Category(CityJob.RoadsCategoryId);
             if (roads != null) roads.Built += c.ItemsBuilt;
             var zones = Category(CityJob.ZonesCategoryId);
             if (zones != null) zones.Built += c.ZoneCellsBuilt;
+            var water = Category(CityJob.WaterCategoryId);
+            if (water != null) water.Built += c.WaterItemsBuilt;
+            var power = Category(CityJob.PowerCategoryId);
+            if (power != null) power.Built += c.PowerItemsBuilt;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 

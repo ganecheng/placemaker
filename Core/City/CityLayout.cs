@@ -100,6 +100,14 @@ namespace Placemaker.Core.City
         public int ZoningCells;
         public int ZoningQuads;
         public int ReservedBlocks;
+        // V4 utilities: placed building counts / effective capacities / estimated demand (same units) / shortfall.
+        public int UtilityWater, UtilitySewage, UtilityPower;
+        public int UtilityWaterCapacity, UtilitySewageCapacity, UtilityPowerCapacity;
+        public int UtilityWaterDemand, UtilityPowerDemand;
+        public int UtilityUnmet;
+        /// <summary>Service regions (connected street-grid parts without highways) that carry demand; each needs its own utilities.</summary>
+        public int UtilityRegions;
+        public string UtilityNote = "";
 
         public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway;
         public double HighwayKm => RoadMHighway / 1000.0;
@@ -116,6 +124,25 @@ namespace Placemaker.Core.City
         /// <summary>Arterial every (CollectorEvery × ArterialEvery) grid lines; 0 = no arterials.</summary>
         public int ArterialEvery = 0;
         public float Inset = 0f;
+        // V4 utilities (prefab lots / capacities are the game defaults; the game replaces them with the real prefab values before planning)
+        public CityUtilitySpec UtilityWater = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "GroundwaterPumpingStation01", LotX = 6, LotY = 6, Capacity = 75000 };
+        public CityUtilitySpec UtilityWaterSurface = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "WaterPumpingStation01", LotX = 4, LotY = 6, Capacity = 100000, Shoreline = true };
+        public CityUtilitySpec UtilitySewage = new CityUtilitySpec { Kind = CityUtilityKind.Sewage, Prefab = "SewageOutlet01", LotX = 2, LotY = 2, Capacity = 100000, Shoreline = true };
+        public CityUtilitySpec UtilityPower = new CityUtilitySpec { Kind = CityUtilityKind.Power, Prefab = "SmallCoalPowerPlant01", LotX = 14, LotY = 16, Capacity = 200000 };
+        public float UtilityGroundwaterMin = 500f;
+        /// <summary>Groundwater amount (GroundWater.m_Amount) at which a groundwater pump gives its full capacity (game: 4000).</summary>
+        public float UtilityGroundwaterFull = 4000f;
+        /// <summary>Surface water depth (m) at which a surface water pump gives its full capacity (game effective depth: 4 m).</summary>
+        public float UtilitySurfaceDepthFull = 4f;
+        /// <summary>Minimum water depth along a shoreline lot's water edge (game shoreline validation: 0.2 m).</summary>
+        public float UtilityShoreDepthMin = 0.25f;
+        /// <summary>Furthest a shoreline lot's front may sit from the road edge and still find the road (game: 8.4 m).</summary>
+        public float UtilityShoreOffsetMax = 7f;
+        public float UtilityMaxGrade = 0.06f;
+        public float UtilityMargin = 0.5f;
+        // Demand per planning unit (residents / jobs): water & sewage share one figure, electricity another.
+        public float UtilityWaterPerResident = 2f, UtilityWaterPerJob = 1f;
+        public float UtilityPowerPerResident = 2f, UtilityPowerPerJob = 2f;
         /// <summary>Steepest grade (rise/run) a road or block sample may sit on.</summary>
         public float MaxGrade = 0.085f;
         public float WaterDepth = 0.25f;
@@ -192,6 +219,8 @@ namespace Placemaker.Core.City
         public CityLayoutStats Stats = new CityLayoutStats();
         /// <summary>Land use of the blocks and the zoning strips (V3); filled by <see cref="LandUse.Apply"/>.</summary>
         public CityLandUse LandUse = new CityLandUse();
+        /// <summary>Water, sewage and power buildings (V4); filled by <see cref="Utilities.Apply"/>.</summary>
+        public CityUtilities Utilities = new CityUtilities();
         /// <summary>Grid origin (cell 0,0 corner) and cell size; cells are indexed Row (z) / Col (x).</summary>
         public float2 GridMin, GridStep;
         public int GridN;
@@ -767,6 +796,9 @@ namespace Placemaker.Core.City
 
             // ── 7. land use: zone kinds per block side / depth band and the zoning strips (V3) ──
             Placemaker.Core.City.LandUse.Apply(layout);
+
+            // ── 8. utilities: water, sewage and power buildings on reserved blocks (V4) ──
+            Placemaker.Core.City.Utilities.Apply(layout);
 
             progress?.Invoke(1.0);
             return layout;

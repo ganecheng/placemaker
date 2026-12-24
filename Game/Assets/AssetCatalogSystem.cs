@@ -413,6 +413,7 @@ namespace Placemaker.Game.Assets
             if (category.StartsWith("net.", StringComparison.Ordinal))
                 return EntityManager.HasComponent<NetData>(e);
             if (category == AssetCategories.Zone) return EntityManager.HasComponent<ZoneData>(e);
+            if (category == AssetCategories.Building) return EntityManager.HasComponent<BuildingData>(e);
             if (category == AssetCategories.Fence) return EntityManager.HasComponent<NetData>(e) || EntityManager.HasComponent<ObjectGeometryData>(e);
             // Objects: must be a real, non-building static object (mesh-less static objects crash).
             return EntityManager.HasComponent<ObjectGeometryData>(e) && !EntityManager.HasComponent<BuildingData>(e)

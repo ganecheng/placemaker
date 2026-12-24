@@ -102,7 +102,7 @@ namespace Placemaker.Core.Tool
         /// the UI needs something a previous DLL does not send or handle. The game reloads the UI file from disk but the
         /// DLL only on restart, so after an update they can disagree until the player restarts.
         /// </summary>
-        public const int Protocol = 26;   // 26: city mode V3 (land use / zoning strips, zone cells in tasks, zone mix); 25: city mode V2; 24: city mode V1
+        public const int Protocol = 27;   // 27: city mode V4 (utility buildings: water/sewage/power capacity, demand, water & power task categories); 26: V3; 25: V2; 24: V1
         // 22 = s45: summary.costBuckets (cost bar by friendly category)
         // 21 = s33: summary.permanentNeedsAck (ground paint alone is one info line, no checkbox)
 

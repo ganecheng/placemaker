@@ -679,6 +679,8 @@ namespace Placemaker.Core
         Decal = 16,
         ParkingBay = 20, Charger = 21, Arrow = 22,
         Marker = 30, AnimalSpawner = 31, AccessPoint = 32, CulDeSacCap = 33, RoundaboutIsland = 34,
+        /// <summary>V4: a functional city building (water pump, sewage outlet, power plant) built from its prefab.</summary>
+        Utility = 40,
     }
 
     public sealed class PlannedObject

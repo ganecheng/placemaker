@@ -20,13 +20,18 @@ namespace Placemaker.Core.City
         public int Col, Row;
         public float2 Min, Max, Center;
         public ComposedPlan Plan;
+        /// <summary>V4: utility buildings (water / sewage / power) of this chunk; null when none. Built in a second pass once the chunk's roads are permanent.</summary>
+        public ComposedPlan UtilityPlan;
         public int[] EdgeIndices = Array.Empty<int>();
         public CityRoadEdge[] Edges = Array.Empty<CityRoadEdge>();
+        public CityUtilityBuilding[] Utilities = Array.Empty<CityUtilityBuilding>();
         /// <summary>Road net items (PlanWork.Flatten definition count).</summary>
         public int Items;
         /// <summary>Planned zone cells (8 m) of this chunk's zoning strips; counted in the job's task total.</summary>
         public int ZoneCells;
         public int ZoneQuads;
+        /// <summary>Utility building items of this chunk: water &amp; sewage ("water" category), power plants ("power").</summary>
+        public int WaterItems, PowerItems;
         public float RoadM;
     }
 
@@ -60,6 +65,13 @@ namespace Placemaker.Core.City
                 foreach (var q in layout.LandUse.Quads)
                     if (q.Chunk >= 0 && q.Chunk < quadsByChunk.Length)
                         (quadsByChunk[q.Chunk] ?? (quadsByChunk[q.Chunk] = new List<CityZoneQuad>())).Add(q);
+
+            // V4 utility buildings grouped by the chunk of their frontage road.
+            var utilsByChunk = new List<CityUtilityBuilding>[layout.Chunks.Count];
+            if (layout.Utilities?.Buildings != null)
+                foreach (var ub in layout.Utilities.Buildings)
+                    if (ub.Chunk >= 0 && ub.Chunk < utilsByChunk.Length)
+                        (utilsByChunk[ub.Chunk] ?? (utilsByChunk[ub.Chunk] = new List<CityUtilityBuilding>())).Add(ub);
 
             var result = new List<CityChunkPlan>(layout.Chunks.Count);
             var settings = layout.Settings;
@@ -99,17 +111,44 @@ namespace Placemaker.Core.City
                 try { items = PlanWork.Flatten(plan, null).DefinitionCount; } catch (Exception) { }
                 float roadM = 0f;
                 foreach (var e in edges) roadM += e.LengthM;
+
+                // utility buildings: a second plan of plain objects (built after the roads above are permanent)
+                var ubList = utilsByChunk[ci];
+                ComposedPlan utilityPlan = null;
+                int waterItems = 0, powerItems = 0;
+                if (ubList != null && ubList.Count > 0)
+                {
+                    utilityPlan = new ComposedPlan();
+                    var uArea = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-utilities" };
+                    foreach (var ub in ubList)
+                    {
+                        uArea.Objects.Add(new PlannedObject
+                        {
+                            Position = ub.Position,
+                            Yaw = ub.Yaw,
+                            Role = ObjectRole.Utility,
+                            Asset = new AssetRef(ub.Prefab),
+                            Category = AssetCategories.Building,
+                        });
+                        if (ub.Kind == CityUtilityKind.Power) powerItems++; else waterItems++;
+                    }
+                    utilityPlan.Layers.Add(uArea);
+                }
                 result.Add(new CityChunkPlan
                 {
                     Index = ci,
                     Col = chunk.Col, Row = chunk.Row,
                     Min = chunk.Min, Max = chunk.Max, Center = chunk.Center,
                     Plan = plan,
+                    UtilityPlan = utilityPlan,
                     EdgeIndices = indices,
                     Edges = edges.ToArray(),
+                    Utilities = ubList != null ? ubList.ToArray() : Array.Empty<CityUtilityBuilding>(),
                     Items = items,
                     ZoneCells = zoneCells,
                     ZoneQuads = zoneQuads,
+                    WaterItems = waterItems,
+                    PowerItems = powerItems,
                     RoadM = roadM,
                 });
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);

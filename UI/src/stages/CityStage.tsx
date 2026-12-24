@@ -185,6 +185,46 @@ export const CityStage = ({ city }: { city: CityState }) => {
                       );
                   })()
                 : null}
+            {p.utilityWater + p.utilitySewage + p.utilityPower > 0 || p.utilityUnmet > 0 ? (
+                <>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanWaterSupply", "Water supply")}</span>
+                        <span className={s.rowValue} data-testid="city-sum-water">
+                            {t("Placemaker.UI.City.UtilityWaterValue", "{0} pumps · {1} / {2}", [
+                                num(p.utilityWater),
+                                num(p.utilityWaterCapacity),
+                                num(p.utilityWaterDemand),
+                            ])}
+                        </span>
+                    </div>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanSewage", "Sewage")}</span>
+                        <span className={s.rowValue} data-testid="city-sum-sewage">
+                            {t("Placemaker.UI.City.UtilitySewageValue", "{0} outlets · {1} / {2}", [
+                                num(p.utilitySewage),
+                                num(p.utilitySewageCapacity),
+                                num(p.utilityWaterDemand),
+                            ])}
+                        </span>
+                    </div>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanPower", "Power")}</span>
+                        <span className={s.rowValue} data-testid="city-sum-power">
+                            {t("Placemaker.UI.City.UtilityPowerValue", "{0} plants · {1} / {2}", [
+                                num(p.utilityPower),
+                                num(p.utilityPowerCapacity),
+                                num(p.utilityPowerDemand),
+                            ])}
+                        </span>
+                    </div>
+                    <div className={s.subRow}>{t("Placemaker.UI.City.PlanUtilityNote", "Capacity / estimated need (planning units); ordinary roads carry water, sewage and power.")}</div>
+                    {p.utilityUnmet > 0 ? (
+                        <div className={classNames(s.subRow, s.bad)} data-testid="city-sum-unmet">
+                            {t("Placemaker.UI.City.PlanUtilityUnmet", "{0} utility sites missing", [num(p.utilityUnmet)])}
+                        </div>
+                    ) : null}
+                </>
+            ) : null}
             {typeof p.estimateSeconds === "number" ? (
                 <div className={s.row}>
                     <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanEstimate", "Estimated build")}</span>
@@ -262,7 +302,11 @@ export const CityStage = ({ city }: { city: CityState }) => {
             ? t("Placemaker.UI.City.Category.roads", "Roads")
             : id === "zones"
               ? t("Placemaker.UI.City.Category.zones", "Zoning")
-              : id;
+              : id === "water"
+                ? t("Placemaker.UI.City.Category.water", "Water & sewage")
+                : id === "power"
+                  ? t("Placemaker.UI.City.Category.power", "Power")
+                  : id;
 
     const catRows = (b: CityBuildView) =>
         b.categories.map((c) => (
@@ -364,11 +408,11 @@ export const CityStage = ({ city }: { city: CityState }) => {
 
             {stage === "idle" ? (
                 <>
-                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V3 roads, blocks and zoning")}</div>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V4 roads, zoning and utilities")}</div>
                     <div className={s.text}>
                         {t(
                             "Placemaker.UI.City.SetupIntro",
-                            "Plan the road skeleton (highway, arterials, collectors, local streets), the blocks and their land use (homes, shops, offices, industry; some blocks are kept for parks and services), review the map preview and the numbers, then build roads and zoning. Zoning lets the vanilla simulation grow buildings; utilities, services and actual parks come in later versions.",
+                            "Plan the road skeleton (highway, arterials, collectors, local streets), the blocks and their land use, and water pumps, a sewage outlet and power plants on reserved blocks. Review the map preview and the numbers, then build roads, zoning and utilities. Zoning lets the vanilla simulation grow buildings, and the utilities keep the lights on; services and actual parks come in later versions.",
                         )}
                     </div>
                     <div className={s.note}>

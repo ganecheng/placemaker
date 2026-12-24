@@ -70,9 +70,9 @@ namespace Placemaker.Core.City
             return c;
         }
 
-        /// <summary>Rough build time for the review page: road batches per chunk plus the zoning pass (measured constants, tuned in the game runner).</summary>
-        public static double EstimateBuildSeconds(int chunks, int items, int zoneCells) =>
-            Math.Max(0.1, chunks * 0.65 + items * 0.001 + zoneCells * 0.00002);
+        /// <summary>Rough build time for the review page: road batches per chunk plus the zoning pass and utility buildings (measured constants, tuned in the game runner).</summary>
+        public static double EstimateBuildSeconds(int chunks, int items, int zoneCells, int waterItems = 0, int powerItems = 0) =>
+            Math.Max(0.1, chunks * 0.65 + items * 0.001 + zoneCells * 0.00002 + (waterItems + powerItems) * 0.25);
 
         private static JsonValue PlanSummary(CityLayoutStats st, int chunks, int items, double ms, float2 center)
         {
@@ -99,7 +99,16 @@ namespace Placemaker.Core.City
                 .Set("zoningCells", st.ZoningCells)
                 .Set("zoningQuads", st.ZoningQuads)
                 .Set("zoneMix", zoneMix)
-                .Set("estimateSeconds", Round(EstimateBuildSeconds(chunks, items, st.ZoningCells), 1))
+                .Set("utilityWater", st.UtilityWater)
+                .Set("utilitySewage", st.UtilitySewage)
+                .Set("utilityPower", st.UtilityPower)
+                .Set("utilityWaterCapacity", st.UtilityWaterCapacity)
+                .Set("utilitySewageCapacity", st.UtilitySewageCapacity)
+                .Set("utilityPowerCapacity", st.UtilityPowerCapacity)
+                .Set("utilityWaterDemand", st.UtilityWaterDemand)
+                .Set("utilityPowerDemand", st.UtilityPowerDemand)
+                .Set("utilityUnmet", st.UtilityUnmet)
+                .Set("estimateSeconds", Round(EstimateBuildSeconds(chunks, items, st.ZoningCells, st.UtilityWater + st.UtilitySewage, st.UtilityPower), 1))
                 .Set("junctions", st.Junctions)
                 .Set("gates", st.Gates)
                 .Set("gatesAttached", st.GatesAttached)
@@ -129,7 +138,11 @@ namespace Placemaker.Core.City
                 .Set("itemsPlanned", c.ItemsPlanned)
                 .Set("itemsBuilt", c.ItemsBuilt)
                 .Set("zoneCellsPlanned", c.ZoneCellsPlanned)
-                .Set("zoneCellsBuilt", c.ZoneCellsBuilt);
+                .Set("zoneCellsBuilt", c.ZoneCellsBuilt)
+                .Set("waterItemsPlanned", c.WaterItemsPlanned)
+                .Set("waterItemsBuilt", c.WaterItemsBuilt)
+                .Set("powerItemsPlanned", c.PowerItemsPlanned)
+                .Set("powerItemsBuilt", c.PowerItemsBuilt);
             if (c.GroupId > 0) o.Set("groupId", c.GroupId);
             if (c.Seconds > 0) o.Set("seconds", Round(c.Seconds, 2));
             if (!string.IsNullOrEmpty(c.ErrorKey)) o.Set("error", new LocText(c.ErrorKey, c.ErrorArgs).ToJson());

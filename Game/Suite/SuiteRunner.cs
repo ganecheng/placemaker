@@ -831,6 +831,445 @@ namespace Placemaker.Game.Suite
                 }
             }
             catch (Exception e) { demand["error"] = e.Message; }
+
+            // V4: utility facilities, consumer connections / fulfilment (every building that wants water, sewage or power) and the game statistics
+            int pumps, outlets, plants, waterOff = 0, sewageOff = 0, powerOff = 0, wantedWater = 0, wantedPower = 0, shortWater = 0, shortPower = 0, consumers = 0;
+            int waterOffWanted = 0, powerOffWanted = 0;
+            var waterOffSample = new JArray();
+            var powerOffSample = new JArray();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.WaterPumpingStation>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                pumps = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.SewageOutlet>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                outlets = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.ElectricityProducer>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                plants = q.CalculateEntityCount();
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.WaterConsumer>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+            using (var ents = q.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < ents.Length; i++)
+                {
+                    var w = em.GetComponentData<global::Game.Buildings.WaterConsumer>(ents[i]);
+                    if (!w.waterConnected)
+                    {
+                        waterOff++;
+                        if (w.m_WantedConsumption > 0)
+                        {
+                            waterOffWanted++;
+                            if (waterOffSample.Count < 5)
+                            {
+                                var d = new JObject { ["wanted"] = w.m_WantedConsumption, ["fulfilled"] = w.m_FulfilledFresh };
+                                bool isPump = em.HasComponent<global::Game.Buildings.WaterPumpingStation>(ents[i]);
+                                bool isOutlet = em.HasComponent<global::Game.Buildings.SewageOutlet>(ents[i]);
+                                bool isPlant = em.HasComponent<global::Game.Buildings.ElectricityProducer>(ents[i]);
+                                d["kind"] = isPump ? "pump" : isOutlet ? "outlet" : isPlant ? "plant" : "other";
+                                if (em.HasComponent<global::Game.Objects.Transform>(ents[i]))
+                                {
+                                    var tr = em.GetComponentData<global::Game.Objects.Transform>(ents[i]);
+                                    d["at"] = $"{tr.m_Position.x:F0},{tr.m_Position.z:F0}";
+                                }
+                                d["bconn"] = em.HasComponent<global::Game.Simulation.WaterPipeBuildingConnection>(ents[i]);
+                                if (em.HasComponent<global::Game.Simulation.WaterPipeBuildingConnection>(ents[i]))
+                                    d["consEdge"] = em.GetComponentData<global::Game.Simulation.WaterPipeBuildingConnection>(ents[i]).m_ConsumerEdge != Entity.Null;
+                                if (em.HasBuffer<global::Game.Net.SubNet>(ents[i]))
+                                    d["subNets"] = em.GetBuffer<global::Game.Net.SubNet>(ents[i], true).Length;
+                                var bld = em.GetComponentData<global::Game.Buildings.Building>(ents[i]);
+                                d["road"] = bld.m_RoadEdge != Entity.Null;
+                                if (bld.m_RoadEdge != Entity.Null)
+                                {
+                                    d["roadPipe"] = em.HasComponent<global::Game.Simulation.WaterPipeNodeConnection>(bld.m_RoadEdge);
+                                    d["roadBuildings"] = em.HasBuffer<global::Game.Buildings.ConnectedBuilding>(bld.m_RoadEdge) ? em.GetBuffer<global::Game.Buildings.ConnectedBuilding>(bld.m_RoadEdge, true).Length : -1;
+                                }
+                                waterOffSample.Add(d);
+                            }
+                        }
+                    }
+                    if (!w.sewageConnected) sewageOff++;
+                    if (w.m_WantedConsumption <= 0) continue;
+                    consumers++;
+                    wantedWater += w.m_WantedConsumption;
+                    if (w.m_FulfilledFresh < w.m_WantedConsumption) shortWater++;
+                }
+            }
+            using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Buildings.ElectricityConsumer>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+            using (var ents = q.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < ents.Length; i++)
+                {
+                    var ec = em.GetComponentData<global::Game.Buildings.ElectricityConsumer>(ents[i]);
+                    if (!ec.electricityConnected)
+                    {
+                        powerOff++;
+                        if (ec.m_WantedConsumption > 0)
+                        {
+                            powerOffWanted++;
+                            if (powerOffSample.Count < 5)
+                            {
+                                var d = new JObject { ["wanted"] = ec.m_WantedConsumption, ["fulfilled"] = ec.m_FulfilledConsumption };
+                                bool isPump = em.HasComponent<global::Game.Buildings.WaterPumpingStation>(ents[i]);
+                                bool isOutlet = em.HasComponent<global::Game.Buildings.SewageOutlet>(ents[i]);
+                                bool isPlant = em.HasComponent<global::Game.Buildings.ElectricityProducer>(ents[i]);
+                                d["kind"] = isPump ? "pump" : isOutlet ? "outlet" : isPlant ? "plant" : "other";
+                                if (em.HasComponent<global::Game.Objects.Transform>(ents[i]))
+                                {
+                                    var tr = em.GetComponentData<global::Game.Objects.Transform>(ents[i]);
+                                    d["at"] = $"{tr.m_Position.x:F0},{tr.m_Position.z:F0}";
+                                }
+                                d["econn"] = em.HasComponent<global::Game.Simulation.ElectricityBuildingConnection>(ents[i]);
+                                if (em.HasComponent<global::Game.Simulation.ElectricityBuildingConnection>(ents[i]))
+                                    d["consEdge"] = em.GetComponentData<global::Game.Simulation.ElectricityBuildingConnection>(ents[i]).m_ConsumerEdge != Entity.Null;
+                                var bld = em.GetComponentData<global::Game.Buildings.Building>(ents[i]);
+                                d["road"] = bld.m_RoadEdge != Entity.Null;
+                                if (bld.m_RoadEdge != Entity.Null)
+                                {
+                                    d["roadElec"] = em.HasComponent<global::Game.Simulation.ElectricityNodeConnection>(bld.m_RoadEdge);
+                                    d["roadBuildings"] = em.HasBuffer<global::Game.Buildings.ConnectedBuilding>(bld.m_RoadEdge) ? em.GetBuffer<global::Game.Buildings.ConnectedBuilding>(bld.m_RoadEdge, true).Length : -1;
+                                }
+                                powerOffSample.Add(d);
+                            }
+                        }
+                    }
+                    if (ec.m_WantedConsumption <= 0) continue;
+                    wantedPower += ec.m_WantedConsumption;
+                    if (ec.m_FulfilledConsumption < ec.m_WantedConsumption) shortPower++;
+                }
+            }
+            var utilityDebug = new JArray();
+            try
+            {
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length && utilityDebug.Count < 8; i++)
+                    {
+                        var e = ents[i];
+                        bool pump = em.HasComponent<global::Game.Buildings.WaterPumpingStation>(e);
+                        bool outlet = em.HasComponent<global::Game.Buildings.SewageOutlet>(e);
+                        bool plant = em.HasComponent<global::Game.Buildings.ElectricityProducer>(e);
+                        if (!pump && !outlet && !plant) continue;
+                        var b = em.GetComponentData<global::Game.Buildings.Building>(e);
+                        var tr = em.GetComponentData<global::Game.Objects.Transform>(e);
+                        var d = new JObject { ["at"] = $"{tr.m_Position.x:F0},{tr.m_Position.z:F0}", ["pump"] = pump, ["outlet"] = outlet, ["plant"] = plant, ["road"] = b.m_RoadEdge != Entity.Null };
+                        if (em.HasBuffer<global::Game.Buildings.Efficiency>(e))
+                        {
+                            var ef = em.GetBuffer<global::Game.Buildings.Efficiency>(e, true);
+                            float eff = 1f;
+                            string parts = "";
+                            for (int k = 0; k < ef.Length; k++)
+                            {
+                                eff *= math.max(0f, ef[k].m_Efficiency);
+                                parts += (parts.Length > 0 ? "," : "") + ef[k].m_Factor + "=" + ef[k].m_Efficiency.ToString("F2");
+                            }
+                            d["eff"] = eff;
+                            d["factors"] = parts;
+                        }
+                        if (em.HasComponent<global::Game.Simulation.WaterPipeBuildingConnection>(e))
+                        {
+                            var wc = em.GetComponentData<global::Game.Simulation.WaterPipeBuildingConnection>(e);
+                            d["waterProducer"] = wc.m_ProducerEdge != Entity.Null;
+                            d["waterConsumer"] = wc.m_ConsumerEdge != Entity.Null;
+                            if (wc.m_ProducerEdge != Entity.Null && em.HasComponent<global::Game.Simulation.WaterPipeEdge>(wc.m_ProducerEdge))
+                            {
+                                var pe = em.GetComponentData<global::Game.Simulation.WaterPipeEdge>(wc.m_ProducerEdge);
+                                d["prodEdge"] = new JObject { ["freshCap"] = pe.m_FreshCapacity, ["freshFlow"] = pe.m_FreshFlow, ["sewCap"] = pe.m_SewageCapacity, ["sewFlow"] = pe.m_SewageFlow, ["flags"] = pe.m_Flags.ToString() };
+                            }
+                        }
+                        else d["waterConn"] = false;
+                        if (em.HasBuffer<global::Game.Net.SubNet>(e))
+                        {
+                            var sn = em.GetBuffer<global::Game.Net.SubNet>(e, true);
+                            var parts = new List<string>();
+                            for (int k = 0; k < sn.Length && k < 4; k++)
+                            {
+                                var node = sn[k].m_SubNet;
+                                int ce = em.HasBuffer<global::Game.Net.ConnectedEdge>(node) ? em.GetBuffer<global::Game.Net.ConnectedEdge>(node, true).Length : -1;
+                                int pipeEdges = 0;
+                                if (ce > 0)
+                                {
+                                    var ceb = em.GetBuffer<global::Game.Net.ConnectedEdge>(node, true);
+                                    for (int qi = 0; qi < ceb.Length; qi++) if (em.HasComponent<global::Game.Simulation.WaterPipeNodeConnection>(ceb[qi].m_Edge)) pipeEdges++;
+                                }
+                                bool pipeConn = em.HasComponent<global::Game.Simulation.WaterPipeNodeConnection>(node);
+                                string npos = "";
+                                if (em.HasComponent<global::Game.Net.Node>(node))
+                                {
+                                    var nn = em.GetComponentData<global::Game.Net.Node>(node).m_Position;
+                                    npos = $" nodeAt=({nn.x:F1},{nn.z:F1})";
+                                }
+                                parts.Add($"node({node.Index}) pipeConn={pipeConn} ce={ce} roadPipeEdges={pipeEdges}{npos}");
+                            }
+                            var prefabOf = em.GetComponentData<global::Game.Prefabs.PrefabRef>(e).m_Prefab;
+                            if (em.HasComponent<global::Game.Prefabs.BuildingData>(prefabOf))
+                            {
+                                var lot = em.GetComponentData<global::Game.Prefabs.BuildingData>(prefabOf).m_LotSize;
+                                var front = global::Game.Buildings.BuildingUtils.CalculateFrontPosition(tr, lot.y);
+                                d["front"] = $"({front.x:F1},{front.z:F1})";
+                                d["lot"] = $"{lot.x}x{lot.y}";
+                            }
+                            d["subNets"] = string.Join("; ", parts);
+                        }
+                        if (em.HasBuffer<global::Game.Net.SubNet>(e))
+                        {
+                            // nothing else
+                        }
+                        if (em.HasComponent<global::Game.Simulation.ElectricityBuildingConnection>(e))
+                        {
+                            var ec3 = em.GetComponentData<global::Game.Simulation.ElectricityBuildingConnection>(e);
+                            d["powerProducer"] = ec3.m_ProducerEdge != Entity.Null;
+                            d["powerConsumer"] = ec3.m_ConsumerEdge != Entity.Null;
+                            d["transformer"] = ec3.m_TransformerNode != Entity.Null;
+                        }
+                        else d["powerConn"] = false;
+                        if (pump) d["capacity"] = em.GetComponentData<global::Game.Buildings.WaterPumpingStation>(e).m_Capacity;
+                        if (outlet) d["capacity"] = em.GetComponentData<global::Game.Buildings.SewageOutlet>(e).m_Capacity;
+                        if (plant) d["produced"] = em.GetComponentData<global::Game.Buildings.ElectricityProducer>(e).m_LastProduction;
+                        utilityDebug.Add(d);
+                    }
+                }
+            }
+            catch (Exception e) { utilityDebug.Add("error: " + e.Message); }
+
+            // V4: connected components of the water pipe flow graph (which suppliers reach which consumers)
+            var waterNet = new JArray();
+            try
+            {
+                var flowSys = _world.GetOrCreateSystemManaged<global::Game.Simulation.WaterPipeFlowSystem>();
+                Entity srcNode = flowSys != null ? flowSys.sourceNode : Entity.Null;
+                Entity snkNode = flowSys != null ? flowSys.sinkNode : Entity.Null;
+                var parent = new Dictionary<Entity, Entity>();
+                Entity Find(Entity x)
+                {
+                    if (!parent.TryGetValue(x, out var p)) { parent[x] = x; return x; }
+                    if (p == x) return x;
+                    var r = Find(p);
+                    parent[x] = r;
+                    return r;
+                }
+                void Union(Entity a, Entity b)
+                {
+                    var ra = Find(a); var rb = Find(b);
+                    if (ra != rb) parent[rb] = ra;
+                }
+                int edgeCount = 0, realEdges = 0;
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Simulation.WaterPipeEdge>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    edgeCount = ents.Length;
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var pe = em.GetComponentData<global::Game.Simulation.WaterPipeEdge>(ents[i]);
+                        if (pe.m_Start == Entity.Null || pe.m_End == Entity.Null) continue;
+                        // the shared super source / sink node joins every supplier and every consumer: not a pipe connection
+                        if (pe.m_Start == srcNode || pe.m_Start == snkNode || pe.m_End == srcNode || pe.m_End == snkNode) continue;
+                        Union(pe.m_Start, pe.m_End);
+                        realEdges++;
+                    }
+                }
+                var comps = new Dictionary<Entity, JObject>();
+                JObject Comp(Entity root)
+                {
+                    if (!comps.TryGetValue(root, out var c))
+                    {
+                        c = new JObject
+                        {
+                            ["consumers"] = 0, ["wanted"] = 0, ["fresh"] = 0, ["sewage"] = 0,
+                            ["pumps"] = 0, ["pumpCap"] = 0, ["outlets"] = 0, ["outletCap"] = 0,
+                            ["x"] = new JArray(1e9, -1e9), ["z"] = new JArray(1e9, -1e9),
+                        };
+                        comps[root] = c;
+                    }
+                    return c;
+                }
+                void Bounds(JObject c, float x, float z)
+                {
+                    c["x"][0] = math.min((double)c["x"][0], x); c["x"][1] = math.max((double)c["x"][1], x);
+                    c["z"][0] = math.min((double)c["z"][0], z); c["z"][1] = math.max((double)c["z"][1], z);
+                }
+                int noRoad = 0;
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<global::Game.Buildings.WaterConsumer>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        var w = em.GetComponentData<global::Game.Buildings.WaterConsumer>(e);
+                        if (w.m_WantedConsumption <= 0) continue;
+                        var bld = em.GetComponentData<global::Game.Buildings.Building>(e);
+                        var road = bld.m_RoadEdge;
+                        if (road == Entity.Null || !em.HasComponent<global::Game.Simulation.WaterPipeNodeConnection>(road)) { noRoad++; continue; }
+                        var nc = em.GetComponentData<global::Game.Simulation.WaterPipeNodeConnection>(road);
+                        var c = Comp(Find(nc.m_WaterPipeNode));
+                        var p = em.GetComponentData<global::Game.Objects.Transform>(e).m_Position;
+                        c["consumers"] = (int)c["consumers"] + 1;
+                        c["wanted"] = (int)c["wanted"] + w.m_WantedConsumption;
+                        c["fresh"] = (int)c["fresh"] + w.m_FulfilledFresh;
+                        c["sewage"] = (int)c["sewage"] + w.m_FulfilledSewage;
+                        Bounds(c, p.x, p.z);
+                    }
+                }
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<global::Game.Simulation.WaterPipeBuildingConnection>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        var conn = em.GetComponentData<global::Game.Simulation.WaterPipeBuildingConnection>(e);
+                        if (conn.m_ProducerEdge == Entity.Null || !em.HasComponent<global::Game.Simulation.WaterPipeEdge>(conn.m_ProducerEdge)) continue;
+                        var pe = em.GetComponentData<global::Game.Simulation.WaterPipeEdge>(conn.m_ProducerEdge);
+                        var c = Comp(Find(pe.m_End));
+                        var p = em.GetComponentData<global::Game.Objects.Transform>(e).m_Position;
+                        if (em.HasComponent<global::Game.Buildings.WaterPumpingStation>(e))
+                        {
+                            c["pumps"] = (int)c["pumps"] + 1;
+                            c["pumpCap"] = (int)c["pumpCap"] + pe.m_FreshCapacity;
+                            Bounds(c, p.x, p.z);
+                        }
+                        if (em.HasComponent<global::Game.Buildings.SewageOutlet>(e))
+                        {
+                            c["outlets"] = (int)c["outlets"] + 1;
+                            c["outletCap"] = (int)c["outletCap"] + pe.m_SewageCapacity;
+                            Bounds(c, p.x, p.z);
+                        }
+                    }
+                }
+                var roots = new HashSet<Entity>();
+                foreach (var k in parent.Keys.ToList()) roots.Add(Find(k));
+                foreach (var c in comps.Values.OrderByDescending(x => (int)x["wanted"]).Take(10))
+                {
+                    c["total"] = roots.Count;
+                    c["named"] = comps.Count;
+                    c["noRoad"] = noRoad;
+                    c["edges"] = realEdges;
+                    c["allEdges"] = edgeCount;
+                    waterNet.Add(c);
+                }
+            }
+            catch (Exception e) { waterNet.Add("error: " + e.ToString()); }
+
+            var powerNet = new JArray();
+            try
+            {
+                var esys = _world.GetOrCreateSystemManaged<global::Game.Simulation.ElectricityFlowSystem>();
+                Entity esrc = esys != null ? esys.sourceNode : Entity.Null;
+                Entity esnk = esys != null ? esys.sinkNode : Entity.Null;
+                var pparent = new Dictionary<Entity, Entity>();
+                Entity PFind(Entity x)
+                {
+                    if (!pparent.TryGetValue(x, out var p)) { pparent[x] = x; return x; }
+                    if (p == x) return x;
+                    var r = PFind(p);
+                    pparent[x] = r;
+                    return r;
+                }
+                void PUnion(Entity a, Entity b)
+                {
+                    var ra = PFind(a); var rb = PFind(b);
+                    if (ra != rb) pparent[rb] = ra;
+                }
+                int pEdges = 0, pReal = 0;
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Simulation.ElectricityFlowEdge>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    pEdges = ents.Length;
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var pe = em.GetComponentData<global::Game.Simulation.ElectricityFlowEdge>(ents[i]);
+                        if (pe.m_Start == Entity.Null || pe.m_End == Entity.Null) continue;
+                        if (pe.m_Start == esrc || pe.m_Start == esnk || pe.m_End == esrc || pe.m_End == esnk) continue;
+                        PUnion(pe.m_Start, pe.m_End);
+                        pReal++;
+                    }
+                }
+                var pcomps = new Dictionary<Entity, JObject>();
+                JObject PComp(Entity root)
+                {
+                    if (!pcomps.TryGetValue(root, out var c))
+                    {
+                        c = new JObject { ["consumers"] = 0, ["wanted"] = 0, ["fulfilled"] = 0, ["plants"] = 0, ["prodCap"] = 0, ["x"] = new JArray(1e9, -1e9), ["z"] = new JArray(1e9, -1e9) };
+                        pcomps[root] = c;
+                    }
+                    return c;
+                }
+                void PBounds(JObject c, float x, float z)
+                {
+                    c["x"][0] = math.min((double)c["x"][0], x); c["x"][1] = math.max((double)c["x"][1], x);
+                    c["z"][0] = math.min((double)c["z"][0], z); c["z"][1] = math.max((double)c["z"][1], z);
+                }
+                int pNoRoad = 0;
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<global::Game.Buildings.ElectricityConsumer>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        var w = em.GetComponentData<global::Game.Buildings.ElectricityConsumer>(e);
+                        if (w.m_WantedConsumption <= 0) continue;
+                        var bld = em.GetComponentData<global::Game.Buildings.Building>(e);
+                        var road = bld.m_RoadEdge;
+                        if (road == Entity.Null || !em.HasComponent<global::Game.Simulation.ElectricityNodeConnection>(road)) { pNoRoad++; continue; }
+                        var nc = em.GetComponentData<global::Game.Simulation.ElectricityNodeConnection>(road);
+                        var c = PComp(PFind(nc.m_ElectricityNode));
+                        var p = em.GetComponentData<global::Game.Objects.Transform>(e).m_Position;
+                        c["consumers"] = (int)c["consumers"] + 1;
+                        c["wanted"] = (int)c["wanted"] + w.m_WantedConsumption;
+                        c["fulfilled"] = (int)c["fulfilled"] + w.m_FulfilledConsumption;
+                        PBounds(c, p.x, p.z);
+                    }
+                }
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Buildings.Building>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<global::Game.Buildings.ElectricityProducer>(), ComponentType.ReadOnly<global::Game.Simulation.ElectricityBuildingConnection>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        var conn = em.GetComponentData<global::Game.Simulation.ElectricityBuildingConnection>(e);
+                        if (conn.m_ProducerEdge == Entity.Null || !em.HasComponent<global::Game.Simulation.ElectricityFlowEdge>(conn.m_ProducerEdge)) continue;
+                        var pe = em.GetComponentData<global::Game.Simulation.ElectricityFlowEdge>(conn.m_ProducerEdge);
+                        var c = PComp(PFind(pe.m_End));
+                        var p = em.GetComponentData<global::Game.Objects.Transform>(e).m_Position;
+                        c["plants"] = (int)c["plants"] + 1;
+                        c["prodCap"] = (int)c["prodCap"] + pe.m_Capacity;
+                        PBounds(c, p.x, p.z);
+                    }
+                }
+                var proots = new HashSet<Entity>();
+                foreach (var k in pparent.Keys.ToList()) proots.Add(PFind(k));
+                foreach (var c in pcomps.Values.OrderByDescending(x => (int)x["wanted"]).Take(10))
+                {
+                    c["total"] = proots.Count;
+                    c["named"] = pcomps.Count;
+                    c["noRoad"] = pNoRoad;
+                    c["edges"] = pReal;
+                    c["allEdges"] = pEdges;
+                    powerNet.Add(c);
+                }
+            }
+            catch (Exception e) { powerNet.Add("error: " + e.ToString()); }
+
+            var water = new JObject();
+            var power = new JObject();
+            try
+            {
+                var ws = _world.GetOrCreateSystemManaged<global::Game.Simulation.WaterStatisticsSystem>();
+                if (ws != null)
+                {
+                    water["freshCapacity"] = ws.freshCapacity;
+                    water["freshConsumption"] = ws.freshConsumption;
+                    water["fulfilledFresh"] = ws.fulfilledFreshConsumption;
+                    water["sewageCapacity"] = ws.sewageCapacity;
+                    water["sewageConsumption"] = ws.sewageConsumption;
+                    water["fulfilledSewage"] = ws.fulfilledSewageConsumption;
+                }
+                var es = _world.GetOrCreateSystemManaged<global::Game.Simulation.ElectricityStatisticsSystem>();
+                if (es != null)
+                {
+                    power["production"] = es.production;
+                    power["consumption"] = es.consumption;
+                    power["fulfilled"] = es.fulfilledConsumption;
+                    power["batteryCapacity"] = es.batteryCapacity;
+                }
+            }
+            catch (Exception e) { water["error"] = e.Message; }
+
             return new JObject
             {
                 ["buildings"] = _fixture.CountAllBuildings(),
@@ -839,6 +1278,21 @@ namespace Placemaker.Game.Suite
                 ["abandoned"] = abandoned,
                 ["condemned"] = condemned,
                 ["demand"] = demand,
+                ["utilities"] = new JObject { ["pumps"] = pumps, ["outlets"] = outlets, ["plants"] = plants },
+                ["utilityDebug"] = utilityDebug,
+                ["waterNet"] = waterNet,
+                ["powerNet"] = powerNet,
+                ["shortage"] = new JObject
+                {
+                    ["consumers"] = consumers,
+                    ["waterDisconnected"] = waterOff, ["sewageDisconnected"] = sewageOff, ["powerDisconnected"] = powerOff,
+                    ["waterOffWanted"] = waterOffWanted, ["powerOffWanted"] = powerOffWanted,
+                    ["waterOffSample"] = waterOffSample, ["powerOffSample"] = powerOffSample,
+                    ["waterShort"] = shortWater, ["powerShort"] = shortPower,
+                    ["wantedWater"] = wantedWater, ["wantedPower"] = wantedPower,
+                },
+                ["water"] = water,
+                ["power"] = power,
             };
         }
 

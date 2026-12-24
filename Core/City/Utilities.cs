@@ -1,0 +1,627 @@
+// Placemaker — City mode V4: water, sewage and electricity (GPL-3.0).
+//
+// Pure: estimates the water / sewage / power demand from the planned zone cells and places the
+// utility buildings the game accepts:
+//   * power: a coal power plant (large lot) on a reserved block along a kept road; it feeds the
+//     road's low-voltage grid (RequireRoad, HasLowVoltageNode);
+//   * water: a groundwater pump on a reserved block where the ground holds enough groundwater
+//     (game: m_Amount >= 500; a cell with 4000+ gives full capacity), or, where there is no/weak
+//     groundwater, a surface water pump on the shoreline of a lake;
+//   * sewage: a sewage outlet on the shoreline (its prefab is RoadSide, OnGround, Shoreline).
+// Shoreline lots (surface pump / sewage outlet) follow the game's validation: the front edge
+// (toward the road) is dry land and the whole back edge is in water (0.2 m+ deep); the lot sits on
+// the water side of a kept grid road whose other side has no block (the skipped water cell), so it
+// never eats zoning strips, faces the road (front 0.5-7 m from the road edge, inside the game's
+// 8.4 m road-connection reach) and its back reaches into the water. The transform origin is the
+// lot's back edge centre, local +Z faces the road (BuildingUtils.CalculateFrontPosition).
+// Ordinary roads carry water, sewage and low-voltage power, so no extra pipes or lines are needed.
+// Buildings belong to the chunk of their frontage road (built in a second pass after its roads).
+
+using System;
+using System.Collections.Generic;
+using Placemaker.Core.Layers.Common;
+using Unity.Mathematics;
+
+namespace Placemaker.Core.City
+{
+    public enum CityUtilityKind { Water = 0, Sewage = 1, Power = 2 }
+
+    /// <summary>One utility building prefab and the lot / capacity the planner uses for it.</summary>
+    public sealed class CityUtilitySpec
+    {
+        public CityUtilityKind Kind;
+        public string Prefab = "";
+        public int LotX = 2, LotY = 2;     // game lot cells of 4 m: width along the frontage, depth into the block
+        public int Capacity;               // water/sewage units or electricity units (0 = unknown: never placed)
+        /// <summary>The game requires the lot to straddle a shoreline (front edge on land, back edge in water).</summary>
+        public bool Shoreline;
+        /// <summary>Local (x, z) offsets of the prefab's water intake sub-objects: the game samples the water depth
+        /// there for a surface pump's capacity (empty = estimate from the lot's back edge).</summary>
+        public float2[] WaterSourceOffsets;
+    }
+
+    public sealed class CityUtilityBuilding
+    {
+        public int Index;
+        public CityUtilityKind Kind;
+        public string Prefab = "";
+        public string CategoryId => Kind == CityUtilityKind.Power ? CityJob.PowerCategoryId : CityJob.WaterCategoryId;
+        /// <summary>Transform origin (lot back edge centre; see file header).</summary>
+        public float3 Position;
+        public float Yaw;
+        public int Block;
+        /// <summary>0 = road at -z, 1 = +z, 2 = -x, 3 = +x.</summary>
+        public int Side;
+        public int Chunk;
+        public bool Shoreline;
+        public int Capacity;
+        public int Yield;
+        public float Groundwater;
+        public float HeightRange;
+        public float2 Min, Max;
+    }
+
+    /// <summary>A connected region of the planned street grid (highways carry no water/sewage pipes and cut the
+    /// low-voltage grid): every region needs its own water, sewage and power facilities.</summary>
+    public sealed class CityServiceRegion
+    {
+        public int Index;
+        public int Edges;
+        public double RoadM;
+        public float2 Min, Max;
+        public float WaterDemand, PowerDemand;
+        public int Water, Sewage, Power;
+        public int WaterCapacity, SewageCapacity, PowerCapacity;
+    }
+
+    public sealed class CityUtilities
+    {
+        public List<CityUtilityBuilding> Buildings = new List<CityUtilityBuilding>();
+        /// <summary>Connected service regions of the street network (without highways); empty when nothing is planned.</summary>
+        public List<CityServiceRegion> Regions = new List<CityServiceRegion>();
+        public float WaterDemand, SewageDemand, PowerDemand;
+        public float WaterCapacity, SewageCapacity, PowerCapacity;
+        public int WaterNeed, SewageNeed, PowerNeed;
+        public int WaterMissing, SewageMissing, PowerMissing;
+        public string Note = "";
+    }
+
+    public static class Utilities
+    {
+        public const int LotCell = 4;
+        private const int MaxPerKind = 256;
+        private const float FrontDry = 0.18f;    // game: a water sample 0.2 m+ deep makes the front "in water"
+
+        /// <summary>Residents / jobs one planned zone cell stands for (rough planning units; calibrated with the game).</summary>
+        public static (float residents, float jobs) PerCell(string kind)
+        {
+            switch (kind)
+            {
+                case ZoneKinds.ResidentialLow: return (1.0f, 0f);
+                case ZoneKinds.ResidentialRow: return (1.5f, 0f);
+                case ZoneKinds.ResidentialMedium: return (2.0f, 0f);
+                case ZoneKinds.ResidentialHigh: return (3.0f, 0f);
+                case ZoneKinds.LowRent: return (1.0f, 0f);
+                case ZoneKinds.Mixed: return (1.0f, 0.5f);
+                case ZoneKinds.CommercialLow: return (0f, 1.0f);
+                case ZoneKinds.CommercialHigh: return (0f, 2.0f);
+                case ZoneKinds.OfficeLow: return (0f, 1.0f);
+                case ZoneKinds.OfficeHigh: return (0f, 2.0f);
+                case ZoneKinds.Industrial: return (0f, 1.5f);
+                default: return (0f, 0f);
+            }
+        }
+
+        public static void Apply(CityLayout layout)
+        {
+            var u = new CityUtilities();
+            layout.Utilities = u;
+            var stats = layout.Stats;
+            var blocks = layout.Blocks;
+            if (layout == null || blocks.Count == 0 || layout.GridN <= 0 || layout.LandUse == null) return;
+            var settings = layout.Settings;
+            var site = layout.Site;
+
+            // 0. service regions: connected components of the kept street grid without highways (highways carry no
+            //    water/sewage pipes and corridor cuts stop locals/collectors short of them). Every region needs its
+            //    own water supply, sewage outlets and power plant.
+            int maxNode = 0;
+            foreach (var e in layout.Roads)
+            {
+                if (e.Class == CityRoadClass.Highway) continue;
+                if (e.StartNode >= 0) maxNode = math.max(maxNode, e.StartNode + 1);
+                if (e.EndNode >= 0) maxNode = math.max(maxNode, e.EndNode + 1);
+            }
+            var uf = new int[math.max(1, maxNode)];
+            for (int k = 0; k < uf.Length; k++) uf[k] = k;
+            int Find(int x)
+            {
+                while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; }
+                return x;
+            }
+            foreach (var e in layout.Roads)
+            {
+                if (e.Class == CityRoadClass.Highway) continue;
+                if (e.StartNode >= 0 && e.EndNode >= 0)
+                {
+                    int a = Find(e.StartNode), b = Find(e.EndNode);
+                    if (a != b) uf[b] = a;
+                }
+            }
+            var compOfEdge = new int[layout.Roads.Count];
+            var rootToComp = new Dictionary<int, int>();
+            int compCount = 0;
+            for (int k = 0; k < layout.Roads.Count; k++)
+            {
+                var e = layout.Roads[k];
+                compOfEdge[k] = -1;
+                if (e.Class == CityRoadClass.Highway) continue;
+                int key = e.StartNode >= 0 ? Find(e.StartNode) : e.EndNode >= 0 ? Find(e.EndNode) : -1 - k;
+                if (!rootToComp.TryGetValue(key, out int ci)) { ci = compCount++; rootToComp[key] = ci; }
+                compOfEdge[k] = ci;
+            }
+            var regions = new List<CityServiceRegion>(compCount);
+            for (int k = 0; k < compCount; k++)
+                regions.Add(new CityServiceRegion { Index = k, Min = new float2(float.MaxValue), Max = new float2(float.MinValue) });
+            var cWater = new float[compCount];
+            var cPower = new float[compCount];
+            foreach (var q in layout.LandUse.Quads)
+            {
+                if (q.Cells <= 0) continue;
+                int ci = q.Edge >= 0 && q.Edge < compOfEdge.Length ? compOfEdge[q.Edge] : -1;
+                if (ci < 0) continue;
+                var (qr, qj) = PerCell(q.Kind);
+                cWater[ci] += q.Cells * (qr * settings.UtilityWaterPerResident + qj * settings.UtilityWaterPerJob);
+                cPower[ci] += q.Cells * (qr * settings.UtilityPowerPerResident + qj * settings.UtilityPowerPerJob);
+            }
+
+            // 1. demand from the planned land use (sum of the per-region totals)
+            float totWater = 0f, totPower = 0f;
+            for (int k = 0; k < compCount; k++) { totWater += cWater[k]; totPower += cPower[k]; }
+            u.WaterDemand = totWater;
+            u.SewageDemand = u.WaterDemand;
+            u.PowerDemand = totPower;
+            stats.UtilityWaterDemand = (int)Math.Ceiling(u.WaterDemand);
+            stats.UtilityPowerDemand = (int)Math.Ceiling(u.PowerDemand);
+
+            int n = layout.GridN, n1 = n + 1;
+            float2 gMin = layout.GridMin, S2 = layout.GridStep;
+            var vChunk = new int[n1 * n];
+            var hChunk = new int[n1 * n];
+            var vEdge = new int[n1 * n];
+            var hEdge = new int[n1 * n];
+            for (int k = 0; k < vChunk.Length; k++) { vChunk[k] = -1; hChunk[k] = -1; vEdge[k] = -1; hEdge[k] = -1; }
+            var blockAt = new int[n * n];
+            for (int k = 0; k < blockAt.Length; k++) blockAt[k] = -1;
+            foreach (var b in blocks) blockAt[b.Row * n + b.Col] = b.Index;
+            for (int k = 0; k < layout.Roads.Count; k++)
+            {
+                var e = layout.Roads[k];
+                int ci = compOfEdge[k];
+                if (ci >= 0)
+                {
+                    var reg = regions[ci];
+                    reg.Edges++;
+                    reg.RoadM += e.LengthM;
+                    reg.Min = math.min(reg.Min, math.min(e.A.xz, e.D.xz));
+                    reg.Max = math.max(reg.Max, math.max(e.A.xz, e.D.xz));
+                }
+                if (e.Chunk < 0) continue;
+                if (e.GridKind == 0 && e.GridI >= 0 && e.GridI < n1 && e.GridJ >= 0 && e.GridJ < n && vChunk[e.GridI * n + e.GridJ] < 0) { vChunk[e.GridI * n + e.GridJ] = e.Chunk; vEdge[e.GridI * n + e.GridJ] = k; }
+                else if (e.GridKind == 1 && e.GridJ >= 0 && e.GridJ < n1 && e.GridI >= 0 && e.GridI < n && hChunk[e.GridJ * n + e.GridI] < 0) { hChunk[e.GridJ * n + e.GridI] = e.Chunk; hEdge[e.GridJ * n + e.GridI] = k; }
+            }
+
+            var reserved = new List<CityBlock>();
+            foreach (var b in blocks)
+                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved) reserved.Add(b);
+
+            int maxWaterCap = math.max(settings.UtilityWater.Capacity, settings.UtilityWaterSurface.Capacity);
+
+            float gwMin = settings.UtilityGroundwaterMin;
+            float gwFull = math.max(1f, settings.UtilityGroundwaterFull);
+            float margin = settings.UtilityMargin;
+            float minShore = math.max(0.2f, settings.UtilityShoreDepthMin);
+            var placed = new List<CityUtilityBuilding>();
+
+            bool Overlaps(float rx0, float rz0, float rx1, float rz1, float gap)
+            {
+                foreach (var pl in placed)
+                    if (rx0 < pl.Max.x + gap && rx1 > pl.Min.x - gap && rz0 < pl.Max.y + gap && rz1 > pl.Min.y - gap) return true;
+                return false;
+            }
+
+            // A surface pump's capacity follows the water depth at its intake sub-objects
+            // (WaterPumpingStationAISystem: sum of clamp(depth / effective depth) * capacity, capped).
+            int ShoreYield(CityUtilitySpec spec, float px, float pz, float yaw, float backDepth)
+            {
+                float full = settings.UtilitySurfaceDepthFull;
+                float sum = 0f;
+                if (spec.WaterSourceOffsets != null && spec.WaterSourceOffsets.Length > 0)
+                {
+                    float cy = math.cos(yaw), sy = math.sin(yaw);
+                    for (int i = 0; i < spec.WaterSourceOffsets.Length; i++)
+                    {
+                        var o = spec.WaterSourceOffsets[i];
+                        float wx = px + o.x * cy + o.y * sy;
+                        float wz = pz - o.x * sy + o.y * cy;
+                        sum += math.clamp(site.WaterAt(new float2(wx, wz)) / full, 0f, 1f);
+                    }
+                }
+                else sum = math.clamp(backDepth / full, 0f, 1f);
+                return (int)math.clamp((int)Math.Round(spec.Capacity * math.clamp(sum, 0f, 1f)), 1, spec.Capacity);
+            }
+
+            // 2a. a lot on a reserved block along a kept road of service region `comp` (groundwater pump / power plant).
+            //     water: deepest groundwater; otherwise flattest ground. Ties keep the first candidate.
+            CityUtilityBuilding TryPlaceBlock(CityUtilitySpec spec, bool preferGroundwater, int comp)
+            {
+                if (spec == null || spec.Capacity <= 0 || reserved.Count == 0) return null;
+                float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
+                CityUtilityBuilding best = null;
+                float bestScore = float.MaxValue;
+                bool done = false;
+                foreach (var b in reserved)
+                {
+                    if (done) break;
+                    float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
+                    int cL = b.Col < n ? vChunk[b.Col * n + b.Row] : -1;
+                    int cR = vChunk[(b.Col + 1) * n + b.Row];
+                    int cB = hChunk[b.Row * n + b.Col];
+                    int cT = hChunk[(b.Row + 1) * n + b.Col];
+                    float hwL = cL >= 0 ? settings.WidthOf(settings.LineClass(b.Col)) * 0.5f : 0.5f;
+                    float hwR = cR >= 0 ? settings.WidthOf(settings.LineClass(b.Col + 1)) * 0.5f : 0.5f;
+                    float hwB = cB >= 0 ? settings.WidthOf(settings.LineClass(b.Row)) * 0.5f : 0.5f;
+                    float hwT = cT >= 0 ? settings.WidthOf(settings.LineClass(b.Row + 1)) * 0.5f : 0.5f;
+                    float ix0 = x0 + hwL, ix1 = x1 - hwR, iz0 = z0 + hwB, iz1 = z1 - hwT;
+                    if (ix1 - ix0 <= 0f || iz1 - iz0 <= 0f) continue;
+
+                    for (int side = 0; side < 4 && !done; side++)
+                    {
+                        int chunk = side == 0 ? cB : side == 1 ? cT : side == 2 ? cL : cR;
+                        if (chunk < 0) continue;
+                        int sideEdge = side == 0 ? hEdge[b.Row * n + b.Col] : side == 1 ? hEdge[(b.Row + 1) * n + b.Col] : side == 2 ? vEdge[b.Col * n + b.Row] : vEdge[(b.Col + 1) * n + b.Row];
+                        if (sideEdge < 0 || compOfEdge[sideEdge] != comp) continue;
+                        bool alongX = side == 0 || side == 1;
+                        float lo = alongX ? ix0 + margin : iz0 + margin;
+                        float hi = alongX ? ix1 - margin : iz1 - margin;
+                        float room = alongX ? iz1 - iz0 : ix1 - ix0;
+                        if (hi - lo < W || room < D + 2f * margin) continue;
+                        float mid = (lo + hi) * 0.5f;
+                        int steps = (int)math.floor((hi - lo - W) * 0.5f / LotCell);
+                        for (int k = 0; k <= steps && !done; k++)
+                        {
+                            float off = k == 0 ? 0f : ((k & 1) == 1 ? 1f : -1f) * (((k + 1) / 2) * LotCell);
+                            float at = mid + off;
+                            float rx0, rx1, rz0, rz1, px, pz, yaw;
+                            if (side == 0)
+                            {
+                                rx0 = at - W * 0.5f; rx1 = at + W * 0.5f; rz0 = iz0 + margin; rz1 = rz0 + D;
+                                px = at; pz = rz1; yaw = math.PI;
+                            }
+                            else if (side == 1)
+                            {
+                                rx0 = at - W * 0.5f; rx1 = at + W * 0.5f; rz1 = iz1 - margin; rz0 = rz1 - D;
+                                px = at; pz = rz0; yaw = 0f;
+                            }
+                            else if (side == 2)
+                            {
+                                rz0 = at - W * 0.5f; rz1 = at + W * 0.5f; rx0 = ix0 + margin; rx1 = rx0 + D;
+                                px = rx1; pz = at; yaw = -math.PI * 0.5f;
+                            }
+                            else
+                            {
+                                rz0 = at - W * 0.5f; rz1 = at + W * 0.5f; rx1 = ix1 - margin; rx0 = rx1 - D;
+                                px = rx0; pz = at; yaw = math.PI * 0.5f;
+                            }
+                            if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
+                            if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+                            // the game samples the groundwater at the building transform (the lot's back edge centre)
+                            float gw = spec.Kind == CityUtilityKind.Water && !spec.Shoreline ? site.GroundwaterAt(new float2(px, pz)) : 0f;
+                            if (spec.Kind == CityUtilityKind.Water && !spec.Shoreline && gw < gwMin) continue;
+
+                            float hmin = float.MaxValue, hmax = float.MinValue;
+                            for (int sz = 0; sz <= 2; sz++)
+                                for (int sx = 0; sx <= 2; sx++)
+                                {
+                                    float h = site.HeightAt(new float2(math.lerp(rx0 + 0.5f, rx1 - 0.5f, sx * 0.5f), math.lerp(rz0 + 0.5f, rz1 - 0.5f, sz * 0.5f)));
+                                    hmin = Math.Min(hmin, h);
+                                    hmax = Math.Max(hmax, h);
+                                }
+                            float range = hmax - hmin;
+                            if (range > math.max(0.8f, settings.UtilityMaxGrade * math.max(W, D))) continue;
+                            float score = preferGroundwater ? (1f - math.clamp(gw / gwFull, 0f, 1f)) * 1000000f + range : range;
+                            if (best != null && score >= bestScore - 1e-5f) continue;
+                            bestScore = score;
+                            best = new CityUtilityBuilding
+                            {
+                                Kind = spec.Kind, Prefab = spec.Prefab,
+                                Position = new float3(px, site.HeightAt(new float2(px, pz)), pz), Yaw = yaw,
+                                Block = b.Index, Side = side, Chunk = chunk, Capacity = spec.Capacity,
+                                Groundwater = gw, HeightRange = range,
+                                Min = new float2(rx0, rz0), Max = new float2(rx1, rz1),
+                            };
+                            if (bestScore <= 1e-3f) done = true;
+                        }
+                    }
+                }
+                if (best != null)
+                {
+                    best.Yield = spec.Kind == CityUtilityKind.Water && !spec.Shoreline
+                        ? (int)Math.Round(spec.Capacity * math.clamp(best.Groundwater / gwFull, 0f, 1f))
+                        : spec.Capacity;
+                    placed.Add(best);
+                }
+                return best;
+            }
+
+            // 2b. a shoreline lot: the water side of a kept grid road of service region `comp` whose other side has no block.
+            //     Front edge dry (the road side), back edge in water; the front sits up to
+            //     UtilityShoreOffsetMax from the road edge (the game finds the road within 8.4 m).
+            CityUtilityBuilding TryPlaceShore(CityUtilitySpec spec, bool isPump, int comp)
+            {
+                if (spec == null || spec.Capacity <= 0) return null;
+                float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
+                CityUtilityBuilding best = null;
+                float bestScore = float.MinValue;
+                bool done = false;
+
+                for (int i = 0; i <= n && !done; i++)
+                {
+                    float hw = settings.WidthOf(settings.LineClass(i)) * 0.5f;
+                    float lineX = gMin.x + i * S2.x;
+                    for (int j = 0; j < n && !done; j++)
+                    {
+                        int chunk = vChunk[i * n + j];
+                        if (chunk < 0) continue;
+                        int segEdge = vEdge[i * n + j];
+                        if (segEdge < 0 || compOfEdge[segEdge] != comp) continue;
+                        float z0 = gMin.y + j * S2.y, z1 = z0 + S2.y;
+                        for (int sd = 0; sd < 2 && !done; sd++)
+                        {
+                            int col = sd == 0 ? i : i - 1;
+                            if (col < 0 || col >= n || blockAt[j * n + col] >= 0) continue;
+                            float lo = z0 + margin, hi = z1 - margin;
+                            if (hi - lo < W) continue;
+                            float mid = (lo + hi) * 0.5f;
+                            int steps = (int)math.floor((hi - lo - W) * 0.5f / LotCell);
+                            for (int k = 0; k <= steps && !done; k++)
+                            {
+                                float off = k == 0 ? 0f : ((k & 1) == 1 ? 1f : -1f) * (((k + 1) / 2) * LotCell);
+                                float at = mid + off;
+                                float az0 = at - W * 0.5f, az1 = at + W * 0.5f;
+                                if (az0 < lo - 1e-3f || az1 > hi + 1e-3f) continue;
+                                for (int di = 0; di <= 13 && !done; di++)
+                                {
+                                    float delta = 0.5f + di * 0.5f;
+                                    if (delta > settings.UtilityShoreOffsetMax + 1e-3f) continue;
+                                    float rx0, rx1, px, pz, frontX;
+                                    if (sd == 0)
+                                    {
+                                        frontX = lineX + hw + delta;
+                                        rx0 = frontX; rx1 = frontX + D; px = rx1; pz = at;
+                                    }
+                                    else
+                                    {
+                                        frontX = lineX - hw - delta;
+                                        rx1 = frontX; rx0 = frontX - D; px = rx0; pz = at;
+                                    }
+                                    float rz0 = az0, rz1 = az1;
+                                    if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+
+                                    bool ok = true;
+                                    float backSum = 0f;
+                                    for (int s = 0; s < 9 && ok; s++)
+                                    {
+                                        float t = 0.05f + 0.9f * s / 8f;
+                                        float z = math.lerp(az0 + 0.05f, az1 - 0.05f, t);
+                                        if (site.WaterAt(new float2(frontX, z)) >= FrontDry) { ok = false; break; }
+                                        float d = site.WaterAt(new float2(sd == 0 ? rx1 : rx0, z));
+                                        if (d < minShore) { ok = false; break; }
+                                        backSum += d;
+                                    }
+                                    if (!ok) continue;
+                                    float depth = backSum / 9f;
+                                    float yaw = sd == 0 ? -math.PI * 0.5f : math.PI * 0.5f;
+                                    int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
+                                    float score = isPump ? yld : 0f;
+                                    if (best != null && score <= bestScore + 1e-5f) continue;
+                                    bestScore = score;
+                                    best = new CityUtilityBuilding
+                                    {
+                                        Kind = spec.Kind, Prefab = spec.Prefab,
+                                        Position = new float3(px, site.HeightAt(new float2(px, pz)), pz),
+                                        Yaw = yaw,
+                                        Block = -1, Side = sd == 0 ? 3 : 2, Chunk = chunk, Shoreline = true,
+                                        Capacity = spec.Capacity, Yield = yld, Groundwater = 0f, HeightRange = 0f,
+                                        Min = new float2(rx0, rz0), Max = new float2(rx1, rz1),
+                                    };
+                                    done = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (int j = 0; j <= n && !done && best == null; j++)
+                {
+                    float hw = settings.WidthOf(settings.LineClass(j)) * 0.5f;
+                    float lineZ = gMin.y + j * S2.y;
+                    for (int i = 0; i < n && !done; i++)
+                    {
+                        int chunk = hChunk[j * n + i];
+                        if (chunk < 0) continue;
+                        int segEdge = hEdge[j * n + i];
+                        if (segEdge < 0 || compOfEdge[segEdge] != comp) continue;
+                        float x0 = gMin.x + i * S2.x, x1 = x0 + S2.x;
+                        for (int sd = 0; sd < 2 && !done; sd++)
+                        {
+                            int row = sd == 0 ? j : j - 1;
+                            if (row < 0 || row >= n || blockAt[row * n + i] >= 0) continue;
+                            float lo = x0 + margin, hi = x1 - margin;
+                            if (hi - lo < W) continue;
+                            float mid = (lo + hi) * 0.5f;
+                            int steps = (int)math.floor((hi - lo - W) * 0.5f / LotCell);
+                            for (int k = 0; k <= steps && !done; k++)
+                            {
+                                float off = k == 0 ? 0f : ((k & 1) == 1 ? 1f : -1f) * (((k + 1) / 2) * LotCell);
+                                float at = mid + off;
+                                float ax0 = at - W * 0.5f, ax1 = at + W * 0.5f;
+                                if (ax0 < lo - 1e-3f || ax1 > hi + 1e-3f) continue;
+                                for (int di = 0; di <= 13 && !done; di++)
+                                {
+                                    float delta = 0.5f + di * 0.5f;
+                                    if (delta > settings.UtilityShoreOffsetMax + 1e-3f) continue;
+                                    float rz0, rz1, px, pz, frontZ;
+                                    if (sd == 0)
+                                    {
+                                        frontZ = lineZ + hw + delta;
+                                        rz0 = frontZ; rz1 = frontZ + D; px = at; pz = rz1;
+                                    }
+                                    else
+                                    {
+                                        frontZ = lineZ - hw - delta;
+                                        rz1 = frontZ; rz0 = frontZ - D; px = at; pz = rz0;
+                                    }
+                                    float rx0 = ax0, rx1 = ax1;
+                                    if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+
+                                    bool ok = true;
+                                    float backSum = 0f;
+                                    for (int s = 0; s < 9 && ok; s++)
+                                    {
+                                        float t = 0.05f + 0.9f * s / 8f;
+                                        float x = math.lerp(ax0 + 0.05f, ax1 - 0.05f, t);
+                                        if (site.WaterAt(new float2(x, frontZ)) >= FrontDry) { ok = false; break; }
+                                        float d = site.WaterAt(new float2(x, sd == 0 ? rz1 : rz0));
+                                        if (d < minShore) { ok = false; break; }
+                                        backSum += d;
+                                    }
+                                    if (!ok) continue;
+                                    float depth = backSum / 9f;
+                                    float yaw = sd == 0 ? math.PI : 0f;
+                                    int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
+                                    float score = isPump ? yld : 0f;
+                                    if (best != null && score <= bestScore + 1e-5f) continue;
+                                    bestScore = score;
+                                    best = new CityUtilityBuilding
+                                    {
+                                        Kind = spec.Kind, Prefab = spec.Prefab,
+                                        Position = new float3(px, site.HeightAt(new float2(px, pz)), pz),
+                                        Yaw = yaw,
+                                        Block = -1, Side = sd == 0 ? 1 : 0, Chunk = chunk, Shoreline = true,
+                                        Capacity = spec.Capacity, Yield = yld, Groundwater = 0f, HeightRange = 0f,
+                                        Min = new float2(rx0, rz0), Max = new float2(rx1, rz1),
+                                    };
+                                    done = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (best != null)
+                {
+                    placed.Add(best);
+                }
+                return best;
+            }
+
+            // 3. facilities per service region: power plants first (biggest lots), then water (groundwater or shore),
+            //    then sewage (shore). Each region is its own pipe / low-voltage network in the game, so a region's
+            //    facilities must sit on its own roads; a region without a shoreline cannot host a sewage outlet.
+            float totalPowerCap = 0f, totalWaterCap = 0f, totalSewCap = 0f;
+            int powerMissing = 0, waterMissing = 0, sewageMissing = 0;
+            int powerNeedAll = 0, waterNeedAll = 0, sewageNeedAll = 0;
+            for (int comp = 0; comp < compCount; comp++)
+            {
+                var reg = regions[comp];
+                float wDem = cWater[comp], pDem = cPower[comp];
+                reg.WaterDemand = wDem;
+                reg.PowerDemand = pDem;
+                if (wDem <= 0f && pDem <= 0f) continue;
+                int pNeed = settings.UtilityPower.Capacity > 0 ? math.max(1, (int)Math.Ceiling(pDem / settings.UtilityPower.Capacity)) : 0;
+                int wNeed = maxWaterCap > 0 ? math.max(1, (int)Math.Ceiling(wDem / maxWaterCap)) : 0;
+                int sNeed = settings.UtilitySewage.Capacity > 0 ? math.max(1, (int)Math.Ceiling(wDem / settings.UtilitySewage.Capacity)) : 0;
+                powerNeedAll += pNeed; waterNeedAll += wNeed; sewageNeedAll += sNeed;
+                {
+                    float cap = 0f; int count = 0;
+                    while (count < MaxPerKind && (count < pNeed || cap + 1e-3f < pDem))
+                    {
+                        var b = TryPlaceBlock(settings.UtilityPower, false, comp);
+                        if (b == null) break;
+                        cap += b.Yield;
+                        count++;
+                    }
+                    reg.Power = count; reg.PowerCapacity = (int)Math.Round(cap);
+                    totalPowerCap += cap;
+                    powerMissing += cap + 1e-3f < pDem || count < pNeed ? math.max(1, pNeed - count) : 0;
+                }
+                {
+                    float cap = 0f; int count = 0;
+                    while (count < MaxPerKind && (count < wNeed || cap + 1e-3f < wDem))
+                    {
+                        var b = TryPlaceBlock(settings.UtilityWater, true, comp);      // groundwater pump on a reserved block
+                        if (b == null) b = TryPlaceShore(settings.UtilityWaterSurface, true, comp);   // surface pump at a shoreline
+                        if (b == null) break;
+                        cap += b.Yield;
+                        count++;
+                    }
+                    reg.Water = count; reg.WaterCapacity = (int)Math.Round(cap);
+                    totalWaterCap += cap;
+                    waterMissing += cap + 1e-3f < wDem || count < wNeed ? math.max(1, wNeed - count) : 0;
+                }
+                {
+                    float cap = 0f; int count = 0;
+                    while (count < MaxPerKind && (count < sNeed || cap + 1e-3f < wDem))
+                    {
+                        var b = settings.UtilitySewage.Shoreline
+                            ? TryPlaceShore(settings.UtilitySewage, false, comp)
+                            : TryPlaceBlock(settings.UtilitySewage, false, comp);
+                        if (b == null) break;
+                        cap += b.Yield;
+                        count++;
+                    }
+                    reg.Sewage = count; reg.SewageCapacity = (int)Math.Round(cap);
+                    totalSewCap += cap;
+                    sewageMissing += cap + 1e-3f < wDem || count < sNeed ? math.max(1, sNeed - count) : 0;
+                }
+            }
+            u.PowerCapacity = totalPowerCap;
+            u.WaterCapacity = totalWaterCap;
+            u.SewageCapacity = totalSewCap;
+            u.PowerMissing = powerMissing;
+            u.WaterMissing = waterMissing;
+            u.SewageMissing = sewageMissing;
+            u.PowerNeed = powerNeedAll;
+            u.WaterNeed = waterNeedAll;
+            u.SewageNeed = sewageNeedAll;
+            u.Regions = regions;
+
+            for (int i = 0; i < placed.Count; i++) placed[i].Index = i;
+            placed.Sort((a, b) =>
+            {
+                int c = a.Block.CompareTo(b.Block);
+                if (c != 0) return c;
+                c = a.Chunk.CompareTo(b.Chunk);
+                return c != 0 ? c : a.Index.CompareTo(b.Index);
+            });
+            for (int i = 0; i < placed.Count; i++) placed[i].Index = i;
+            u.Buildings = placed;
+
+            stats.UtilityWater = placed.FindAll(p => p.Kind == CityUtilityKind.Water).Count;
+            stats.UtilitySewage = placed.FindAll(p => p.Kind == CityUtilityKind.Sewage).Count;
+            stats.UtilityPower = placed.FindAll(p => p.Kind == CityUtilityKind.Power).Count;
+            stats.UtilityWaterCapacity = (int)Math.Round(u.WaterCapacity);
+            stats.UtilitySewageCapacity = (int)Math.Round(u.SewageCapacity);
+            stats.UtilityPowerCapacity = (int)Math.Round(u.PowerCapacity);
+            stats.UtilityUnmet = u.WaterMissing + u.SewageMissing + u.PowerMissing;
+            stats.UtilityRegions = 0;
+            foreach (var reg in regions) if (reg.WaterDemand > 0f || reg.PowerDemand > 0f) stats.UtilityRegions++;
+            u.Note = $"water {stats.UtilityWater}/{u.WaterNeed} ({stats.UtilityWaterCapacity}/{stats.UtilityWaterDemand}), "
+                + $"sewage {stats.UtilitySewage}/{u.SewageNeed} ({stats.UtilitySewageCapacity}/{stats.UtilityWaterDemand}), "
+                + $"power {stats.UtilityPower}/{u.PowerNeed} ({stats.UtilityPowerCapacity}/{stats.UtilityPowerDemand}), "
+                + $"{stats.UtilityRegions} service region(s) of {regions.Count}, {reserved.Count} reserved blocks";
+            stats.UtilityNote = u.Note;
+        }
+    }
+}

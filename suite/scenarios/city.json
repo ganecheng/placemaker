@@ -1,81 +1,353 @@
 {
   "set": "city",
-  "description": "V3 city mode on a new sandbox game: tile scope plan with land use -> review preview (map + panel) -> build roads + zoning in the paused game (progress invariants) -> zoning view -> fast grow -> grown screenshots; region scope build cancelled after its first chunk; hills tile skips steep cells, zones only the kept blocks and builds.",
+  "description": "V4 city mode on a new sandbox game: tile scope with a lake -> plan roads/zoning/utilities (surface pump + sewage outlet on the shore, power plant on a reserved block) -> build -> grow (no shortage); region cancel; hills tile skips steep cells and still builds.",
   "scenarios": [
     {
       "id": "city-tile",
       "site": "flat",
       "pace": "settled",
-      "land": { "size": [600, 600], "ground": "flat", "roads": "none", "gap": 10 },
+      "land": {
+        "size": [
+          440,
+          440
+        ],
+        "ground": "flat",
+        "water": "east",
+        "roads": "none",
+        "gap": 10
+      },
       "steps": [
-        { "do": "camera", "target": "block", "view": "top" },
-        { "do": "city", "action": "open" },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-setup", "shotMode": "ui" },
-        { "do": "city", "action": "scope", "kind": "tile" },
-        { "do": "city", "action": "plan" },
-        { "do": "city", "action": "planwait", "timeout": 120 },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-plan-ui", "shotMode": "ui" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-preview", "shotMode": "overlay" },
-        { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "wait", "timeout": 600 },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-done-ui", "shotMode": "ui" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-built-top", "shotMode": "render" },
-        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-tile-built-45", "shotMode": "render" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-zoning", "shotMode": "overlay", "zones": true },
-        { "do": "grow", "seconds": 60, "fast": true },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-grown-top", "shotMode": "render" },
-        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-tile-grown-45", "shotMode": "render" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-tile-grown-zoning", "shotMode": "overlay", "zones": true },
-        { "do": "city", "action": "back" }
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top"
+        },
+        {
+          "do": "city",
+          "action": "open"
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-setup",
+          "shotMode": "ui"
+        },
+        {
+          "do": "city",
+          "action": "scope",
+          "kind": "tile"
+        },
+        {
+          "do": "city",
+          "action": "plan"
+        },
+        {
+          "do": "city",
+          "action": "planwait",
+          "timeout": 120
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-plan-ui",
+          "shotMode": "ui"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-tile-preview",
+          "shotMode": "overlay"
+        },
+        {
+          "do": "city",
+          "action": "start",
+          "speed": 4
+        },
+        {
+          "do": "city",
+          "action": "wait",
+          "timeout": 600
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-done-ui",
+          "shotMode": "ui"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-tile-built-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "yaw": 25,
+          "pitch": 48,
+          "fov": 45,
+          "distance": 1200,
+          "shot": "city-tile-built-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-tile-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        },
+        {
+          "do": "grow",
+          "seconds": 60,
+          "fast": true
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-tile-grown-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "yaw": 25,
+          "pitch": 48,
+          "fov": 45,
+          "distance": 1200,
+          "shot": "city-tile-grown-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-tile-grown-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        },
+        {
+          "do": "city",
+          "action": "back"
+        }
       ]
     },
     {
       "id": "city-region-cancel",
       "site": "flat",
       "pace": "settled",
-      "land": { "size": [1900, 1900], "ground": "flat", "roads": "none", "gap": 10 },
+      "land": {
+        "size": [
+          1900,
+          1900
+        ],
+        "ground": "flat",
+        "roads": "none",
+        "gap": 10
+      },
       "steps": [
-        { "do": "camera", "target": "block", "view": "top" },
-        { "do": "city", "action": "open" },
-        { "do": "city", "action": "scope", "kind": "region" },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-region-setup", "shotMode": "ui" },
-        { "do": "city", "action": "plan" },
-        { "do": "city", "action": "planwait", "timeout": 120 },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-region-plan-ui", "shotMode": "ui" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-region-preview", "shotMode": "overlay" },
-        { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "cancel", "done": 1 },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-region-cancelled", "shotMode": "ui" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 4000, "fov": 35, "shot": "city-region-cancelled-top", "shotMode": "render" },
-        { "do": "city", "action": "back" }
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top"
+        },
+        {
+          "do": "city",
+          "action": "open"
+        },
+        {
+          "do": "city",
+          "action": "scope",
+          "kind": "region"
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-region-setup",
+          "shotMode": "ui"
+        },
+        {
+          "do": "city",
+          "action": "plan"
+        },
+        {
+          "do": "city",
+          "action": "planwait",
+          "timeout": 120
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-region-plan-ui",
+          "shotMode": "ui"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 4000,
+          "fov": 35,
+          "shot": "city-region-preview",
+          "shotMode": "overlay"
+        },
+        {
+          "do": "city",
+          "action": "start",
+          "speed": 4
+        },
+        {
+          "do": "city",
+          "action": "cancel",
+          "done": 1
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-region-cancelled",
+          "shotMode": "ui"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 4000,
+          "fov": 35,
+          "shot": "city-region-cancelled-top",
+          "shotMode": "render"
+        },
+        {
+          "do": "city",
+          "action": "back"
+        }
       ]
     },
     {
       "id": "city-hills",
       "site": "flat",
       "pace": "settled",
-      "land": { "size": [600, 600], "ground": "hills", "amplitude": 3, "wavelength": 180, "roads": "none", "gap": 10 },
+      "land": {
+        "size": [
+          600,
+          600
+        ],
+        "ground": "hills",
+        "amplitude": 3,
+        "wavelength": 180,
+        "roads": "none",
+        "gap": 10
+      },
       "steps": [
-        { "do": "camera", "target": "block", "view": "top" },
-        { "do": "city", "action": "open" },
-        { "do": "city", "action": "scope", "kind": "tile" },
-        { "do": "city", "action": "plan" },
-        { "do": "city", "action": "planwait", "timeout": 120 },
-        { "do": "city", "action": "read" },
-        { "do": "shot", "name": "city-hills-plan-ui", "shotMode": "ui" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-hills-preview", "shotMode": "overlay" },
-        { "do": "city", "action": "start", "speed": 4 },
-        { "do": "city", "action": "wait", "timeout": 600 },
-        { "do": "city", "action": "read" },
-        { "do": "camera", "target": "block", "yaw": 25, "pitch": 48, "fov": 45, "distance": 1200, "shot": "city-hills-built-45", "shotMode": "render" },
-        { "do": "camera", "target": "block", "view": "top", "distance": 1400, "fov": 35, "shot": "city-hills-zoning", "shotMode": "overlay", "zones": true },
-        { "do": "city", "action": "back" }
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top"
+        },
+        {
+          "do": "city",
+          "action": "open"
+        },
+        {
+          "do": "city",
+          "action": "scope",
+          "kind": "tile"
+        },
+        {
+          "do": "city",
+          "action": "plan"
+        },
+        {
+          "do": "city",
+          "action": "planwait",
+          "timeout": 120
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "shot",
+          "name": "city-hills-plan-ui",
+          "shotMode": "ui"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-hills-preview",
+          "shotMode": "overlay"
+        },
+        {
+          "do": "city",
+          "action": "start",
+          "speed": 4
+        },
+        {
+          "do": "city",
+          "action": "wait",
+          "timeout": 600
+        },
+        {
+          "do": "city",
+          "action": "read"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "yaw": 25,
+          "pitch": 48,
+          "fov": 45,
+          "distance": 1200,
+          "shot": "city-hills-built-45",
+          "shotMode": "render"
+        },
+        {
+          "do": "camera",
+          "target": "block",
+          "view": "top",
+          "distance": 1400,
+          "fov": 35,
+          "shot": "city-hills-zoning",
+          "shotMode": "overlay",
+          "zones": true
+        },
+        {
+          "do": "city",
+          "action": "back"
+        }
       ]
     }
   ]
