@@ -200,6 +200,27 @@ namespace Placemaker.Core.City
                 if (!rootToComp.TryGetValue(key, out int ci)) { ci = compCount++; rootToComp[key] = ci; }
                 compOfEdge[k] = ci;
             }
+            // Is the whole kept road network one connected graph (via highways too)? A city layout always is; then
+            // service vehicles can reach every district and a service building may use any reserved block in the city.
+            // Hand-built layouts with truly separate road systems keep the per-region service placement.
+            int maxAll = 0;
+            foreach (var e in layout.Roads)
+            {
+                if (e.StartNode >= 0) maxAll = math.max(maxAll, e.StartNode + 1);
+                if (e.EndNode >= 0) maxAll = math.max(maxAll, e.EndNode + 1);
+            }
+            var ufAll = new int[math.max(1, maxAll)];
+            for (int k = 0; k < ufAll.Length; k++) ufAll[k] = k;
+            int FindAll(int x) { while (ufAll[x] != x) { ufAll[x] = ufAll[ufAll[x]]; x = ufAll[x]; } return x; }
+            foreach (var e in layout.Roads)
+                if (e.StartNode >= 0 && e.EndNode >= 0) { int a = FindAll(e.StartNode), b = FindAll(e.EndNode); if (a != b) ufAll[b] = a; }
+            var allRoots = new HashSet<int>();
+            foreach (var e in layout.Roads)
+            {
+                if (e.StartNode >= 0) allRoots.Add(FindAll(e.StartNode));
+                else if (e.EndNode >= 0) allRoots.Add(FindAll(e.EndNode));
+            }
+            bool sharedNetwork = allRoots.Count <= 1;
 
             // ── (V6) demand per block; facilities go near the demand they serve (capacity + coverage range) ──
             var blockRes = new float[blocks.Count];
@@ -260,7 +281,9 @@ namespace Placemaker.Core.City
                 if (spec == null || string.IsNullOrEmpty(spec.Prefab) || reserved.Count == 0) return null;
                 if (comp < 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
-                float maxRange = math.max(0.8f, settings.UtilityMaxGrade * math.max(W, D));
+                // V7: buildings are spawned directly (no tool placement validation), so a mildly sloping reserve lot
+                // is acceptable; this finds room on hilly maps where 6 % grade left none.
+                float maxRange = math.max(0.8f, settings.UtilityMaxGrade * 2f * math.max(W, D));
                 var order = new List<CityBlock>(reserved);
                 order.Sort((a, b) =>
                 {
@@ -288,7 +311,11 @@ namespace Placemaker.Core.City
                         int chunk = side == 0 ? cB : side == 1 ? cT : side == 2 ? cL : cR;
                         if (chunk < 0) continue;
                         int sideEdge = side == 0 ? hEdge[b.Row * n + b.Col] : side == 1 ? hEdge[(b.Row + 1) * n + b.Col] : side == 2 ? vEdge[b.Col * n + b.Row] : vEdge[(b.Col + 1) * n + b.Row];
-                        if (sideEdge < 0 || compOfEdge[sideEdge] != comp) continue;
+                        // V7: on one connected road network service vehicles can reach every district, so a service
+                        // building may sit on any reserved block (terrain maps often have regions with no usable
+                        // reserved block). Separate road systems keep the per-region placement.
+                        if (sideEdge < 0) continue;
+                        if (!sharedNetwork && compOfEdge[sideEdge] != comp) continue;
                         bool alongX = side == 0 || side == 1;
                         float lo = alongX ? ix0 + margin : iz0 + margin;
                         float hi = alongX ? ix1 - margin : iz1 - margin;
@@ -371,7 +398,8 @@ namespace Placemaker.Core.City
             //    (distance-free services use ServiceFallbackRange); capacity is topped up near overloaded blocks.
             var specs = settings.Services ?? CityServiceSpec.Defaults();
             var order = new List<int>();
-            for (int k = 0; k < specs.Length; k++) if (specs[k] != null) order.Add(k);
+            for (int k = 0; k < specs.Length; k++)
+                if (specs[k] != null && settings.EnableServices && (settings.EnableParks || specs[k].Kind != CityServiceKind.Park)) order.Add(k);
             order.Sort((a, b) =>
             {
                 long areaA = (long)specs[a].LotX * specs[a].LotY, areaB = (long)specs[b].LotX * specs[b].LotY;
@@ -422,7 +450,7 @@ namespace Placemaker.Core.City
                     var fp = facPos[fi];
                     int fc = facComp[fi];
                     for (int k = 0; k < blocks.Count; k++)
-                        if (demand[k] > 0f && blockComp[k] == fc && cover[k] < 0 && math.distance(blocks[k].Center, fp) <= range + 1e-3f)
+                        if (demand[k] > 0f && cover[k] < 0 && (sharedNetwork || blockComp[k] == fc) && math.distance(blocks[k].Center, fp) <= range + 1e-3f)
                             cover[k] = fi;
                 }
                 // 1. coverage: pick the largest still-uncovered block, place a facility on the nearest free
@@ -459,7 +487,7 @@ namespace Placemaker.Core.City
                         int bestF = -1; float bestD = float.MaxValue;
                         for (int f = 0; f < nf; f++)
                         {
-                            if (facComp[f] != blockComp[k]) continue;
+                            if (!sharedNetwork && facComp[f] != blockComp[k]) continue;
                             float d = math.distance(blocks[k].Center, facPos[f]);
                             if (d > range + 1e-3f) continue;
                             if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
@@ -496,7 +524,7 @@ namespace Placemaker.Core.City
                     int bestF = -1; float bestD = float.MaxValue;
                     for (int f = 0; f < nfFinal; f++)
                     {
-                        if (facComp[f] != blockComp[k]) continue;
+                        if (!sharedNetwork && facComp[f] != blockComp[k]) continue;
                         float d = math.distance(blocks[k].Center, facPos[f]);
                         if (d > range + 1e-3f) continue;
                         if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
@@ -554,7 +582,8 @@ namespace Placemaker.Core.City
             foreach (var ub in layout.Utilities.Buildings) if (ub.Block >= 0) usedBlocks.Add(ub.Block);
             foreach (var sb in u.Buildings) if (sb.Block >= 0) usedBlocks.Add(sb.Block);
             var recipes = settings.AmenityRecipes ?? new string[0];
-            int perChunk = math.max(0, settings.AmenitiesPerChunk);
+            int perChunk = settings.EnableParks ? math.max(0, settings.AmenitiesPerChunk) : 0;
+            int seedOffset = recipes.Length > 0 ? (int)(settings.Seed % (uint)recipes.Length) : 0;
             int amenityCount = 0;
             if (perChunk > 0 && recipes.Length > 0 && layout.Chunks.Count > 0)
             {
@@ -605,7 +634,7 @@ namespace Placemaker.Core.City
                         u.Amenities.Add(new CityAmenityBlock
                         {
                             Block = b.Index, Row = b.Row, Col = b.Col, Chunk = ci,
-                            RecipeId = recipes[amenityCount % recipes.Length],
+                            RecipeId = recipes[(amenityCount + seedOffset) % recipes.Length],
                             Min = new float2(ix0, iz0), Max = new float2(ix1, iz1), Ring = ring,
                         });
                         amenityCount++;
@@ -622,7 +651,9 @@ namespace Placemaker.Core.City
             st.ServiceResidents = (int)Math.Round(totalRes);
             st.ServiceJobs = (int)Math.Round(totalJobs);
             st.AmenityBlocks = u.Amenities.Count;
-            string lines0 = parts.Count > 0 ? string.Join("; ", parts) : "no demand";
+            string lines0 = !settings.EnableServices ? "city services off"
+                : parts.Count > 0 ? string.Join("; ", parts) : "no demand";
+            if (!settings.EnableParks) lines0 += "; parks off";
             st.ServiceNote = $"residents {totalRes:F0}, jobs {totalJobs:F0} — {lines0}; amenities {u.Amenities.Count} block(s)";
             u.Note = st.ServiceNote;
             return u;

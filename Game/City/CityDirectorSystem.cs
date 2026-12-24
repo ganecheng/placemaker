@@ -63,10 +63,14 @@ namespace Placemaker.Game.City
         private CitySiteCaptureService _citySite;
         private Placemaker.Game.Preview.SiteCapture _siteCapture;
         private CityPlanWorker _planWorker;
+        private PrefabSystem _prefabSystem;
 
         private Mode _mode;
         private bool _view;
         private CityScopeKind _selectedScope = CityScopeKind.SingleTile;
+        private CityPlanOptions _options = new CityPlanOptions();
+        private CityPlanOptions _planOptionsSnapshot;
+        private string _planTheme = "";
         private int _version;
 
         // planning
@@ -152,10 +156,17 @@ namespace Placemaker.Game.City
                         planProgress = 0.15 + 0.85 * Math.Max(0, Math.Min(1, _planWorker.Progress));
                     }
                 }
+                string currentTask = "";
+                if (_mode == Mode.Building && _progress != null && _progress.Active && _buildIndex >= 0)
+                    currentTask = _chunkPass == 0 ? "roads" : _chunkPass == 1 ? "buildings" : "amenities";
                 var input = new CityUiInput
                 {
                     View = _view,
                     ScopeKind = _selectedScope,
+                    Options = _options,
+                    PlanOptions = _planOptionsSnapshot,
+                    PlanTheme = _planTheme,
+                    CurrentTask = currentTask,
                     PlanningProgress = planProgress,
                     PlanningSeconds = _planning ? now - _planStartedAt : 0.0,
                     PlanningPhase = planPhase,
@@ -230,6 +241,37 @@ namespace Placemaker.Game.City
             Touch();
         }
 
+        // (V7) plan options: changing any of them drops a reviewed plan (the reviewed result belongs to its options)
+        private void ChangeOption(Action apply)
+        {
+            if (Busy) return;
+            if (_planning) CancelPlanningInternal();
+            if (_mode == Mode.Planned) ClearPlan();
+            apply();
+            _messageKey = "";
+            _messageArgs = null;
+            _planFailureKey = "";
+            Touch();
+        }
+
+        public void SetDensity(string id) => ChangeOption(() => _options.Density = CityPlanOptions.DensityOf(id ?? ""));
+        public void SetStyle(string id) => ChangeOption(() => _options.Style = CityPlanOptions.StyleOf(id ?? ""));
+        public void SetSeed(double seed) => ChangeOption(() => _options.Seed = (uint)Math.Max(0, Math.Min(999999, Math.Round(seed))));
+        public void SetServices(bool on) { if (_options.Services == on) return; ChangeOption(() => _options.Services = on); }
+        public void SetParks(bool on) { if (_options.Parks == on) return; ChangeOption(() => _options.Parks = on); }
+
+        private string ThemeName()
+        {
+            try
+            {
+                var theme = _cityConfig != null ? _cityConfig.defaultTheme : Entity.Null;
+                if (theme == Entity.Null || _prefabSystem == null) return "";
+                var p = _prefabSystem.GetPrefab<PrefabBase>(theme);
+                return p != null ? p.name : "";
+            }
+            catch (Exception) { return ""; }
+        }
+
         private void ClearPlan()
         {
             _layout = null;
@@ -240,6 +282,8 @@ namespace Placemaker.Game.City
             _planItems = 0;
             _planMs = 0;
             _mode = Mode.Idle;
+            _planOptionsSnapshot = null;
+            _planTheme = "";
             _previewVersion++;
         }
 
@@ -275,7 +319,11 @@ namespace Placemaker.Game.City
             _messageKey = "";
             _messageArgs = null;
             _previewVersion++;
+            var themeName = ThemeName();
             var planSettings = CityLayoutSettings.For(scope.Kind);
+            var resolvedStyle = CityOptionRules.Apply(planSettings, _options, themeName);
+            _planOptionsSnapshot = _options.Clone();
+            _planTheme = themeName;
             ResolveUtilitySpecs(planSettings);
             ResolveServiceSpecs(planSettings);
             _planSettings = planSettings;
@@ -286,7 +334,7 @@ namespace Placemaker.Game.City
                 _captureFrames = 0;
                 _captureWorstMs = 0;
                 var site = _captureJob.Site;
-                Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — capturing site in streamed frames (budget {CaptureFrameBudgetMs:F1} ms/frame): grid {site.NX}x{site.NZ} cell {site.Cell:F0} m");
+                Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — options density {CityPlanOptions.DensityId(_options.Density)}, style {CityPlanOptions.StyleId(_options.Style)} -> {CityPlanOptions.StyleId(resolvedStyle)} (theme '{themeName}'), seed {_options.Seed}, services {(_options.Services ? "on" : "off")}, parks {(_options.Parks ? "on" : "off")} — capturing site in streamed frames (budget {CaptureFrameBudgetMs:F1} ms/frame): grid {site.NX}x{site.NZ} cell {site.Cell:F0} m");
             }
             catch (Exception e)
             {
@@ -445,6 +493,7 @@ namespace Placemaker.Game.City
                     Mod.Log.Info($"Placemaker city: zoning mix — {string.Join(" / ", parts)} cells (8 m zone cells, planned on the block lattice)");
                 }
                 if (!string.IsNullOrEmpty(layout.HighwayNote)) Mod.Log.Info("Placemaker city: highway — " + layout.HighwayNote);
+                if (layout.Stats.UtilityOutfalls > 0) Mod.Log.Info($"Placemaker city: outfall roads — {layout.Stats.UtilityOutfalls} shoreline access road(s) for water pumps / sewage outlets");
                 Mod.Log.Info($"Placemaker city: utilities planned — water/sewage {st.UtilityWater}+{st.UtilitySewage} buildings ({st.UtilityWaterCapacity}/{st.UtilityWaterDemand}, {st.UtilitySewageCapacity}/{st.UtilityWaterDemand}), power {st.UtilityPower} plants ({st.UtilityPowerCapacity}/{st.UtilityPowerDemand}), unmet {st.UtilityUnmet}: {st.UtilityNote}");
                 if (layout.Utilities != null && layout.Utilities.Regions.Count > 0)
                 {
@@ -613,6 +662,7 @@ namespace Placemaker.Game.City
         {
             base.OnCreate();
             _cityConfig = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+            _prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
             _unlockAll = World.GetOrCreateSystemManaged<global::Game.Prefabs.UnlockAllSystem>();
             _citySystem = World.GetOrCreateSystemManaged<CitySystem>();
             _mapTilePurchase = World.GetOrCreateSystemManaged<MapTilePurchaseSystem>();
@@ -1467,7 +1517,10 @@ namespace Placemaker.Game.City
         private void FinishJob(string how)
         {
             RestoreSimulation();
-            if (how == "done") VerifyGateLinks();
+            if (how == "done")
+            {
+                VerifyGateLinks();
+            }
             var p = _progress;
             if (p != null)
             {
@@ -1485,6 +1538,81 @@ namespace Placemaker.Game.City
             _cancelPending = false;
             _mode = Mode.Planned;
             Touch();
+        }
+
+        /// <summary>(V7) Whole map: check that the connector roads meet the grid at one shared road node (pipe + power network).</summary>
+        private void VerifyConnectorLinks()
+        {
+            try
+            {
+                if (_layout == null || _layout.Scope.Kind != CityScopeKind.WholeMap) return;
+                var connectors = new List<CityRoadEdge>();
+                foreach (var e in _layout.Roads)
+                    if (e.GridKind < 0 && e.Class == CityRoadClass.Collector) connectors.Add(e);
+                if (connectors.Count == 0) return;
+                var nodes = new List<(float2 Pos, int Degree)>();
+                var degree = new Dictionary<Entity, int>();
+                try
+                {
+                    using (var eq = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Net.Edge>(),
+                               ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                    using (var eArr = eq.ToEntityArray(Allocator.Temp))
+                    {
+                        for (int i = 0; i < eArr.Length; i++)
+                        {
+                            try
+                            {
+                                var ed = EntityManager.GetComponentData<global::Game.Net.Edge>(eArr[i]);
+                                if (ed.m_Start != Entity.Null) { degree.TryGetValue(ed.m_Start, out int d1); degree[ed.m_Start] = d1 + 1; }
+                                if (ed.m_End != Entity.Null) { degree.TryGetValue(ed.m_End, out int d2); degree[ed.m_End] = d2 + 1; }
+                            }
+                            catch (Exception) { }
+                        }
+                    }
+                    using (var nq = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Net.Node>(),
+                               ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                    using (var arr = nq.ToEntityArray(Allocator.Temp))
+                    {
+                        for (int i = 0; i < arr.Length; i++)
+                        {
+                            try
+                            {
+                                var n = EntityManager.GetComponentData<global::Game.Net.Node>(arr[i]);
+                                degree.TryGetValue(arr[i], out int deg);
+                                nodes.Add((new float2(n.m_Position.x, n.m_Position.z), deg));
+                            }
+                            catch (Exception) { }
+                        }
+                    }
+                }
+                catch (Exception) { }
+                int ends = 0, shared = 0, split = 0, deadEnds = 0;
+                var sample = new List<string>();
+                foreach (var c in connectors)
+                {
+                    foreach (var p in new[] { c.A.xz, c.D.xz })
+                    {
+                        ends++;
+                        int maxDeg = 0;
+                        bool any = false;
+                        for (int i = 0; i < nodes.Count; i++)
+                            if (math.distance(nodes[i].Pos, p) <= 2.5f)
+                            {
+                                any = true;
+                                if (nodes[i].Degree > maxDeg) maxDeg = nodes[i].Degree;
+                            }
+                        if (any && maxDeg >= 2) shared++;
+                        else
+                        {
+                            if (any && maxDeg == 1) deadEnds++;
+                            split++;
+                            if (sample.Count < 8) sample.Add($"({p.x:F0},{p.y:F0}) nodes {(any ? "1 deg " + maxDeg : "0")}");
+                        }
+                    }
+                }
+                Mod.Log.Info($"Placemaker city: connector nodes in game — {shared}/{ends} endpoint(s) share a road node with another edge, {split} split / unattached{(deadEnds > 0 ? " (" + deadEnds + " dead-end)" : "")}{(sample.Count > 0 ? " (" + string.Join(", ", sample) + ")" : "")}");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: connector node check failed: " + e.Message); }
         }
 
         /// <summary>After a full build: count the road outside connections that now have a new road edge beside them.</summary>

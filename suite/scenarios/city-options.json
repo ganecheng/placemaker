@@ -1,0 +1,35 @@
+{
+  "set": "city-options",
+  "description": "V7 plan options check on a 600 m tile with a lake and ring roads: sparse + garden + seed 7, plan and read the plan summary; change to dense + seed 9 + services off + parks off (clears the reviewed plan), plan again and check services / amenities are gone; build it and read the completion overview; screenshots of the options UI, plan summary and completion page.",
+  "scenarios": [
+    {
+      "id": "city-options-check",
+      "site": "flat",
+      "pace": "settled",
+      "land": { "size": [600, 600], "ground": "flat", "water": { "side": "east", "shore": 80, "width": 90, "depth": 4, "bank": 0.04 }, "roads": "around", "gap": 26 },
+      "steps": [
+        { "do": "camera", "target": "block", "view": "top" },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "scope", "kind": "tile" },
+        { "do": "city", "action": "options", "density": "sparse", "style": "garden", "seed": 7, "services": true, "parks": true },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v7-options-setup", "shotMode": "ui" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v7-options-garden-plan", "shotMode": "ui" },
+        { "do": "city", "action": "options", "density": "dense", "style": "compact", "seed": 9, "services": false, "parks": false },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "plan" },
+        { "do": "city", "action": "planwait", "timeout": 120 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v7-options-bare-plan", "shotMode": "ui" },
+        { "do": "city", "action": "start", "speed": 4 },
+        { "do": "city", "action": "wait", "timeout": 900 },
+        { "do": "city", "action": "read" },
+        { "do": "shot", "name": "v7-options-done", "shotMode": "ui" },
+        { "do": "city", "action": "back" }
+      ]
+    }
+  ]
+}

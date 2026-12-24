@@ -32,6 +32,13 @@ namespace Placemaker.Core.City
         public bool UnlockAll, UnlimitedMoney, UnlockMapTiles;
         public string MessageKey = "";
         public object[] MessageArgs;
+        /// <summary>(V7) selected plan options (density, style, seed, services, parks).</summary>
+        public CityPlanOptions Options;
+        /// <summary>(V7) options the reviewed plan was made with.</summary>
+        public CityPlanOptions PlanOptions;
+        public string PlanTheme = "";
+        /// <summary>(V7) building chunk sub-step: roads | buildings | amenities (empty when idle).</summary>
+        public string CurrentTask = "";
     }
 
     public static class CityUi
@@ -196,8 +203,25 @@ namespace Placemaker.Core.City
             {
                 var plan = PlanSummary(s.Plan, s.PlanChunks, s.PlanItems, s.PlanMs, s.PlanCenter);
                 plan.Set("scopeKind", CityScope.KindId(s.ScopeKind));
+                if (s.PlanOptions != null)
+                {
+                    plan.Set("density", CityPlanOptions.DensityId(s.PlanOptions.Density));
+                    plan.Set("style", CityPlanOptions.StyleId(s.PlanOptions.Style));
+                    plan.Set("seed", s.PlanOptions.Seed);
+                    plan.Set("services", s.PlanOptions.Services);
+                    plan.Set("parks", s.PlanOptions.Parks);
+                }
+                if (!string.IsNullOrEmpty(s.PlanTheme)) plan.Set("theme", s.PlanTheme);
                 o.Set("plan", plan);
             }
+
+            var opt = s.Options ?? new CityPlanOptions();
+            o.Set("options", JsonValue.Obj()
+                .Set("density", CityPlanOptions.DensityId(opt.Density))
+                .Set("style", CityPlanOptions.StyleId(opt.Style))
+                .Set("seed", opt.Seed)
+                .Set("services", opt.Services)
+                .Set("parks", opt.Parks));
 
             if (s.Progress != null)
             {
@@ -212,7 +236,11 @@ namespace Placemaker.Core.City
                 var eta = p.EtaSeconds;
                 if (eta.HasValue) b.Set("etaSeconds", Round(eta.Value, 1));
                 if (p.Active && p.CurrentIndex >= 0)
-                    b.Set("current", JsonValue.Obj().Set("index", p.CurrentIndex).Set("id", p.CurrentId).Set("progress", Round(p.CurrentFraction, 2)));
+                {
+                    var cur = JsonValue.Obj().Set("index", p.CurrentIndex).Set("id", p.CurrentId).Set("progress", Round(p.CurrentFraction, 2));
+                    if (!string.IsNullOrEmpty(s.CurrentTask)) cur.Set("task", s.CurrentTask);
+                    b.Set("current", cur);
+                }
                 var cats = JsonValue.Arr();
                 foreach (var c in p.Categories) cats.Add(Category(c));
                 b.Set("categories", cats);

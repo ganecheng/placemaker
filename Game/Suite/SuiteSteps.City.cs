@@ -134,6 +134,20 @@ namespace Placemaker.Game.Suite
                         () => CityDir.SetScope(CityScope.KindOf(kind)));
                     break;
                 }
+                case "options":
+                {
+                    var before = CityStateObj(CityDir.StateJson())["options"] as JObject;
+                    if (step["density"] != null) CityDir.SetDensity(CityStr(step["density"]));
+                    if (step["style"] != null) CityDir.SetStyle(CityStr(step["style"]));
+                    if (step["seed"] != null) CityDir.SetSeed(CityNum(step["seed"]));
+                    if (step["services"] != null) CityDir.SetServices((bool?)step["services"] ?? true);
+                    if (step["parks"] != null) CityDir.SetParks((bool?)step["parks"] ?? true);
+                    yield return Frames(6);
+                    rec["before"] = before;
+                    rec["after"] = CityStateObj(CityDir.StateJson())["options"] as JObject;
+                    Say("city options: " + rec["after"]?.ToString(Newtonsoft.Json.Formatting.None));
+                    break;
+                }
                 case "plan":
                 {
                     int pv = CityDir.PreviewVersion;
@@ -221,12 +235,13 @@ namespace Placemaker.Game.Suite
             foreach (var id in new[]
                      {
                          "city-stage", "city-scope-size", "city-plan-progress", "city-plan-phase", "city-plan-elapsed", "city-plan-title",
-                         "city-sum-scope", "city-sum-center", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
+                         "city-sum-scope", "city-sum-center", "city-sum-options", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
                          "city-sum-items", "city-sum-zones", "city-sum-zones-by", "city-sum-towns", "city-sum-estimate", "city-sum-water", "city-sum-sewage", "city-sum-power", "city-sum-unmet",
                          "city-sum-services", "city-sum-service-note", "city-sum-service-unmet", "city-sum-amenities",
                          "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connected", "city-sum-ms",
                          "city-percent", "city-phase", "city-total", "city-done", "city-remaining", "city-failed", "city-current",
                          "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-cat-services", "city-cat-amenities", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox", "city-failures",
+                         "city-options", "city-help", "city-overview", "city-overview-result", "city-overview-city", "city-overview-warnings",
                      })
             {
                 JObject reply = null;

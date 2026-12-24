@@ -121,6 +121,8 @@ namespace Placemaker.Core.City
         public int UtilityUnmet;
         /// <summary>Service regions (connected street-grid parts without highways) that carry demand; each needs its own utilities.</summary>
         public int UtilityRegions;
+        /// <summary>(V7) shoreline access ("outfall") local roads built from town components to nearby water.</summary>
+        public int UtilityOutfalls;
         public string UtilityNote = "";
         // V5: external road links of small scopes, city service buildings, amenity blocks handed to recipes.
         public int ExternalLinks;
@@ -213,6 +215,17 @@ namespace Placemaker.Core.City
         public int ConnectorMax = 48;
         /// <summary>Distance used as the service range of facilities whose prefab has no coverage radius (garbage, deathcare).</summary>
         public float ServiceFallbackRange = 2500f;
+        // V7 options (applied by CityOptionRules.Apply before planning; defaults = V6 behaviour)
+        public CityDensity Density = CityDensity.Balanced;
+        public CityStyle Style = CityStyle.Balanced;
+        public uint Seed = 0;
+        public bool EnableServices = true;
+        public bool EnableParks = true;
+        public float CoreThreshold = 0.75f;
+        public float InnerThreshold = 0.45f;
+        public float SatelliteInnerThreshold = 0.80f;
+        /// <summary>Reserved blocks: every ReserveMod-th non-industrial block (default 4 = 1/4; Garden 3).</summary>
+        public int ReserveMod = 4;
 
         public static CityLayoutSettings For(CityScopeKind kind)
         {
@@ -349,7 +362,7 @@ namespace Placemaker.Core.City
             }
         }
 
-        private sealed class CompInfo { public double Length; public int GateEnds; public int Anchors; public int Links; public HashSet<long> Gates = new HashSet<long>(); }
+        private sealed class CompInfo { public double Length; public double NonHighwayLen; public int GateEnds; public int Anchors; public int Links; public HashSet<long> Gates = new HashSet<long>(); }
 
         // ───────────────────────── plan ─────────────────────────
 
@@ -576,6 +589,7 @@ namespace Placemaker.Core.City
 
             // ── 2. highway corridor (whole map, road gates on east and west) ──
             var chains = new List<Chain>();
+            var gateAccess = new List<FinalEdge>();
             var highwaySegments = new List<(float2 A, float2 B)>();   // for corridor cell skipping
             var gateList = new List<CityGate>();
             foreach (var g in site.Gates)
@@ -583,7 +597,7 @@ namespace Placemaker.Core.City
             stats.Gates = gateList.Count;
 
             if (scope.Kind == CityScopeKind.WholeMap && gateList.Count >= 2)
-                BuildHighway(site, scope, settings, cancel, gateList, nodes, AddNode, chains, highwaySegments, out layout.HighwayNote);
+                BuildHighway(site, scope, settings, cancel, gateList, nodes, AddNode, bases, chains, gateAccess, highwaySegments, out layout.HighwayNote);
 
             progress?.Invoke(0.55);
             cancel.ThrowIfCancellationRequested();
@@ -751,6 +765,8 @@ namespace Placemaker.Core.City
                     }
                 }
             }
+            // (V7) normal-road gate access links (built last, no highway corridor cuts)
+            final.AddRange(gateAccess);
             // ── 4b. small scopes (V5): access roads to existing roads around the grid ──
             //      A short local road from a perimeter grid node to the nearest point on an existing road within
             //      ExternalReach, attached to that road at its far end. The game finds the road within 4 m.
@@ -889,6 +905,202 @@ namespace Placemaker.Core.City
                 }
                 stats.Connectors = connectors;
             }
+
+            // ── 4d. (V7) whole map: shoreline access ("outfall") roads. A town component has to reach water so a
+            //        surface water pump or a sewage outlet can be sited on one of its roads; on the coarse 197 m grid
+            //        few grid roads pass within the lot depth of a shoreline. For every non-highway component that
+            //        touches a town, walk short straight rays from its grid nodes to the nearest water and add a
+            //        local road from that node to the shore (dry side, shallow enough, no existing obstacle).
+            if (townsActive)
+            {
+                var ufO = new UnionFind(nodes.Count);
+                foreach (var e in final)
+                    if (e.Class != CityRoadClass.Highway && e.NodeA >= 0 && e.NodeB >= 0) ufO.Union(e.NodeA, e.NodeB);
+                var compNodes = new Dictionary<int, List<int>>();
+                var compSeen = new Dictionary<int, HashSet<int>>();
+                var townRoots = new HashSet<int>();
+                foreach (var e in final)
+                {
+                    if (e.Class == CityRoadClass.Highway) continue;
+                    int root = e.NodeA >= 0 ? ufO.Find(e.NodeA) : e.NodeB >= 0 ? ufO.Find(e.NodeB) : -1;
+                    if (root < 0) continue;
+                    if (!compNodes.TryGetValue(root, out var list))
+                    {
+                        compNodes[root] = list = new List<int>();
+                        compSeen[root] = new HashSet<int>();
+                    }
+                    if (e.NodeA >= 0 && compSeen[root].Add(e.NodeA)) list.Add(e.NodeA);
+                    if (e.NodeB >= 0 && compSeen[root].Add(e.NodeB)) list.Add(e.NodeB);
+                    float2 mid = (e.A + e.B) * 0.5f;
+                    int col = math.clamp((int)math.floor((mid.x - gMin.x) / S2.x), 0, n - 1);
+                    int row = math.clamp((int)math.floor((mid.y - gMin.y) / S2.y), 0, n - 1);
+                    if (townOfCell[row * n + col] >= 0) townRoots.Add(root);
+                }
+                var dirs = new float2[16];
+                for (int d = 0; d < dirs.Length; d++)
+                {
+                    float a = d * (math.PI * 2f / dirs.Length);
+                    dirs[d] = new float2(math.cos(a), math.sin(a));
+                }
+                int outfalls = 0;
+                foreach (int root in townRoots)
+                {
+                    var list = compNodes[root];
+                    float bestLen = float.MaxValue;
+                    int bestNode = -1;
+                    float2 bestEnd = float2.zero;
+                    float2 bestDir = float2.zero;
+                    int stride = math.max(1, list.Count / 200);
+                    for (int li = 0; li < list.Count; li += stride)
+                    {
+                        int node = list[li];
+                        float2 p0 = nodes[node];
+                        for (int d = 0; d < dirs.Length; d++)
+                        {
+                            float2 prev = p0;
+                            bool hitWater = false;
+                            float2 shore = float2.zero;
+                            for (int k = 1; k <= 130; k++)
+                            {
+                                float2 p = p0 + dirs[d] * (k * 22f);
+                                if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                float depth = site.WaterAt(p);
+                                if (depth > settings.WaterDepth)
+                                {
+                                    float2 a = prev, b = p;
+                                    for (int it = 0; it < 5; it++)
+                                    {
+                                        float2 m = (a + b) * 0.5f;
+                                        if (site.WaterAt(m) > 0.08f) b = m; else a = m;
+                                    }
+                                    shore = a;
+                                    hitWater = true;
+                                    break;
+                                }
+                                if (site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
+                                prev = p;
+                            }
+                            if (!hitWater) continue;
+                            float len = math.distance(p0, shore);
+                            if (len < 8f || len >= bestLen) continue;
+                            bestLen = len;
+                            bestNode = node;
+                            bestEnd = shore;
+                            bestDir = dirs[d];
+                            break;
+                        }
+                        if (bestLen < 320f) break;
+                    }
+                    // fallback: no water within the short rays — find the nearest water sample on the whole map to
+                    // this component's bounding box and walk straight toward it (long access road, still dry-only)
+                    if (bestNode < 0 && list.Count > 0)
+                    {
+                        float2 cmn = new float2(float.MaxValue), cmx = new float2(float.MinValue);
+                        foreach (int node in list)
+                        {
+                            cmn = math.min(cmn, nodes[node]);
+                            cmx = math.max(cmx, nodes[node]);
+                        }
+                        float2 wet = float2.zero;
+                        float wetD = float.MaxValue;
+                        bool haveWet = false;
+                        int ws = math.max(1, site.NX / 128);
+                        for (int j = 0; j < site.NZ; j += ws)
+                            for (int i = 0; i < site.NX; i += ws)
+                            {
+                                float2 p = site.Min + new float2(i * site.Cell, j * site.Cell);
+                                if (site.WaterAt(p) <= settings.WaterDepth) continue;
+                                float2 q = math.clamp(p, cmn, cmx);
+                                float d = math.distance(p, q);
+                                if (d < wetD) { wetD = d; wet = p; haveWet = true; }
+                            }
+                        if (haveWet)
+                        {
+                            int stride2 = math.max(1, list.Count / 200);
+                            for (int li = 0; li < list.Count; li += stride2)
+                            {
+                                int node = list[li];
+                                float2 p0 = nodes[node];
+                                float2 to = wet - p0;
+                                float total = math.length(to);
+                                if (total < 8f) continue;
+                                float2 dir = to / total;
+                                float2 prev = p0;
+                                bool hitWater = false;
+                                float2 shore = float2.zero;
+                                int maxSteps = (int)math.ceil(total / 20f) + 4;
+                                for (int k = 1; k <= maxSteps; k++)
+                                {
+                                    float2 p = p0 + dir * math.min(total + 40f, k * 20f);
+                                    if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                    if (site.WaterAt(p) > settings.WaterDepth)
+                                    {
+                                        float2 a = prev, b = p;
+                                        for (int it = 0; it < 5; it++)
+                                        {
+                                            float2 m = (a + b) * 0.5f;
+                                            if (site.WaterAt(m) > 0.08f) b = m; else a = m;
+                                        }
+                                        shore = a;
+                                        hitWater = true;
+                                        break;
+                                    }
+                                    if (site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
+                                    prev = p;
+                                }
+                                if (!hitWater) continue;
+                                float len = math.distance(p0, shore);
+                                if (len < 8f || len >= bestLen) continue;
+                                bestLen = len;
+                                bestNode = node;
+                                bestEnd = shore;
+                                bestDir = dir;
+                                if (bestLen < 500f) break;
+                            }
+                        }
+                    }
+                    if (bestNode >= 0)
+                    {
+                        var a = nodes[bestNode];
+                        // access road to the shore, then a short leg along the shoreline: the lot's water side must be
+                        // beside the road (a road ending head-on at the water has dry land on both sides).
+                        float2 bend = a + bestDir * Math.Max(2f, bestLen - 12f);
+                        float2 tangent = new float2(bestDir.y, -bestDir.x);
+                        float bestLeg = 0f;
+                        float2 bestLegDir = float2.zero;
+                        for (int sgn = -1; sgn <= 1; sgn += 2)
+                        {
+                            float2 ld = tangent * sgn;
+                            float run = 0f;
+                            for (int k = 1; k <= 8; k++)
+                            {
+                                float2 p = bend + ld * (k * 20f);
+                                if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
+                                run = k * 20f;
+                            }
+                            if (run > bestLeg) { bestLeg = run; bestLegDir = ld; }
+                        }
+                        int bendNode = AddNode(bend);
+                        final.Add(new FinalEdge
+                        {
+                            A = a, B = bend, Class = CityRoadClass.Local, NodeA = bestNode, NodeB = bendNode,
+                            AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(2f, math.distance(a, bend)),
+                        });
+                        if (bestLeg >= 20f)
+                        {
+                            float2 legEnd = bend + bestLegDir * bestLeg;
+                            final.Add(new FinalEdge
+                            {
+                                A = bend, B = legEnd, Class = CityRoadClass.Local, NodeA = bendNode, NodeB = -1,
+                                AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = bestLeg,
+                            });
+                        }
+                        outfalls++;
+                    }
+                }
+                stats.UtilityOutfalls = outfalls;
+            }
             progress?.Invoke(0.78);
             cancel.ThrowIfCancellationRequested();
 
@@ -918,6 +1130,7 @@ namespace Placemaker.Core.City
                 int root = KeyOf(fi);
                 if (!comps.TryGetValue(root, out var ci)) comps[root] = ci = new CompInfo();
                 ci.Length += e.Length;
+                if (e.Class != CityRoadClass.Highway) ci.NonHighwayLen += e.Length;
                 if (e.AttachA >= 0) AddAttach(ci, e.AttachA);
                 if (e.AttachB >= 0) AddAttach(ci, e.AttachB);
             }
@@ -932,8 +1145,13 @@ namespace Placemaker.Core.City
                 if (best == null) better = true;
                 else if (gateMode)
                 {
-                    // whole map: the component holding the outside road gates
-                    better = c.Gates.Count > best.Gates.Count || (c.Gates.Count == best.Gates.Count && c.Length > best.Length);
+                    // whole map: the component holding the outside road gates, but a gate-only highway stub
+                    // without any city street must never win over the street grid (Sunshine Peninsula case)
+                    bool cg = c.Gates.Count > 0 && c.NonHighwayLen > 1.0;
+                    bool bg = best.Gates.Count > 0 && best.NonHighwayLen > 1.0;
+                    if (cg != bg) better = cg;
+                    else if (cg) better = c.Gates.Count > best.Gates.Count || (c.Gates.Count == best.Gates.Count && c.Length > best.Length);
+                    else better = c.NonHighwayLen > best.NonHighwayLen + 1.0 || (math.abs(c.NonHighwayLen - best.NonHighwayLen) <= 1.0 && c.Length > best.Length);
                 }
                 else
                 {
@@ -1153,6 +1371,41 @@ namespace Placemaker.Core.City
             foreach (var e in layout.Roads) e.Chunk = chunkIndex[e.Chunk];
             foreach (var bl in layout.Blocks) bl.Chunk = chunkIndex[bl.Chunk];
             stats.Chunks = layout.Chunks.Count;
+            // (V7) build the free whole-map edges (connectors, shoreline access roads) in the LAST chunk: every grid
+            // road they attach to then already exists, so ResolveChunkJoins can join both ends to the live road
+            // nodes (before, connectors in early chunks could end up as dead ends until a later chunk attached).
+            if (townsActive && layout.Chunks.Count > 0)
+            {
+                int lastChunk = layout.Chunks.Count - 1;
+                foreach (var e in layout.Roads)
+                    if (e.GridKind < 0 && e.Class != CityRoadClass.Highway) e.Chunk = lastChunk;
+                // a chunk whose only road was such a free edge is now empty: drop it so no empty build chunk is
+                // started (BuildService would report NothingToBuild for it)
+                var counts = new int[layout.Chunks.Count];
+                foreach (var e in layout.Roads) if (e.Chunk >= 0 && e.Chunk < counts.Length) counts[e.Chunk]++;
+                var remap = new int[layout.Chunks.Count];
+                var live = new List<CityChunkInfo>();
+                for (int i = 0; i < layout.Chunks.Count; i++)
+                {
+                    if (counts[i] > 0)
+                    {
+                        remap[i] = live.Count;
+                        layout.Chunks[i].Index = live.Count;
+                        live.Add(layout.Chunks[i]);
+                    }
+                    else remap[i] = -1;
+                }
+                if (live.Count != layout.Chunks.Count)
+                {
+                    layout.Chunks.Clear();
+                    layout.Chunks.AddRange(live);
+                    foreach (var e in layout.Roads) if (e.Chunk >= 0) e.Chunk = remap[e.Chunk];
+                    int fallback = math.max(0, layout.Chunks.Count - 1);
+                    foreach (var bl in layout.Blocks)
+                        if (bl.Chunk >= 0) bl.Chunk = remap[bl.Chunk] >= 0 ? remap[bl.Chunk] : fallback;
+                }
+                stats.Chunks = layout.Chunks.Count;
+            }
 
             progress?.Invoke(0.94);
             cancel.ThrowIfCancellationRequested();
@@ -1214,47 +1467,30 @@ namespace Placemaker.Core.City
         // ───────────────────────── highway routing ─────────────────────────
 
         private static void BuildHighway(CitySite site, CityScope scope, CityLayoutSettings settings, CancellationToken cancel,
-            List<CityGate> gates, List<float2> nodes, Func<float2, int> addNode, List<Chain> chains, List<(float2 A, float2 B)> segs, out string note)
+            List<CityGate> gates, List<float2> nodes, Func<float2, int> addNode, List<BaseEdge> bases,
+            List<Chain> chains, List<FinalEdge> gateAccess, List<(float2 A, float2 B)> segs, out string note)
         {
             note = "";
             var rect = scope.Bounds;
             // split gates into the east and west sides
             var east = new List<CityGate>();
             var west = new List<CityGate>();
-            float midX = 0f;
-            foreach (var g in gates) midX += g.Point.x;
-            midX /= math.max(1, gates.Count);
+            // gates are paired across the map, not relative to each other: two gates on the same border must
+            // not be paired into a tiny highway while the city grid stays disconnected from them (Sunshine
+            // Peninsula has both road gates on its west border).
+            float midX = (rect.Min.x + rect.Max.x) * 0.5f;
             foreach (var g in gates) (g.Point.x >= midX ? east : west).Add(g);
-            if (east.Count == 0 || west.Count == 0) { note = $"gates {gates.Count}: east {east.Count}, west {west.Count} — no highway"; return; }
             east.Sort((a, b) => a.Point.y.CompareTo(b.Point.y));   // south -> north
             west.Sort((a, b) => a.Point.y.CompareTo(b.Point.y));
             int pairs = math.min(2, math.min(east.Count, west.Count));
-            if (pairs == 0) { note = $"gates {gates.Count}: no east/west pair — no highway"; return; }
 
-            float2 eMid = float2.zero, wMid = float2.zero;
-            for (int k = 0; k < pairs; k++) { eMid += east[k].Point; wMid += west[k].Point; }
-            eMid /= pairs; wMid /= pairs;
+            var notes = new List<string>();
+            var usedGates = new HashSet<long>();
+            if (pairs == 0) notes.Add($"east {east.Count}, west {west.Count} — no east/west highway pair");
 
-            var center = RouteHighway(site, settings, rect, eMid, wMid, cancel, out string routeNote);
-            if (center == null || center.Count < 2) { note = $"gates {gates.Count} (east {east.Count}, west {west.Count}), pairs {pairs}; {routeNote} — no highway"; return; }
-            note = $"gates {gates.Count} (east {east.Count}, west {west.Count}), pairs {pairs}; {routeNote}";
-
-            float offset = math.max(2f, settings.HighwayOffset);
-            // the centreline runs east -> west; perpendicular (+z when heading west) is the north side
-            for (int k = 0; k < pairs; k++)
+            void AddChainFromPoints(List<float2> clean, long startAttach, long endAttach)
             {
-                bool north = east[k].Point.y >= eMid.y;
-                var eg = east[k];
-                var wg = west[k];
-                var pts = OffsetPolyline(center, offset * (north ? 1f : -1f));
-                if (pts.Count < 2) continue;
-                pts[0] = eg.Point;
-                pts[pts.Count - 1] = wg.Point;
-                // dedupe near-identical consecutive points
-                var clean = new List<float2>(pts.Count);
-                foreach (var p in pts)
-                    if (clean.Count == 0 || math.distance(clean[clean.Count - 1], p) > 0.75f) clean.Add(p);
-                if (clean.Count < 2) continue;
+                if (clean.Count < 2) return;
                 // subdivide long straight segments so every highway piece is short (per-chunk buildable)
                 var chainPts = new List<float2>();
                 float step = math.max(10f, settings.Highway.StepMeters);
@@ -1265,7 +1501,7 @@ namespace Placemaker.Core.City
                     int div = math.max(1, (int)math.ceil(math.distance(a, b) / step));
                     for (int d = 1; d <= div; d++) chainPts.Add(math.lerp(a, b, d / (float)div));
                 }
-                var chain = new Chain { StartAttach = eg.AttachId, EndAttach = wg.AttachId };
+                var chain = new Chain { StartAttach = startAttach, EndAttach = endAttach };
                 chain.Points.AddRange(chainPts);
                 int prevNode = addNode(chainPts[0]);
                 for (int i = 1; i < chainPts.Count; i++)
@@ -1280,6 +1516,126 @@ namespace Placemaker.Core.City
                 }
                 chains.Add(chain);
             }
+
+            List<float2> CleanPolyline(List<float2> pts, bool forceEnds)
+            {
+                var clean = new List<float2>(pts.Count);
+                foreach (var p in pts)
+                    if (clean.Count == 0 || math.distance(clean[clean.Count - 1], p) > 0.75f) clean.Add(p);
+                return clean;
+            }
+
+            float2 eMid = float2.zero, wMid = float2.zero;
+            for (int k = 0; k < pairs; k++) { eMid += east[k].Point; wMid += west[k].Point; }
+            if (pairs > 0) { eMid /= pairs; wMid /= pairs; }
+
+            if (pairs > 0)
+            {
+                var center = RouteHighway(site, settings, rect, eMid, wMid, cancel, out string routeNote);
+                if (center != null && center.Count >= 2)
+                {
+                    notes.Add($"pairs {pairs}; {routeNote}");
+                    float offset = math.max(2f, settings.HighwayOffset);
+                    // the centreline runs east -> west; perpendicular (+z when heading west) is the north side
+                    for (int k = 0; k < pairs; k++)
+                    {
+                        bool north = east[k].Point.y >= eMid.y;
+                        var eg = east[k];
+                        var wg = west[k];
+                        var pts = OffsetPolyline(center, offset * (north ? 1f : -1f));
+                        if (pts.Count < 2) continue;
+                        pts[0] = eg.Point;
+                        pts[pts.Count - 1] = wg.Point;
+                        var clean = CleanPolyline(pts, true);
+                        if (clean.Count < 2) continue;
+                        AddChainFromPoints(clean, eg.AttachId, wg.AttachId);
+                        if (eg.AttachId >= 0) usedGates.Add(eg.AttachId);
+                        if (wg.AttachId >= 0) usedGates.Add(wg.AttachId);
+                    }
+                }
+                else
+                {
+                    notes.Add($"pairs {pairs}; {routeNote}");
+                }
+            }
+
+            // (V7) island / coastal maps: the paired east-west highway route can be blocked by water while a gate on
+            // the city's landmass still leads to the grid. Give every leftover gate with an outside net a normal local
+            // access road to the nearest grid node of the main grid component. It is not a highway, so it creates no
+            // corridor cuts through the city grid; the build joins its far end to that grid node.
+            int accessRoads = 0;
+            if (bases.Count > 0 && gates.Exists(g => g.AttachId >= 0 && !usedGates.Contains(g.AttachId)))
+            {
+                var gridUf = new UnionFind(nodes.Count);
+                foreach (var b in bases) gridUf.Union(b.NodeA, b.NodeB);
+                var gridLen = new Dictionary<int, float>();
+                foreach (var b in bases)
+                {
+                    int r = gridUf.Find(b.NodeA);
+                    gridLen.TryGetValue(r, out float l);
+                    gridLen[r] = l + b.Length;
+                }
+                int mainRoot = -1; float bestLen = -1f;
+                foreach (var kv in gridLen)
+                    if (kv.Value > bestLen || (kv.Value == bestLen && kv.Key < mainRoot)) { bestLen = kv.Value; mainRoot = kv.Key; }
+                foreach (var g in gates)
+                {
+                    if (g.AttachId < 0 || usedGates.Contains(g.AttachId)) continue;
+                    int targetNode = -1;
+                    float bestD = float.MaxValue;
+                    foreach (var b in bases)
+                    {
+                        if (gridUf.Find(b.NodeA) != mainRoot) continue;
+                        if (b.NodeA >= 0 && b.NodeA < nodes.Count)
+                        {
+                            float dist = math.distance(nodes[b.NodeA], g.Point);
+                            if (dist < bestD) { bestD = dist; targetNode = b.NodeA; }
+                        }
+                        if (b.NodeB >= 0 && b.NodeB < nodes.Count)
+                        {
+                            float dist = math.distance(nodes[b.NodeB], g.Point);
+                            if (dist < bestD) { bestD = dist; targetNode = b.NodeB; }
+                        }
+                    }
+                    if (targetNode < 0) continue;
+                    var access = RouteHighway(site, settings, rect, g.Point, nodes[targetNode], cancel, out string accessNote);
+                    if (access == null || access.Count < 2)
+                    {
+                        if (notes.Count < 6) notes.Add($"gate ({g.Point.x:F0},{g.Point.y:F0}) access: {accessNote}");
+                        continue;
+                    }
+                    var pts = new List<float2>(access.Count + 16);
+                    for (int i = 0; i < access.Count; i++)
+                    {
+                        if (i == 0) { pts.Add(g.Point); continue; }
+                        float2 a = pts[pts.Count - 1], b = access[i];
+                        if (i == access.Count - 1) b = nodes[targetNode];
+                        int div = math.max(1, (int)math.ceil(math.distance(a, b) / 60f));
+                        for (int d = 1; d <= div; d++) pts.Add(math.lerp(a, b, d / (float)div));
+                    }
+                    if (pts.Count < 2) continue;
+                    pts[pts.Count - 1] = nodes[targetNode];
+                    int prev = addNode(pts[0]);
+                    int added = 0;
+                    for (int i = 1; i < pts.Count; i++)
+                    {
+                        float len = math.distance(pts[i - 1], pts[i]);
+                        if (len < 0.75f) continue;
+                        int cur = i == pts.Count - 1 ? targetNode : addNode(pts[i]);
+                        gateAccess.Add(new FinalEdge
+                        {
+                            A = pts[i - 1], B = pts[i], Class = CityRoadClass.Local, NodeA = prev, NodeB = cur,
+                            AttachA = added == 0 ? g.AttachId : -1, AttachB = -1,
+                            BaseKind = -1, BaseI = -1, BaseJ = -1, Length = len,
+                        });
+                        prev = cur;
+                        added++;
+                    }
+                    if (added > 0) { accessRoads++; usedGates.Add(g.AttachId); }
+                }
+                if (accessRoads > 0) notes.Add($"gate access roads {accessRoads}");
+            }
+            note = $"gates {gates.Count} (east {east.Count}, west {west.Count}), pairs {pairs}; {string.Join("; ", notes)}";
         }
 
         private static List<float2> OffsetPolyline(List<float2> pts, float offset)

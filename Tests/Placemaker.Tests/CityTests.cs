@@ -833,5 +833,125 @@ namespace Placemaker.Tests
             Assert.False(failed.Has("planning"));
             Assert.False(failed["build"].Has("etaSeconds"));
         }
+
+        [Fact]
+        public void PlanOptionsChangeSettingsAndUiContract()
+        {
+            // rules: density, style, theme resolution, seed, services / parks
+            var s = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            var dense = new CityPlanOptions { Density = CityDensity.Dense, Seed = 42 };
+            Assert.Equal(CityStyle.Balanced, CityOptionRules.Apply(s, dense, "North American"));
+            Assert.Equal(42u, s.Seed);
+            Assert.Equal(0.68f, s.CoreThreshold, 3);
+            Assert.Equal(0.36f, s.InnerThreshold, 3);
+            var sAuto = CityLayoutSettings.For(CityScopeKind.WholeMap);
+            Assert.Equal(CityStyle.Compact, CityOptionRules.Apply(sAuto, new CityPlanOptions { Style = CityStyle.Auto }, "European"));
+            Assert.Equal(4, sAuto.TownMainRadius);
+            Assert.Equal(3, sAuto.TownSatelliteRadius);
+            var sGarden = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            Assert.Equal(CityStyle.Garden, CityOptionRules.Apply(sGarden, new CityPlanOptions { Style = CityStyle.Garden }, "European"));
+            Assert.Equal(3, sGarden.ReserveMod);
+            Assert.Equal(2, sGarden.AmenitiesPerChunk);
+            Assert.Equal(1234u, CityPlanOptions.ParseSeed(" 1234 "));
+            Assert.True(CityPlanOptions.ParseSeed("green city") > 0);
+
+            // seed changes the deterministic layout, same seed repeats it
+            var siteA = FlatSite(float2.zero, 600f, 8f);
+            var s0 = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            var l0 = CityLayout.Plan(siteA, CityScope.Tile(float2.zero), s0);
+            var s7 = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            s7.Seed = 7;
+            var l7 = CityLayout.Plan(FlatSite(float2.zero, 600f, 8f), CityScope.Tile(float2.zero), s7);
+            var l7b = CityLayout.Plan(FlatSite(float2.zero, 600f, 8f), CityScope.Tile(float2.zero), s7);
+            Assert.NotEqual(string.Join("", l0.LandUse.BlockClass), string.Join("", l7.LandUse.BlockClass));
+            Assert.Equal(string.Join("", l7.LandUse.BlockClass), string.Join("", l7b.LandUse.BlockClass));
+
+            // services / parks off: only roads, zoning and utilities remain
+            var sOff = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            CityOptionRules.Apply(sOff, new CityPlanOptions { Services = false, Parks = false });
+            var lOff = CityLayout.Plan(FlatSite(float2.zero, 600f, 8f), CityScope.Tile(float2.zero), sOff);
+            Assert.Equal(0, lOff.Services.Buildings.Count);
+            Assert.Equal(0, lOff.Services.Amenities.Count);
+            Assert.Equal(0, lOff.Stats.ServiceFire + lOff.Stats.ServicePark + lOff.Stats.ServiceUnmet);
+            Assert.Equal(0, lOff.Stats.AmenityBlocks);
+            Assert.Contains("off", lOff.Stats.ServiceNote);
+            Assert.True(lOff.Stats.UtilityPower + lOff.Stats.UtilityWater + lOff.Stats.UtilitySewage > 0);
+
+            // UI: selected options and the options snapshot the reviewed plan was made with
+            var job = CityJob.FromLayout(l0, CityChunkPlans.Build(l0));
+            var prog = new CityProgress(job);
+            prog.BeginBuild();
+            prog.BeginChunk(0);
+            var ui = CityUi.State(new CityUiInput
+            {
+                View = true, Stage = "building", ScopeKind = CityScopeKind.SingleTile,
+                Plan = l0.Stats, PlanChunks = 1, PlanItems = 84, Progress = prog, CurrentTask = "buildings",
+                Options = new CityPlanOptions { Density = CityDensity.Dense, Style = CityStyle.Garden, Seed = 9, Services = false, Parks = true },
+                PlanOptions = new CityPlanOptions { Density = CityDensity.Sparse, Style = CityStyle.Auto, Seed = 3, Services = true, Parks = false },
+                PlanTheme = "European",
+            }, 30);
+            Assert.Equal(30, ui["protocol"].AsNumber());
+            Assert.Equal("dense", ui["options"]["density"].AsString());
+            Assert.Equal("garden", ui["options"]["style"].AsString());
+            Assert.Equal(9, ui["options"]["seed"].AsNumber());
+            Assert.False(ui["options"]["services"].AsBool());
+            Assert.True(ui["options"]["parks"].AsBool());
+            Assert.Equal("sparse", ui["plan"]["density"].AsString());
+            Assert.Equal("auto", ui["plan"]["style"].AsString());
+            Assert.Equal(3, ui["plan"]["seed"].AsNumber());
+            Assert.Equal("European", ui["plan"]["theme"].AsString());
+            Assert.False(ui["plan"]["parks"].AsBool());
+            Assert.Equal("buildings", ui["build"]["current"]["task"].AsString());
+        }
+
+        [Fact]
+        public void WholeMapOutfallRoadsReachShorelineAndSiteShoreFacilities()
+        {
+            CitySite MakeSite()
+            {
+                var s = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+                for (int j = 0; j < s.NZ; j++)
+                    for (int i = 0; i < s.NX; i++)
+                    {
+                        float x = -7168f + i * s.Cell;
+                        if (x > 6000f) s.SetWater(i, j, 5f);
+                    }
+                return s;
+            }
+            var layout = CityLayout.Plan(MakeSite(), CityScope.WholeMap());
+            var st = layout.Stats;
+            Assert.True(st.Towns >= 2, "towns " + st.Towns);
+            Assert.True(st.UtilityOutfalls >= 1, "outfall roads " + st.UtilityOutfalls);
+            Assert.Contains(layout.Roads, e => e.GridKind < 0 && e.Class == CityRoadClass.Local);
+            Assert.True(st.UtilitySewage >= 1, "sewage outlets " + st.UtilitySewage);
+            Assert.True(st.UtilityWater >= 1, "water pumps " + st.UtilityWater);
+            Assert.Contains(layout.Utilities.Buildings, b => b.Kind == CityUtilityKind.Sewage && b.Shoreline && b.Block == -1);
+            Assert.Contains(layout.Utilities.Buildings, b => b.Kind == CityUtilityKind.Water && b.Shoreline);
+            // deterministic
+            var again = CityLayout.Plan(MakeSite(), CityScope.WholeMap());
+            Assert.Equal(st.UtilityOutfalls, again.Stats.UtilityOutfalls);
+            Assert.Equal(layout.Utilities.Buildings.Count, again.Utilities.Buildings.Count);
+        }
+
+        [Fact]
+        public void WholeMapGateAccessRoadConnectsGateWhenPairedHighwayRouteIsBlocked()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            for (int j = 0; j < site.NZ; j++)
+                for (int i = 0; i < site.NX; i++)
+                {
+                    float x = -7168f + i * site.Cell;
+                    if (Math.Abs(x) < 140f) site.SetWater(i, j, 5f);   // north-south channel splits the map
+                }
+            site.Gates.Add(new CityGate { Name = "R1", Point = new float2(4600f, 0f), AttachId = 101 });
+            site.Gates.Add(new CityGate { Name = "R2", Point = new float2(-4600f, 0f), AttachId = 102 });
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var st = layout.Stats;
+            Assert.True(st.GatesAttached >= 1, "gates attached " + st.GatesAttached + " / " + st.Gates + " note: " + layout.HighwayNote);
+            // the paired highway route is blocked by the channel; the gate gets a normal local access road instead
+            Assert.Contains(layout.Roads, e => e.GridKind < 0 && e.Class == CityRoadClass.Local);
+            Assert.True(st.Connected);
+            Assert.True(st.Blocks > 0);
+        }
     }
 }

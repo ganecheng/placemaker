@@ -2,7 +2,7 @@
 // Shown inside the Placemaker panel frame while the player is on the city page or a plan/build runs.
 import React from "react";
 import classNames from "classnames";
-import { CityBuildView, CityChunkView, CityPlanView, CityScopeKind, CityState } from "../contract";
+import { CityBuildView, CityChunkView, CityDensity, CityOptionsView, CityPlanView, CityScopeKind, CityState, CityStyle } from "../contract";
 import { act } from "../lib/bindings";
 import { useT } from "../lib/l10n";
 import { Btn, Segmented } from "../components/common";
@@ -36,6 +36,8 @@ export const CityStage = ({ city }: { city: CityState }) => {
     const build = city.build;
     const planning = city.planning;
     const scope = city.scope;
+    const opts: CityOptionsView = city.options ?? { density: "balanced", style: "balanced", seed: 0, services: true, parks: true };
+    const [helpOpen, setHelpOpen] = React.useState(false);
 
     const scopeLabel = (k: CityScopeKind): string =>
         k === "map"
@@ -45,6 +47,31 @@ export const CityStage = ({ city }: { city: CityState }) => {
               : k === "two"
                 ? t("Placemaker.UI.City.Scope.twoLabel", "2 × 2 tiles")
                 : t("Placemaker.UI.City.Scope.tileLabel", "One tile");
+
+    const densityLabel = (d: CityDensity): string =>
+        d === "sparse"
+            ? t("Placemaker.UI.City.Density.sparse", "Sparse")
+            : d === "dense"
+              ? t("Placemaker.UI.City.Density.dense", "Dense")
+              : t("Placemaker.UI.City.Density.balanced", "Balanced");
+
+    const styleLabel = (s: CityStyle): string =>
+        s === "auto"
+            ? t("Placemaker.UI.City.Style.auto", "Match theme")
+            : s === "compact"
+              ? t("Placemaker.UI.City.Style.compact", "Compact")
+              : s === "garden"
+                ? t("Placemaker.UI.City.Style.garden", "Garden")
+                : t("Placemaker.UI.City.Style.balanced", "Balanced");
+
+    const taskLabel = (task: string | undefined): string =>
+        task === "buildings"
+            ? t("Placemaker.UI.City.Task.buildings", "utilities & services")
+            : task === "amenities"
+              ? t("Placemaker.UI.City.Task.amenities", "parks & squares")
+              : task === "roads"
+                ? t("Placemaker.UI.City.Task.roads", "roads & zoning")
+                : "";
 
     const km = (v: number): string => t("Placemaker.UI.City.KmValue", "{0} km", [dec(v)]);
 
@@ -84,6 +111,103 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 {t("Placemaker.UI.City.ScopeSize", "Selected: {0} × {1} m", [num(scope.sizeM), num(scope.sizeM)])}
                 {scope.kind !== "map" ? " · " + t("Placemaker.UI.City.ScopeCenter", "centred on the current view") : ""}
             </div>
+        </div>
+    );
+
+    const optionsBlock = (
+        <div className={s.card} data-testid="city-options">
+            <div className={s.scopeLabel}>{t("Placemaker.UI.City.OptionsLabel", "Plan options")}</div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionDensity", "Density")}</span>
+                <Segmented
+                    value={opts.density}
+                    testId="city-density"
+                    options={[
+                        { value: "sparse", label: t("Placemaker.UI.City.Density.sparse", "Sparse"), description: t("Placemaker.UI.City.Density.sparseTip", "Smaller town centres, more low-rise outer blocks.") },
+                        { value: "balanced", label: t("Placemaker.UI.City.Density.balanced", "Balanced"), description: t("Placemaker.UI.City.Density.balancedTip", "The default mix of cores, inner blocks and outer blocks.") },
+                        { value: "dense", label: t("Placemaker.UI.City.Density.dense", "Dense"), description: t("Placemaker.UI.City.Density.denseTip", "Larger town centres with more high-density blocks.") },
+                    ]}
+                    onChange={(v) => act.setCityDensity(v as CityDensity)}
+                />
+            </div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionStyle", "City style")}</span>
+                <Segmented
+                    value={opts.style}
+                    testId="city-style"
+                    options={[
+                        { value: "auto", label: t("Placemaker.UI.City.Style.auto", "Match theme"), description: t("Placemaker.UI.City.Style.autoTip", "Follows the city's theme: European -> compact towns, others -> balanced.") },
+                        { value: "balanced", label: t("Placemaker.UI.City.Style.balanced", "Balanced"), description: t("Placemaker.UI.City.Style.balancedTip", "Standard town size and one park / square per chunk.") },
+                        { value: "compact", label: t("Placemaker.UI.City.Style.compact", "Compact"), description: t("Placemaker.UI.City.Style.compactTip", "Smaller town squares, faster to build.") },
+                        { value: "garden", label: t("Placemaker.UI.City.Style.garden", "Garden"), description: t("Placemaker.UI.City.Style.gardenTip", "More reserved blocks and up to two parks / squares per chunk.") },
+                    ]}
+                    onChange={(v) => act.setCityStyle(v as CityStyle)}
+                />
+            </div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionSeed", "Variation seed")}</span>
+                <input
+                    className={s.seedInput}
+                    data-testid="city-seed"
+                    type="number"
+                    min={0}
+                    max={999999}
+                    value={opts.seed}
+                    onChange={(e) => act.setCitySeed(Number(e.target.value) || 0)}
+                />
+            </div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionServices", "City services")}</span>
+                <Segmented
+                    value={opts.services ? "on" : "off"}
+                    testId="city-on-services"
+                    options={[
+                        { value: "on", label: t("Placemaker.UI.City.On", "On") },
+                        { value: "off", label: t("Placemaker.UI.City.Off", "Off") },
+                    ]}
+                    onChange={(v) => act.setCityServices(v === "on")}
+                />
+            </div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionParks", "Parks & squares")}</span>
+                <Segmented
+                    value={opts.parks ? "on" : "off"}
+                    testId="city-on-parks"
+                    options={[
+                        { value: "on", label: t("Placemaker.UI.City.On", "On") },
+                        { value: "off", label: t("Placemaker.UI.City.Off", "Off") },
+                    ]}
+                    onChange={(v) => act.setCityParks(v === "on")}
+                />
+            </div>
+            <div className={s.subRow}>
+                {t("Placemaker.UI.City.OptionsNote", "Changing an option clears a reviewed plan. Seed changes industrial / reserved blocks and the park / square mix; 0 = default.")}
+            </div>
+        </div>
+    );
+
+    const helpCard = (
+        <div className={s.card} data-testid="city-help">
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.HelpTitle", "How City mode works")}</span>
+                <Btn
+                    className={s.actionBtn}
+                    variant="ghost"
+                    label={helpOpen ? t("Placemaker.UI.City.HelpHide", "Hide help") : t("Placemaker.UI.City.HelpShow", "Show help")}
+                    onClick={() => setHelpOpen(!helpOpen)}
+                    testId="city-help-toggle"
+                />
+            </div>
+            {helpOpen ? (
+                <>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpScope", "1 · Choose an area: one 600 m tile, 2 × 2 tiles (1.2 km), a 1.8 km region around the camera, or the whole 14.3 km map. The whole map builds a grid of towns joined by collector connectors to the road connections at the map edge.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpPlan", "2 · Plan: the planner makes a road skeleton (highway, arterials, collectors, local streets), blocks and their land use, water pumps / sewage outlets / power plants on reserved blocks, city services, and parks / squares. Review the map preview and the summary numbers.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpOptions", "3 · Options: density controls how much of each town is high density; city style changes town size / how many parks are kept (Match theme follows the city's theme: European -> compact); seed varies reserved / industrial blocks and the park / square mix; services and parks can be switched off for a roads-and-zones-only city.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpBuild", "4 · Build: the sandbox is switched on (all unlocked, unlimited money, all map tiles) and the game pauses. Chunks build one by one — roads and zoning, then utility / service buildings, then parks and squares. Progress shows every chunk and category; a failed chunk is isolated and listed; Cancel keeps the chunks already built and restores the game speed.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpGrow", "5 · Grow: after the build the game runs again and the vanilla simulation grows the city. Services and utilities need workers, so give the city time and keep water / power / sewage in mind.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpLimits", "Known limits: on steep maps some connector roads or shoreline outlets may not merge into the city's water / sewage network; parks and squares are built with the existing recipe composer and can cause a short frame pause. The city preview and the built result are both reported honestly.")}</div>
+                </>
+            ) : null}
         </div>
     );
 
@@ -137,6 +261,22 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanCenter", "Centre")}</span>
                     <span className={s.rowValue} data-testid="city-sum-center">
                         ({num(p.center[0])}, {num(p.center[1])})
+                    </span>
+                </div>
+            ) : null}
+            {p.density || p.style ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanOptions", "Plan options")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-options">
+                        {[
+                            p.density ? densityLabel(p.density) : "",
+                            p.style ? styleLabel(p.style) : "",
+                            t("Placemaker.UI.City.PlanSeed", "seed {0}", [String(p.seed ?? 0)]),
+                            p.services === false ? t("Placemaker.UI.City.OptionServicesOff", "services off") : "",
+                            p.parks === false ? t("Placemaker.UI.City.OptionParksOff", "parks off") : "",
+                        ]
+                            .filter((x) => x.length > 0)
+                            .join(" · ")}
                     </span>
                 </div>
             ) : null}
@@ -478,17 +618,68 @@ export const CityStage = ({ city }: { city: CityState }) => {
               ? t("Placemaker.UI.City.ResultCancelled", "Cancelled")
               : t("Placemaker.UI.City.ResultFailed", "Failed");
 
+    const overviewCard = (b: CityBuildView, p?: CityPlanView) => (
+        <div className={s.card} data-testid="city-overview">
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OverviewResult", "Result")}</span>
+                <span className={s.rowValue} data-testid="city-overview-result">
+                    {stage === "done"
+                        ? t("Placemaker.UI.City.OverviewDone", "{0} of {1} chunks built", [b.done, b.total])
+                        : t("Placemaker.UI.City.OverviewStopped", "{0} built, {1} failed, {2} left", [b.done, b.failed, b.remaining])}
+                </span>
+            </div>
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OverviewTime", "Time")}</span>
+                <span className={s.rowValue} data-testid="city-overview-time">
+                    {clock(b.elapsedSeconds)}
+                </span>
+            </div>
+            {p ? (
+                <>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.OverviewCity", "City overview")}</span>
+                        <span className={s.rowValueWrap} data-testid="city-overview-city">
+                            {t("Placemaker.UI.City.OverviewCityValue", "{0} km roads · {1} blocks · {2} zone cells · {3} services · {4} parks / squares", [
+                                dec(p.roadKm, 1),
+                                num(p.blocks),
+                                num(p.zoningCells),
+                                num(p.servicesFire + p.servicesPolice + p.servicesHealth + p.servicesEducation + p.servicesGarbage + p.servicesDeathcare + p.servicesPark),
+                                num(p.amenities),
+                            ])}
+                        </span>
+                    </div>
+                    {p.density || p.style ? (
+                        <div className={s.row}>
+                            <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanOptions", "Plan options")}</span>
+                            <span className={s.rowValueWrap}>
+                                {densityLabel(p.density ?? "balanced")} · {styleLabel(p.style ?? "balanced")} · {t("Placemaker.UI.City.PlanSeed", "seed {0}", [String(p.seed ?? 0)])}
+                            </span>
+                        </div>
+                    ) : null}
+                    {p.utilityUnmet > 0 || p.serviceUnmet > 0 ? (
+                        <div className={classNames(s.subRow, s.bad)} data-testid="city-overview-warnings">
+                            {t("Placemaker.UI.City.OverviewWarnings", "{0} utility site(s) and {1} service building(s) could not be sited — see the plan details below.", [num(p.utilityUnmet), num(p.serviceUnmet)])}
+                        </div>
+                    ) : null}
+                </>
+            ) : null}
+            <div className={s.subRow}>
+                {t("Placemaker.UI.City.OverviewNote", "The game keeps running after the build; the vanilla simulation grows the city. Buildings, roads and zones stay in your save game.")}
+            </div>
+        </div>
+    );
+
     return (
         <div className={s.stage} data-testid="city-stage" data-city-stage={stage}>
             {stage !== "building" ? scopeChooser : null}
 
             {stage === "idle" ? (
                 <>
-                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V4 roads, zoning and utilities")}</div>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V7 options, whole-map towns and overview")}</div>
                     <div className={s.text}>
                         {t(
                             "Placemaker.UI.City.SetupIntro",
-                            "Plan the road skeleton (highway, arterials, collectors, local streets), the blocks and their land use, and water pumps, a sewage outlet and power plants on reserved blocks. Review the map preview and the numbers, then build roads, zoning and utilities. Zoning lets the vanilla simulation grow buildings, and the utilities keep the lights on; services and actual parks come in later versions.",
+                            "Plan a road skeleton (highway, arterials, collectors, local streets), blocks and their land use, water pumps, sewage outlets and power plants, city services, and parks and squares. On the whole map the city grows as a grid of towns (one main town and satellite towns) joined by collector connectors. Choose density, city style (or match the city theme), a variation seed, and switch city services or parks off if you want; review the map preview and the numbers, then build and let the game grow the city.",
                         )}
                     </div>
                     <div className={s.note}>
@@ -507,6 +698,8 @@ export const CityStage = ({ city }: { city: CityState }) => {
                         {planBtn(true, t("Placemaker.UI.City.Plan", "Plan roads"))}
                         {backBtn}
                     </div>
+                    {optionsBlock}
+                    {helpCard}
                 </>
             ) : null}
 
@@ -548,6 +741,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     <div className={s.title} data-testid="city-plan-title">
                         {t("Placemaker.UI.City.PlanReady", "Plan ready")}
                     </div>
+                    {optionsBlock}
                     {plan ? planCard(plan) : null}
                     {city.message ? (
                         <div className={s.error} data-testid="city-message">
@@ -573,6 +767,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                         {planBtn(false, t("Placemaker.UI.City.PlanAgain", "Plan again"))}
                         {backBtn}
                     </div>
+                    {helpCard}
                 </>
             ) : null}
 
@@ -597,7 +792,8 @@ export const CityStage = ({ city }: { city: CityState }) => {
                                   build.current.index + 1,
                                   build.total,
                                   Math.round(build.current.progress * 100),
-                              ])
+                              ]) +
+                              (build.current.task ? " · " + taskLabel(build.current.task) : "")
                             : t("Placemaker.UI.City.BuildDoneCount", "{0} of {1} chunks done", [build.done, build.total])}
                     </div>
                     {catRows(build)}
@@ -624,6 +820,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     {countsRow(build)}
                     {catRows(build)}
                     {timesRow(build, false)}
+                    {overviewCard(build, plan)}
                     {build.chunks.length <= 8 ? (
                         <div className={s.card}>{build.chunks.map(chunkRow)}</div>
                     ) : build.failed > 0 ? (

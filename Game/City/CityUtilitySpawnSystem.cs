@@ -57,11 +57,13 @@ namespace Placemaker.Game.City
         private sealed class Item
         {
             public Request Req;
-            public int State;           // 0 = emit root + marker subnets (atomic), 1 = wait for the building, 2 = emit children (atomic), 3 = settle, 4 = done
+            public int State;           // 0 = emit root + marker subnets (atomic), 1 = wait for the building, 2 = emit children (batched), 3 = settle, 4 = done
             public int Frames;
             public int DoneFrame;
             public int WaitFrame = -1;
             public Entity Building;
+            public int NextChild;
+            public int ChildrenCount;
         }
 
         private const double SpawnerBudgetMs = 1.5;
@@ -162,11 +164,7 @@ namespace Placemaker.Game.City
                             CheckBuilding(it);
                             break;
                         case 2:
-                            int kids = EmitSubObjects(it);
-                            Mod.Log.Info($"Placemaker city: {What(it)} children — {kids} sub-object(s) for {it.Req.Label} at ({it.Req.Position.x:F0},{it.Req.Position.z:F0})");
-                            it.State = 3;
-                            it.DoneFrame = UnityEngine.Time.frameCount + 3;
-                            it.WaitFrame = UnityEngine.Time.frameCount;
+                            EmitSubObjectsBatch(it);
                             break;
                         case 3:
                             if (UnityEngine.Time.frameCount >= it.DoneFrame) it.State = 4;
@@ -367,16 +365,24 @@ namespace Placemaker.Game.City
                 EntityManager.AddComponentData(e, new Upgraded { m_Flags = upgrades });
         }
 
-        /// <summary>The prefab's child objects (water pump intakes etc.) attached to the live building, all in one frame.</summary>
-        private int EmitSubObjects(Item it)
+        /// <summary>The prefab's child objects (water pump intakes etc.) attached to the live building, at most one batch per frame.</summary>
+        private void EmitSubObjectsBatch(Item it)
         {
+            const int batch = 96;
             var prefab = it.Req.Prefab;
-            if (!EntityManager.HasBuffer<global::Game.Prefabs.SubObject>(prefab)) return 0;
+            if (!EntityManager.HasBuffer<global::Game.Prefabs.SubObject>(prefab))
+            {
+                Mod.Log.Info($"Placemaker city: {What(it)} children — 0 sub-object(s) for {it.Req.Label} at ({it.Req.Position.x:F0},{it.Req.Position.z:F0})");
+                it.State = 3;
+                it.DoneFrame = UnityEngine.Time.frameCount + 3;
+                it.WaitFrame = UnityEngine.Time.frameCount;
+                return;
+            }
             var subs = EntityManager.GetBuffer<global::Game.Prefabs.SubObject>(prefab, true);
             var btr = EntityManager.GetComponentData<Transform>(it.Building);
             var ownerTf = new Transform { m_Position = btr.m_Position, m_Rotation = btr.m_Rotation };
-            int n = 0;
-            for (int i = 0; i < subs.Length; i++)
+            int end = Math.Min(subs.Length, it.NextChild + batch);
+            for (int i = it.NextChild; i < end; i++)
             {
                 var sub = subs[i];
                 if (sub.m_Prefab == Entity.Null) continue;
@@ -395,9 +401,16 @@ namespace Placemaker.Game.City
                 var e = EntityManager.CreateEntity(_defArch);
                 EntityManager.SetComponentData(e, def);
                 EntityManager.SetComponentData(e, obj);
-                n++;
+                it.ChildrenCount++;
             }
-            return n;
+            it.NextChild = end;
+            if (it.NextChild >= subs.Length)
+            {
+                Mod.Log.Info($"Placemaker city: {What(it)} children — {it.ChildrenCount} sub-object(s) for {it.Req.Label} at ({it.Req.Position.x:F0},{it.Req.Position.z:F0})");
+                it.State = 3;
+                it.DoneFrame = UnityEngine.Time.frameCount + 3;
+                it.WaitFrame = UnityEngine.Time.frameCount;
+            }
         }
     }
 }

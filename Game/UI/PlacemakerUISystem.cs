@@ -121,6 +121,12 @@ namespace Placemaker.Game.UI
             // City mode (V2, PROTOCOL 25)
             Trigger<bool>("cityView", open => { if (_cityDir != null) _cityDir.SetView(open); });
             Trigger<string>("cityScope", kind => { if (_cityDir != null) _cityDir.SetScope(CityScope.KindOf(kind)); });
+            // City mode V7 plan options
+            Trigger<string>("cityDensity", id => { if (_cityDir != null) _cityDir.SetDensity(id); });
+            Trigger<string>("cityStyle", id => { if (_cityDir != null) _cityDir.SetStyle(id); });
+            Trigger<double>("citySeed", seed => { if (_cityDir != null) _cityDir.SetSeed(seed); });
+            Trigger<bool>("cityServices", on => { if (_cityDir != null) _cityDir.SetServices(on); });
+            Trigger<bool>("cityParks", on => { if (_cityDir != null) _cityDir.SetParks(on); });
             Trigger("cityPlan", () => { if (_cityDir != null) _cityDir.StartPlanning(); });
             Trigger("cityPlanCancel", () => { if (_cityDir != null) _cityDir.CancelPlanning(); });
             Trigger("cityStart", () => { if (_cityDir != null) _cityDir.StartJob(); });

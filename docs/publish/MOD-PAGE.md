@@ -36,17 +36,42 @@ It only uses the game's own assets, so no asset packs are needed.
 - Nature: wetlands, reserves, lookout hills, hiking trails, campgrounds
 - Farms and Sports: farmsteads, animal parks, sports parks, golf, a skate spot
 
+**City mode**
+
+The City button in the panel plans and builds a whole city for you, on one tile, 2 x 2 tiles, a region, or the whole
+14.3 km map. On the whole map the city is a grid of towns (a main town and satellite towns) joined by collector
+connectors to the map's road outside connections.
+
+- The plan shows the road skeleton, blocks and their land use, water pumps / sewage outlets / power plants on reserved
+  blocks, city services (fire, police, health, schools, garbage, deathcare, parks), and parks and squares. You see the
+  map preview and every number before anything is built.
+- Options (V7): density (sparse / balanced / dense), city style (match the city theme, balanced, compact, garden), a
+  variation seed, and switches for city services and parks.
+- Building starts the sandbox (all unlocked, unlimited money, all map tiles), pauses the game and builds chunk by
+  chunk with live progress, a failure list and a cancel button that keeps what is already built. The previous game
+  speed comes back afterwards and the vanilla simulation grows the city.
+- A help card in the panel explains the scopes, plan colours, options, building and growing.
+
 Most types have a few styles. Settings are under Options > Placemaker.
 
 **Early version**
 
 Roads, parking and parks are the most finished. Shops and squares still need work. Known issues:
 
+- City mode on steep maps can leave some connector roads or a town far from water out of the game's water / sewage
+  network (the plan reports unmet utility sites honestly); a town without a shoreline cannot site a sewage outlet.
+- Parks and squares in City mode use the existing recipe composer and can cause a short frame pause (~0.4 s) per
+  amenity chunk.
+- On very steep maps some roads show "net sag" / "net course off its plan" log warnings (the game re-fits them to the
+  terrain; they still build and connect).
 - The strict grid and superblock road presets build nothing yet
-- Big builds can freeze the game for a second or two
 - Shops in plazas and market squares face the city street
 
 If something looks wrong, please report it with a screenshot and your Placemaker.log (in the game's Logs folder).
+
+City mode's whole-map plan and build have been checked on all 14 built-in maps (Archipelago, Barrier Island, Coast,
+Corral Riches, Delta, Fjords, Highlands, Lakeland, Mountain Village, Plains, River Valley, San Francisco, Sunshine
+Peninsula, Tampere): every map plans and builds to 100% with no failed chunks or errors.
 
 **Credits**
 
@@ -54,6 +79,9 @@ Inspired by ParkingLotTool (KruemelGames), ParkManager (tomkpunkt) and Grid Road
 Andreas Pardeike (MIT). Licensed GPL-3.0.
 
 ## Changelog (shown in its own panel)
+
+1.0.0 (V7): City mode polished — density / style / seed / services / parks options, help card, complete progress page
+with failure list and cancel, completion overview, frame-budgeted capture and building; checked on every built-in map.
 
 0.1.0: first public version
 

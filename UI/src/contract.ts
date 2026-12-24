@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 29;
+export const PROTOCOL = 30;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -500,6 +500,17 @@ export type CityStage = "idle" | "planning" | "planned" | "building" | "done" | 
 export type CityScopeKind = "tile" | "two" | "region" | "map";
 export type CityChunkPhase = "waiting" | "building" | "done" | "failed" | "cancelled";
 
+export type CityDensity = "sparse" | "balanced" | "dense";
+export type CityStyle = "auto" | "balanced" | "compact" | "garden";
+
+export interface CityOptionsView {
+  density: CityDensity;
+  style: CityStyle;          // auto = follow the city theme (European -> compact, otherwise balanced)
+  seed: number;              // 0 = default; other values vary reserved/industrial blocks and amenity recipes
+  services: boolean;         // city services on/off
+  parks: boolean;            // parks service + amenity blocks (squares / parks / parking) on/off
+}
+
 export interface CityScopeView {
   kind: CityScopeKind;
   sizeM: number;             // side of the scope, metres (600 / 1200 / 1800 / 14336)
@@ -566,6 +577,12 @@ export interface CityPlanView {
   cells: number;             // skippedWater + skippedSteep + skippedObstacle + skippedIsolated + skippedHighway
   ms: number;                // planning time of this layout
   center?: [number, number];
+  density?: CityDensity;     // (V7) options the plan was made with
+  style?: CityStyle;
+  seed?: number;
+  services?: boolean;
+  parks?: boolean;
+  theme?: string;            // (V7) city theme name at planning time
 }
 
 export interface CityZoneMixView {
@@ -605,6 +622,7 @@ export interface CityCurrentView {
   index: number;
   id: string;
   progress: number;          // 0..1 inside the current chunk
+  task?: "roads" | "buildings" | "amenities"; // (V7) current sub-step of the chunk
 }
 
 export interface CityFailureView {
@@ -640,6 +658,7 @@ export interface CityState {
   view: boolean;             // the player asked for the city page (or a job opened it)
   stage: CityStage;
   scope: CityScopeView;      // currently selected scope
+  options?: CityOptionsView; // (V7) selected plan options
   planning?: CityPlanningView;
   plan?: CityPlanView;       // reviewed plan (planned / building / done / cancelled / failed)
   build?: CityBuildView;     // build progress and result (building / done / cancelled / failed)
@@ -730,7 +749,12 @@ export const Triggers = {
   hoverAudit: "hoverAudit",                 // (reasonId: string)
   // City mode (V2, PROTOCOL 25)
   cityView: "cityView",                     // (open: boolean) — show / hide the city page (back to the area tool)
-  cityScope: "cityScope",                   // (kind: "tile" | "region" | "map") — choose the scope, clears a reviewed plan
+  cityScope: "cityScope",                   // (kind: "tile" | "two" | "region" | "map") — choose the scope, clears a reviewed plan
+  cityDensity: "cityDensity",               // (density: CityDensity) — V7
+  cityStyle: "cityStyle",                   // (style: CityStyle) — V7
+  citySeed: "citySeed",                     // (seed: number) — V7
+  cityServices: "cityServices",             // (on: boolean) — V7
+  cityParks: "cityParks",                   // (on: boolean) — V7
   cityPlan: "cityPlan",                     // () — plan the selected scope (latest request wins; allowed while planning)
   cityPlanCancel: "cityPlanCancel",         // () — cancel the running plan
   cityStart: "cityStart",                   // () — build the reviewed plan (chunks, paused game)

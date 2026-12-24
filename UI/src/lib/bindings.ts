@@ -11,6 +11,7 @@ import {
     AssetLists, Catalog, DesignState, FeatureFit, GROUP, ManagedGroup, Stage, StepView, Summary, ToolState, Triggers, Values,
     AreaMode, BrushShape, SettingValue, BrushRules, BucketWalls, LocText, NetLegendEntry, ResolvedAsset, LegendEntry,
     CityState, CityStage, CityScopeKind, CityScopeView, CityPlanningView, CityPlanView, CityBuildView, CityChunkPhase,
+    CityOptionsView, CityDensity, CityStyle,
 } from "../contract";
 
 const LOG = "[Placemaker]";
@@ -315,6 +316,16 @@ export function normalizeCity(raw: unknown): CityState {
         sizeM: Number(sc.sizeM) || (scopeKind === "map" ? 14336 : scopeKind === "region" ? 1800 : scopeKind === "two" ? 1200 : 600),
         center: normPoint(sc.center),
     };
+    const op = isObj(v.options) ? v.options : {};
+    const density: CityDensity = op.density === "sparse" || op.density === "dense" ? op.density : "balanced";
+    const style: CityStyle = op.style === "auto" || op.style === "compact" || op.style === "garden" ? op.style : "balanced";
+    const options: CityOptionsView = {
+        density,
+        style,
+        seed: Math.max(0, Math.round(Number(op.seed) || 0)),
+        services: op.services !== false,
+        parks: op.parks !== false,
+    };
     let planning: CityPlanningView | undefined;
     if (isObj(v.planning))
         planning = {
@@ -381,6 +392,12 @@ export function normalizeCity(raw: unknown): CityState {
             cells: Number(p.cells) || 0,
             ms: Number(p.ms) || 0,
             center: normPoint(p.center),
+            density: p.density === "sparse" || p.density === "dense" ? (p.density as CityDensity) : p.density === "balanced" ? "balanced" : undefined,
+            style: p.style === "auto" || p.style === "balanced" || p.style === "compact" || p.style === "garden" ? (p.style as CityStyle) : undefined,
+            seed: typeof p.seed === "number" ? p.seed : undefined,
+            services: typeof p.services === "boolean" ? p.services : undefined,
+            parks: typeof p.parks === "boolean" ? p.parks : undefined,
+            theme: typeof p.theme === "string" ? p.theme : undefined,
         };
     }
     let build: CityBuildView | undefined;
@@ -397,7 +414,12 @@ export function normalizeCity(raw: unknown): CityState {
             etaSeconds: typeof b.etaSeconds === "number" && isFinite(b.etaSeconds) ? b.etaSeconds : undefined,
             current:
                 cur && typeof cur.id === "string"
-                    ? { index: Number(cur.index) || 0, id: String(cur.id), progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)) }
+                    ? {
+                          index: Number(cur.index) || 0,
+                          id: String(cur.id),
+                          progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)),
+                          task: cur.task === "roads" || cur.task === "buildings" || cur.task === "amenities" ? cur.task : undefined,
+                      }
                     : undefined,
             categories: arr<any>(b.categories)
                 .filter((c) => isObj(c) && typeof c.id === "string")
@@ -440,6 +462,7 @@ export function normalizeCity(raw: unknown): CityState {
         view: v.view === true,
         stage: CITY_STAGES.includes(v.stage) ? (v.stage as CityStage) : "idle",
         scope,
+        options,
         planning,
         plan,
         build,
@@ -553,6 +576,12 @@ export const act = {
     setCityView: (open: boolean) => fire(Triggers.cityView, open),
     /** City mode: choose the scope (clears a reviewed plan when changed). */
     setCityScope: (kind: CityScopeKind) => fire(Triggers.cityScope, kind),
+    /** City mode V7: plan options (clear a reviewed plan when changed). */
+    setCityDensity: (density: CityDensity) => fire(Triggers.cityDensity, density),
+    setCityStyle: (style: CityStyle) => fire(Triggers.cityStyle, style),
+    setCitySeed: (seed: number) => fire(Triggers.citySeed, seed),
+    setCityServices: (on: boolean) => fire(Triggers.cityServices, on),
+    setCityParks: (on: boolean) => fire(Triggers.cityParks, on),
     /** City mode: plan the selected scope (latest request wins). */
     cityPlan: () => fire(Triggers.cityPlan),
     /** City mode: cancel the running plan. */

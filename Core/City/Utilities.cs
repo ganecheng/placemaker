@@ -253,14 +253,16 @@ namespace Placemaker.Core.City
 
             // 2a. a lot on a reserved block along a kept road of service region `comp` (groundwater pump / power plant).
             //     water: deepest groundwater; otherwise flattest ground. Ties keep the first candidate.
-            CityUtilityBuilding TryPlaceBlock(CityUtilitySpec spec, bool preferGroundwater, int comp)
+            CityUtilityBuilding TryPlaceBlock(CityUtilitySpec spec, bool preferGroundwater, int comp, List<CityBlock> pool = null)
             {
-                if (spec == null || spec.Capacity <= 0 || reserved.Count == 0) return null;
+                if (spec == null || spec.Capacity <= 0) return null;
+                var search = pool ?? reserved;
+                if (search.Count == 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
                 CityUtilityBuilding best = null;
                 float bestScore = float.MaxValue;
                 bool done = false;
-                foreach (var b in reserved)
+                foreach (var b in search)
                 {
                     if (done) break;
                     float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
@@ -328,7 +330,7 @@ namespace Placemaker.Core.City
                                     hmax = Math.Max(hmax, h);
                                 }
                             float range = hmax - hmin;
-                            if (range > math.max(0.8f, settings.UtilityMaxGrade * math.max(W, D))) continue;
+                            if (range > math.max(0.8f, settings.UtilityMaxGrade * 1.6f * math.max(W, D))) continue;
                             float score = preferGroundwater ? (1f - math.clamp(gw / gwFull, 0f, 1f)) * 1000000f + range : range;
                             if (best != null && score >= bestScore - 1e-5f) continue;
                             bestScore = score;
@@ -519,6 +521,75 @@ namespace Placemaker.Core.City
                     }
                 }
 
+                // (V7) free roads of this region (shoreline access roads and connectors): scan their sides as well,
+                // so a region without a grid road at the water still gets a surface pump / sewage outlet
+                foreach (var e in layout.Roads)
+                {
+                    if (done) break;
+                    if (e.Class == CityRoadClass.Highway || e.GridKind >= 0) continue;
+                    if (e.Index < 0 || e.Index >= compOfEdge.Length || compOfEdge[e.Index] != comp) continue;
+                    float2 dir = new float2(e.D.x - e.A.x, e.D.z - e.A.z);
+                    float len = math.length(dir);
+                    if (len < 8f) continue;
+                    float2 tan = dir / len;
+                    float2 nrm = new float2(tan.y, -tan.x);
+                    float hw = settings.WidthOf(e.Class) * 0.5f;
+                    float lo = margin + W * 0.5f;
+                    float hi = len - margin - W * 0.5f;
+                    if (hi <= lo) continue;
+                    for (int side = 0; side < 2 && !done; side++)
+                    {
+                        float sgn = side == 0 ? 1f : -1f;
+                        float2 outward = nrm * sgn;
+                        float yaw = math.atan2(-outward.x, -outward.y);
+                        for (float at = hi; at >= lo - 1e-3f && !done; at -= LotCell)
+                        {
+                            float2 rp = new float2(e.A.x, e.A.z) + tan * at;
+                            for (int di = 0; di <= 13 && !done; di++)
+                            {
+                                float delta = 0.5f + di * 0.5f;
+                                if (delta > settings.UtilityShoreOffsetMax + 1e-3f) continue;
+                                float2 front = rp + outward * (hw + delta);
+                                bool ok = true;
+                                float backSum = 0f;
+                                for (int s = 0; s < 9 && ok; s++)
+                                {
+                                    float t = 0.05f + 0.9f * s / 8f;
+                                    float off = math.lerp(-(W * 0.5f - 0.05f), W * 0.5f - 0.05f, t);
+                                    float2 fp = front + tan * off;
+                                    if (site.WaterAt(fp) >= FrontDry) { ok = false; break; }
+                                    float d2 = site.WaterAt(fp + outward * D);
+                                    // surface pumps need real depth; a sewage outlet only has to sit at the water's
+                                    // edge (its pipe is its marker subnet) — shallow lakes are fine
+                                    if (d2 < (isPump ? minShore : 0.05f)) { ok = false; break; }
+                                    backSum += d2;
+                                }
+                                if (!ok) continue;
+                                float2 back = front + outward * D;
+                                float2 ctr = (front + back) * 0.5f;
+                                float hx = math.abs(tan.x) * W * 0.5f + math.abs(outward.x) * D * 0.5f;
+                                float hz = math.abs(tan.y) * W * 0.5f + math.abs(outward.y) * D * 0.5f;
+                                float rx0 = ctr.x - hx, rx1 = ctr.x + hx, rz0 = ctr.y - hz, rz1 = ctr.y + hz;
+                                if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+                                float depth = backSum / 9f;
+                                int yld = isPump ? ShoreYield(spec, back.x, back.y, yaw, depth) : spec.Capacity;
+                                float score = isPump ? yld : 0f;
+                                if (best != null && score <= bestScore + 1e-5f) continue;
+                                bestScore = score;
+                                best = new CityUtilityBuilding
+                                {
+                                    Kind = spec.Kind, Prefab = spec.Prefab,
+                                    Position = new float3(back.x, site.HeightAt(back), back.y), Yaw = yaw,
+                                    Block = -1, Side = side == 0 ? 3 : 2, Chunk = e.Chunk, Shoreline = true,
+                                    Capacity = spec.Capacity, Yield = yld, Groundwater = 0f, HeightRange = 0f,
+                                    Min = new float2(rx0, rz0), Max = new float2(rx1, rz1),
+                                };
+                                done = true;
+                            }
+                        }
+                    }
+                }
+
                 if (best != null)
                 {
                     placed.Add(best);
@@ -548,6 +619,9 @@ namespace Placemaker.Core.City
                     while (count < MaxPerKind && (count < pNeed || cap + 1e-3f < pDem))
                     {
                         var b = TryPlaceBlock(settings.UtilityPower, false, comp);
+                        // V7 fallback: a demand region without a usable reserved block still gets a plant on any
+                        // free block along its roads (occupies part of one block, better than a district without power).
+                        if (b == null) b = TryPlaceBlock(settings.UtilityPower, false, comp, layout.Blocks);
                         if (b == null) break;
                         cap += b.Yield;
                         count++;
@@ -561,6 +635,9 @@ namespace Placemaker.Core.City
                     while (count < MaxPerKind && (count < wNeed || cap + 1e-3f < wDem))
                     {
                         var b = TryPlaceBlock(settings.UtilityWater, true, comp);      // groundwater pump on a reserved block
+                        // V7: before falling back to a shoreline-outfall road (whose pipe connection is less certain),
+                        // a groundwater pump on any free block of the region is preferred (normal grid road).
+                        if (b == null) b = TryPlaceBlock(settings.UtilityWater, true, comp, layout.Blocks);
                         if (b == null) b = TryPlaceShore(settings.UtilityWaterSurface, true, comp);   // surface pump at a shoreline
                         if (b == null) break;
                         cap += b.Yield;

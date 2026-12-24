@@ -38,6 +38,7 @@ namespace Placemaker.Game.City
         /// <summary>0 heights, 1 water, 2 groundwater, 3 nets, 4 obstacles, 5 gates, 6 done.</summary>
         public int Phase;
         public int Row;
+        public int Col;
         public int Box;
         public float Progress;
         public double SiteMs;
@@ -100,7 +101,7 @@ namespace Placemaker.Game.City
             return new CityCaptureJob
             {
                 Scope = scope, Site = site, RectMin = rect.Min, RectMax = rect.Max, Cell = cell,
-                Phase = 0, Row = 0, Box = 0, Progress = 0f, StartedAt = t0,
+                Phase = 0, Row = 0, Col = 0, Box = 0, Progress = 0f, StartedAt = t0,
             };
         }
 
@@ -129,30 +130,34 @@ namespace Placemaker.Game.City
         private void StepHeights(CityCaptureJob job, Stopwatch sw, double budgetMs)
         {
             var site = job.Site;
+            const int slab = 64;
             try
             {
                 var heights = _terrain.GetHeightData();
                 do
                 {
                     float z = job.RectMin.y + job.Row * job.Cell;
-                    for (int i = 0; i < site.NX; i++)
+                    int end = Math.Min(site.NX, job.Col + slab);
+                    for (int i = job.Col; i < end; i++)
                         site.SetHeight(i, job.Row, TerrainUtils.SampleHeight(ref heights, new float3(job.RectMin.x + i * job.Cell, 0f, z)));
-                    job.Row++;
-                    job.Progress = 0.35f * job.Row / Math.Max(1, site.NZ);
+                    job.Col = end;
+                    if (job.Col >= site.NX) { job.Row++; job.Col = 0; }
+                    job.Progress = 0.35f * (float)((job.Row * (double)site.NX + job.Col) / ((double)site.NZ * site.NX));
                 } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
                 if (!job.HeightFailed) Mod.Log.Warn("Placemaker city: height capture failed: " + e.Message);
                 job.HeightFailed = true;
-                job.Row = site.NZ;
+                job.Row = site.NZ; job.Col = 0;
             }
-            if (job.Row >= site.NZ) { job.Phase = 1; job.Row = 0; job.Progress = 0.35f; }
+            if (job.Row >= site.NZ) { job.Phase = 1; job.Row = 0; job.Col = 0; job.Progress = 0.35f; }
         }
 
         private void StepWater(CityCaptureJob job, Stopwatch sw, double budgetMs)
         {
             var site = job.Site;
+            const int slab = 64;
             try
             {
                 var surfaces = _water.GetSurfacesData(out var deps);
@@ -160,24 +165,27 @@ namespace Placemaker.Game.City
                 do
                 {
                     float z = job.RectMin.y + job.Row * job.Cell;
-                    for (int i = 0; i < site.NX; i++)
+                    int end = Math.Min(site.NX, job.Col + slab);
+                    for (int i = job.Col; i < end; i++)
                         site.SetWater(i, job.Row, WaterUtils.SampleDepth(ref surfaces, new float3(job.RectMin.x + i * job.Cell, 0f, z)));
-                    job.Row++;
-                    job.Progress = 0.35f + 0.25f * job.Row / Math.Max(1, site.NZ);
+                    job.Col = end;
+                    if (job.Col >= site.NX) { job.Row++; job.Col = 0; }
+                    job.Progress = 0.35f + 0.25f * (float)((job.Row * (double)site.NX + job.Col) / ((double)site.NZ * site.NX));
                 } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
                 if (!job.WaterFailed) Mod.Log.Warn("Placemaker city: water capture failed (" + e.Message + "); assuming dry ground");
                 job.WaterFailed = true;
-                job.Row = site.NZ;
+                job.Row = site.NZ; job.Col = 0;
             }
-            if (job.Row >= site.NZ) { job.Phase = 2; job.Row = 0; job.Progress = 0.60f; }
+            if (job.Row >= site.NZ) { job.Phase = 2; job.Row = 0; job.Col = 0; job.Progress = 0.60f; }
         }
 
         private void StepGround(CityCaptureJob job, Stopwatch sw, double budgetMs)
         {
             var site = job.Site;
+            const int slab = 64;
             try
             {
                 var map = _ground.GetMap(true, out var gdeps);
@@ -185,7 +193,8 @@ namespace Placemaker.Game.City
                 do
                 {
                     float z = job.RectMin.y + job.Row * job.Cell;
-                    for (int i = 0; i < site.NX; i++)
+                    int end = Math.Min(site.NX, job.Col + slab);
+                    for (int i = job.Col; i < end; i++)
                     {
                         var gw = GroundWaterSystem.GetGroundWater(new float3(job.RectMin.x + i * job.Cell, 0f, z), map);
                         float amount = gw.m_Amount;
@@ -193,21 +202,22 @@ namespace Placemaker.Game.City
                         if (amount > job.MaxGroundwater) job.MaxGroundwater = amount;
                         if (amount > 500f) job.WetGroundwater++;
                     }
-                    job.Row++;
-                    job.Progress = 0.60f + 0.25f * job.Row / Math.Max(1, site.NZ);
+                    job.Col = end;
+                    if (job.Col >= site.NX) { job.Row++; job.Col = 0; }
+                    job.Progress = 0.60f + 0.25f * (float)((job.Row * (double)site.NX + job.Col) / ((double)site.NZ * site.NX));
                 } while (job.Row < site.NZ && sw.Elapsed.TotalMilliseconds < budgetMs);
             }
             catch (Exception e)
             {
                 if (!job.GroundFailed) Mod.Log.Warn("Placemaker city: groundwater capture failed (" + e.Message + "); assuming no groundwater");
                 job.GroundFailed = true;
-                job.Row = site.NZ;
+                job.Row = site.NZ; job.Col = 0;
             }
             if (job.Row >= site.NZ)
             {
                 if (!job.GroundFailed)
                     Mod.Log.Info($"Placemaker city: groundwater {site.NX}x{site.NZ}: max amount {job.MaxGroundwater:F0}, {job.WetGroundwater} nodes above 500 (of {site.NX * site.NZ})");
-                job.Phase = 3; job.Box = 0; job.Row = 0; job.Progress = 0.85f;
+                job.Phase = 3; job.Box = 0; job.Row = 0; job.Col = 0; job.Progress = 0.85f;
             }
         }
 
@@ -273,7 +283,7 @@ namespace Placemaker.Game.City
         // ───────────────────────── nets ─────────────────────────
 
         /// <summary>Ground nets intersecting the box (plain snapshot; call on the main thread).</summary>
-        public List<CitySiteNet> QueryNets(float2 min, float2 max, int cap)
+        public List<CitySiteNet> QueryNets(float2 min, float2 max, int cap, bool includeElevated = false)
         {
             var result = new List<CitySiteNet>();
             if (_netSearch == null) return result;
@@ -303,7 +313,7 @@ namespace Placemaker.Game.City
                             if ((data.m_Flags.m_General & (CompositionFlags.General.Elevated | CompositionFlags.General.Tunnel)) != 0) elevated = true;
                         }
                     }
-                    if (elevated) continue;
+                    if (elevated && !includeElevated) continue;
                     var prefab = _em.HasComponent<PrefabRef>(e) ? _em.GetComponentData<PrefabRef>(e).m_Prefab : Entity.Null;
                     bool isRoad = _em.HasComponent<Road>(e);
                     bool oneWay = false;
@@ -391,7 +401,7 @@ namespace Placemaker.Game.City
                 if (type != "Road") continue;
                 var tr = _em.GetComponentData<global::Game.Objects.Transform>(e);
                 float2 at = new float2(tr.m_Position.x, tr.m_Position.z);
-                var near = QueryNets(at - new float2(90f), at + new float2(90f), 300);
+                var near = QueryNets(at - new float2(90f), at + new float2(90f), 300, includeElevated: true);
                 long bestId = -1;
                 float2 bestPoint = at;
                 float bestDist = 60f;

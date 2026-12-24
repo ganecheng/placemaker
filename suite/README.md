@@ -331,6 +331,25 @@ person (recorded as `pan`), else the step says "not clickable". The game's own r
 what is hit (recorded `hit`, `hitEntity`, `hitOffM`), the cursor glides there, then clicks. Between steps the cursor
 is over the panel (no hover on the map).
 
+## City mode steps and sets
+
+City sets drive the real City mode panel: `city open` / `scope` / `options` / `plan` / `planwait` / `read` / `start` /
+`wait` / `cancel` (with optional `done`) / `back`. `city options` sets `density` (sparse / balanced / dense), `style`
+(auto / balanced / compact / garden), `seed`, `services` and `parks`; changing an option clears a reviewed plan.
+`city planwait` and `city wait` record `frameMs` (frames / max / avg / p95 / >16 ms / >50 ms) and `memoryMb`
+(managed / reserved) for the whole wait.
+
+- `city.json` (tile / region cancel / hills), `city-v5.json` (tile + 2×2 with lake), `city-grow.json`,
+  `city-map.json`, `city-map-grow.json`, `city-full.json` (whole map 1 800 s grow), `city-options.json` (V7 options
+  and overview), `city-maps.json` (whole-map check used for every built-in map).
+
+```powershell
+# one built-in map (map names are the display names in Cities2_Data/Content/Game/Maps)
+powershell -File tools/suite/Run-Suite.ps1 -Set city-maps -Direct -Opt "world=map:Plains" -ResultsRoot .forensics\suite\runs
+# V7 options / help / completion overview check
+powershell -File tools/suite/Run-Suite.ps1 -Set city-options -Direct -ResultsRoot .forensics\suite\runs
+```
+
 ## The grid
 
 Blocks are 150 m (x) by 140 m (z) between road centre lines, named `B<i>-<j>` (i west→east, j south→north). Vertical

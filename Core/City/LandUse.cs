@@ -97,11 +97,12 @@ namespace Placemaker.Core.City
             }
         }
 
-        private static int Hash(int row, int col)
+        private static int Hash(int row, int col, uint seed = 0)
         {
             unchecked
             {
                 uint h = (uint)(row * 374761393 + col * 668265263);
+                if (seed != 0) h ^= seed * 2654435761u;
                 h = (h ^ (h >> 13)) * 1274126177u;
                 return (int)((h ^ (h >> 16)) & 0x7fffffff);
             }
@@ -197,17 +198,18 @@ namespace Placemaker.Core.City
                     float maxD = math.max(1f, townMax[ti]);
                     float t = 1f - blockDist[k] / maxD;
                     bool edge = math.abs(b.Row - tw.Row) == tw.Radius || math.abs(b.Col - tw.Col) == tw.Radius;
-                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
-                    bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
+                    int reserveMod = math.max(2, settings.ReserveMod);
+                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col, settings.Seed) % 4 == 0));
+                    bool reserved = !industrial && Hash(b.Row, b.Col + 12, settings.Seed) % reserveMod == 0;
                     if (industrial) cls[k] = CityLandClass.Industrial;
                     else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
                     else if (tw.Main)
                     {
-                        if (t >= 0.75f) cls[k] = CityLandClass.Core;
-                        else if (t >= 0.45f) cls[k] = CityLandClass.Inner;
+                        if (t >= settings.CoreThreshold) cls[k] = CityLandClass.Core;
+                        else if (t >= settings.InnerThreshold) cls[k] = CityLandClass.Inner;
                         else cls[k] = CityLandClass.Outer;
                     }
-                    else cls[k] = t >= 0.80f ? CityLandClass.Inner : CityLandClass.Outer;
+                    else cls[k] = t >= settings.SatelliteInnerThreshold ? CityLandClass.Inner : CityLandClass.Outer;
                 }
                 core = towns[0].Center;
             }
@@ -227,14 +229,15 @@ namespace Placemaker.Core.City
                     var b = blocks[k];
                     float t = maxDist > 1f ? 1f - dist[k] / maxDist : 1f;
                     bool edge = b.Row == 0 || b.Col == 0 || b.Row == n - 1 || b.Col == n - 1;
-                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col) % 4 == 0));
+                    int reserveMod = math.max(2, settings.ReserveMod);
+                    bool industrial = t < 0.70f && (NearHighway(layout.Roads, b.Center, industrialRange) || (edge && Hash(b.Row, b.Col, settings.Seed) % 4 == 0));
                     // (V5) 1/4 of the non-industrial blocks are reserved for the city services and amenity recipes
-                    // (was 1/9 in V3; a town needs blocks for fire/police/health/schools/garbage/deathcare/park + parks).
-                    bool reserved = !industrial && Hash(b.Row, b.Col + 12) % 4 == 0;
+                    // (was 1/9 in V3; Garden style uses 1/3, V7).
+                    bool reserved = !industrial && Hash(b.Row, b.Col + 12, settings.Seed) % reserveMod == 0;
                     if (industrial) cls[k] = CityLandClass.Industrial;
                     else if (reserved) { cls[k] = CityLandClass.Reserved; lu.ReservedBlocks++; }
-                    else if (t >= 0.75f) cls[k] = CityLandClass.Core;
-                    else if (t >= 0.45f) cls[k] = CityLandClass.Inner;
+                    else if (t >= settings.CoreThreshold) cls[k] = CityLandClass.Core;
+                    else if (t >= settings.InnerThreshold) cls[k] = CityLandClass.Inner;
                     else cls[k] = CityLandClass.Outer;
                 }
             }
