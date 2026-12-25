@@ -1,4 +1,4 @@
-// Placemaker — City mode: JSON snapshot for the UI (contract: UI/src/contract.ts, CityState, PROTOCOL 25).
+// Placemaker — City mode: JSON snapshot for the UI (contract: UI/src/contract.ts, CityState, protocol 31).
 //
 // Pure: the director fills a CityUiInput (view, stage, selected scope, planning progress, plan
 // summary, build progress, sandbox flags, message) and this turns it into the binding string.
@@ -137,6 +137,22 @@ namespace Placemaker.Core.City
                 .Set("towns", st.Towns)
                 .Set("connectors", st.Connectors)
                 .Set("skippedRural", st.SkippedRural)
+                .Set("edgeMarginM", Round(st.EdgeMarginM, 0))
+                .Set("skippedMargin", st.SkippedMargin)
+                .Set("railPresent", st.RailPresent)
+                .Set("railLinked", st.RailLinked)
+                .Set("railLinkM", Round(st.RailLinkM, 0))
+                .Set("railStationX", Round(st.RailStationX, 0))
+                .Set("railStationY", Round(st.RailStationY, 0))
+                .Set("powerPresent", st.PowerPresent)
+                .Set("powerLinked", st.PowerLinked)
+                .Set("powerLinkM", Round(st.PowerLinkM, 0))
+                .Set("powerStationX", Round(st.PowerStationX, 0))
+                .Set("powerStationY", Round(st.PowerStationY, 0))
+                .Set("externalBuildings", st.ExternalBuildings)
+                .Set("externalNets", st.ExternalNets)
+                .Set("validationOverlaps", st.ValidationOverlaps)
+                .Set("validationInvalidShapes", st.ValidationInvalidShapes)
                 .Set("skippedWater", st.SkippedWater)
                 .Set("skippedSteep", st.SkippedSteep)
                 .Set("skippedObstacle", st.SkippedObstacle)
@@ -170,7 +186,9 @@ namespace Placemaker.Core.City
                 .Set("serviceItemsPlanned", c.ServiceItemsPlanned)
                 .Set("serviceItemsBuilt", c.ServiceItemsBuilt)
                 .Set("amenityItemsPlanned", c.AmenityItemsPlanned)
-                .Set("amenityItemsBuilt", c.AmenityItemsBuilt);
+                .Set("amenityItemsBuilt", c.AmenityItemsBuilt)
+                .Set("externalItemsPlanned", c.ExternalItemsPlanned)
+                .Set("externalItemsBuilt", c.ExternalItemsBuilt);
             if (c.GroupId > 0) o.Set("groupId", c.GroupId);
             if (c.Seconds > 0) o.Set("seconds", Round(c.Seconds, 2));
             if (!string.IsNullOrEmpty(c.ErrorKey)) o.Set("error", new LocText(c.ErrorKey, c.ErrorArgs).ToJson());
@@ -210,6 +228,7 @@ namespace Placemaker.Core.City
                     plan.Set("seed", s.PlanOptions.Seed);
                     plan.Set("services", s.PlanOptions.Services);
                     plan.Set("parks", s.PlanOptions.Parks);
+                    plan.Set("edgeMarginM", s.PlanOptions.EdgeMarginM);
                 }
                 if (!string.IsNullOrEmpty(s.PlanTheme)) plan.Set("theme", s.PlanTheme);
                 o.Set("plan", plan);
@@ -221,7 +240,8 @@ namespace Placemaker.Core.City
                 .Set("style", CityPlanOptions.StyleId(opt.Style))
                 .Set("seed", opt.Seed)
                 .Set("services", opt.Services)
-                .Set("parks", opt.Parks));
+                .Set("parks", opt.Parks)
+                .Set("edgeMarginM", opt.EdgeMarginM));
 
             if (s.Progress != null)
             {

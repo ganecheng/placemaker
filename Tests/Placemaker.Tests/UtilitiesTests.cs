@@ -22,7 +22,7 @@ namespace Placemaker.Tests
             return site;
         }
 
-        /// <summary>Flat tile with a lake east of x = center.x + 20 (a 80 m wide water strip from +28 to the edge).</summary>
+        /// <summary>Flat tile with a lake over the easternmost grid cell (water from x = 200 to the edge).</summary>
         private static CitySite LakeSite(float groundwater = 0f)
         {
             var site = FlatSite(float2.zero, 600f, 8f, groundwater);
@@ -32,7 +32,7 @@ namespace Placemaker.Tests
                 for (int i = 0; i < site.NX; i++)
                 {
                     float x = -300f + i * 8f;
-                    if (x >= 228f) site.SetWater(i, j, 1.2f);
+                    if (x >= 200f) site.SetWater(i, j, 1.2f);
                 }
             }
             return site;
@@ -142,12 +142,12 @@ namespace Placemaker.Tests
             Assert.True(st.UtilitySewageCapacity >= st.UtilityWaterDemand);
             Assert.Equal(200_000, st.UtilityPowerCapacity);
 
-            // the shoreline lots sit on the water side of grid road line x = 200 (tile column 5 is skipped water)
+            // the shoreline lots sit on the water side of the east grid road line x = 180 (tile column 5 is skipped water)
             Assert.All(layout.Utilities.Buildings.Where(b => b.Shoreline), b =>
             {
                 Assert.Equal(3, b.Side);
-                Assert.True(b.Min.x >= 200f + 8f + 0.5f - 1e-3f, "front must start at the road edge");
-                Assert.True(b.Max.x <= 300f + 1e-3f, "lot inside the scope");
+                Assert.True(b.Min.x >= 180f + 8f + 0.5f - 1e-3f, "front must start at the road edge");
+                Assert.True(b.Max.x <= 270f + 1e-3f, "lot inside the inner rectangle");
                 Assert.Equal(-math.PI * 0.5f, b.Yaw, 3);
             });
 
@@ -165,7 +165,7 @@ namespace Placemaker.Tests
             var deep = LakeSite();
             for (int j = 0; j < deep.NZ; j++)
                 for (int i = 0; i < deep.NX; i++)
-                    if (-300f + i * 8f >= 222f) deep.SetWater(i, j, 4.0f);
+                    if (-300f + i * 8f >= 210f) deep.SetWater(i, j, 4.0f);
             var a = Tile(shallow).Utilities.Buildings.Single(b => b.Kind == CityUtilityKind.Water);
             var b = Tile(deep).Utilities.Buildings.Single(b => b.Kind == CityUtilityKind.Water);
             Assert.True(b.Yield > a.Yield, $"deep {b.Yield} vs shallow {a.Yield}");
@@ -184,7 +184,7 @@ namespace Placemaker.Tests
                     for (int i = 0; i < site.NX; i++)
                     {
                         float x = -300f + i * 8f;
-                        if (x >= 228f) site.SetWater(i, j, math.clamp(0.3f + (x - 228f) * 0.1f, 0f, 4f));
+                        if (x >= 196f) site.SetWater(i, j, math.clamp(0.3f + (x - 196f) * 0.1f, 0f, 4f));
                     }
                 }
                 return site;

@@ -247,17 +247,24 @@ namespace Placemaker.Core.City
             u.Jobs = totalJobs;
 
             // reserved blocks (shared with Utilities, so keep their buildings as occupied rects)
+            var roadBlocked = External.BlockedBlocksByNonGridRoads(layout);
+            var blockRoads = External.RoadsNearBlocks(layout);
             var reserved = new List<CityBlock>();
+            var claimed = layout.External?.ClaimedBlocks;
             foreach (var b in blocks)
-                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved) reserved.Add(b);
+                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved && (claimed == null || !claimed.Contains(b.Index))
+                    && (b.Index >= roadBlocked.Length || !roadBlocked[b.Index])) reserved.Add(b);
             var placed = new List<(float2 Min, float2 Max)>();
             foreach (var ub in layout.Utilities.Buildings)
                 if (ub.Min.x <= ub.Max.x && ub.Min.y <= ub.Max.y) placed.Add((ub.Min, ub.Max));
+            foreach (var eb in layout.External?.Buildings ?? new List<CityExternalBuilding>())
+                if (eb.Min.x <= eb.Max.x && eb.Min.y <= eb.Max.y) placed.Add((eb.Min, eb.Max));
             float margin = settings.UtilityMargin;
             bool Overlaps(float rx0, float rz0, float rx1, float rz1)
             {
                 foreach (var pl in placed)
                     if (rx0 < pl.Max.x + margin && rx1 > pl.Min.x - margin && rz0 < pl.Max.y + margin && rz1 > pl.Min.y - margin) return true;
+                if (layout.External != null && layout.External.Blocked(new float2(rx0, rz0), new float2(rx1, rz1), margin)) return true;
                 return false;
             }
 
@@ -351,6 +358,8 @@ namespace Placemaker.Core.City
                             }
                             if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
                             if (Overlaps(rx0, rz0, rx1, rz1)) continue;
+                            if (b.Index >= 0 && b.Index < blockRoads.Length
+                                && External.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                             float hmin = float.MaxValue, hmax = float.MinValue;
                             for (int sz = 0; sz <= 2; sz++)
                                 for (int sx = 0; sx <= 2; sx++)
@@ -591,7 +600,7 @@ namespace Placemaker.Core.City
                 var freeByChunk = new List<CityBlock>[layout.Chunks.Count];
                 foreach (var b in reserved)
                 {
-                    if (usedBlocks.Contains(b.Index) || b.Chunk < 0 || b.Chunk >= freeByChunk.Length) continue;
+                    if (usedBlocks.Contains(b.Index) || (claimed != null && claimed.Contains(b.Index)) || b.Chunk < 0 || b.Chunk >= freeByChunk.Length) continue;
                     if (freeByChunk[b.Chunk] == null) freeByChunk[b.Chunk] = new List<CityBlock>();
                     freeByChunk[b.Chunk].Add(b);
                 }

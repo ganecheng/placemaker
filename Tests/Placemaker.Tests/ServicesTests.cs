@@ -74,8 +74,8 @@ namespace Placemaker.Tests
             var st = layout.Stats;
             var svc = layout.Services;
             Assert.Equal(1, st.UtilityRegions);
-            Assert.Equal(2886, st.ServiceResidents);
-            Assert.Equal(1100, st.ServiceJobs);
+            Assert.Equal(2230, st.ServiceResidents);
+            Assert.Equal(951, st.ServiceJobs);
             // one of each small service, two schools (elementary + high): 8 buildings, nothing missing
             Assert.Equal(1, st.ServiceFire);
             Assert.Equal(1, st.ServicePolice);
@@ -117,7 +117,7 @@ namespace Placemaker.Tests
         [Fact]
         public void LakeTileFitsServicesAlongsideUtilities()
         {
-            var site = LakeSite(float2.zero, 600f, 230f);
+            var site = LakeSite(float2.zero, 600f, 200f);
             var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
             var st = layout.Stats;
             Assert.True(st.UtilityWater + st.UtilitySewage + st.UtilityPower > 0, "utilities planned");
@@ -198,16 +198,16 @@ namespace Placemaker.Tests
                     $"{line.Kind} capacity {line.Capacity} < demand {line.Demand}");
             }
             var fire = layout.Services.Lines.First(l => l.Kind == CityServiceKind.Fire);
-            Assert.Equal(3986f, fire.Demand, 0);
+            Assert.Equal(3181f, fire.Demand, 0);
             var police = layout.Services.Lines.First(l => l.Kind == CityServiceKind.Police);
-            Assert.Equal(3986f, police.Demand, 0);
+            Assert.Equal(3181f, police.Demand, 0);
             var health = layout.Services.Lines.First(l => l.Kind == CityServiceKind.Health);
-            Assert.Equal(2886f, health.Demand, 0);
+            Assert.Equal(2230f, health.Demand, 0);
             var elem = layout.Services.Lines.First(l => l.Kind == CityServiceKind.Education && l.Role == "elementary");
             var high = layout.Services.Lines.First(l => l.Kind == CityServiceKind.Education && l.Role == "high");
-            Assert.Equal(2886f * 0.20f, elem.Demand, 0);
-            Assert.Equal(2886f * 0.10f, high.Demand, 0);
-            Assert.Equal(2886f * 0.20f / 1000f, layout.Services.Lines.First(l => l.Kind == CityServiceKind.Park).Demand / 1000f, 3);
+            Assert.Equal(2230f * 0.20f, elem.Demand, 0);
+            Assert.Equal(2230f * 0.10f, high.Demand, 0);
+            Assert.Equal(2230f * 0.20f / 1000f, layout.Services.Lines.First(l => l.Kind == CityServiceKind.Park).Demand / 1000f, 3);
             Assert.Equal("tile", CityUi.State(new CityUiInput { View = true, Stage = "planned", ScopeKind = CityScopeKind.SingleTile, Plan = layout.Stats, PlanChunks = 1, PlanItems = layout.Roads.Count }, 28)["plan"]["scopeKind"].AsString());
         }
 

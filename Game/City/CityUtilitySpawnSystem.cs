@@ -50,6 +50,8 @@ namespace Placemaker.Game.City
             public int Chunk;
             /// <summary>(V5) A city service building (fire / police / health / school / garbage / deathcare / park).</summary>
             public bool Service;
+            /// <summary>(V8) An outside-link building (train station / transformer station).</summary>
+            public bool External;
             /// <summary>Log label (utility kind or service prefab name).</summary>
             public string Label;
         }
@@ -203,7 +205,7 @@ namespace Placemaker.Game.City
             return _seed;
         }
 
-        private string What(Item it) => it.Req.Service ? "service" : "utility";
+        private string What(Item it) => it.Req.External ? "external building" : it.Req.Service ? "service" : "utility";
 
         /// <summary>Emit the root definition and all of its marker sub-nets in one frame (atomic for GenerateObjectsSystem).</summary>
         private void EmitBuilding(Item it)

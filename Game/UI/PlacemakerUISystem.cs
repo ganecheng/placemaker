@@ -127,6 +127,7 @@ namespace Placemaker.Game.UI
             Trigger<double>("citySeed", seed => { if (_cityDir != null) _cityDir.SetSeed(seed); });
             Trigger<bool>("cityServices", on => { if (_cityDir != null) _cityDir.SetServices(on); });
             Trigger<bool>("cityParks", on => { if (_cityDir != null) _cityDir.SetParks(on); });
+            Trigger<double>("cityEdgeMargin", m => { if (_cityDir != null) _cityDir.SetEdgeMargin(m); });
             Trigger("cityPlan", () => { if (_cityDir != null) _cityDir.StartPlanning(); });
             Trigger("cityPlanCancel", () => { if (_cityDir != null) _cityDir.CancelPlanning(); });
             Trigger("cityStart", () => { if (_cityDir != null) _cityDir.StartJob(); });

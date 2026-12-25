@@ -36,7 +36,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
     const build = city.build;
     const planning = city.planning;
     const scope = city.scope;
-    const opts: CityOptionsView = city.options ?? { density: "balanced", style: "balanced", seed: 0, services: true, parks: true };
+    const opts: CityOptionsView = city.options ?? { density: "balanced", style: "balanced", seed: 0, services: true, parks: true, edgeMarginM: 0 };
     const [helpOpen, setHelpOpen] = React.useState(false);
 
     const scopeLabel = (k: CityScopeKind): string =>
@@ -65,13 +65,15 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 : t("Placemaker.UI.City.Style.balanced", "Balanced");
 
     const taskLabel = (task: string | undefined): string =>
-        task === "buildings"
-            ? t("Placemaker.UI.City.Task.buildings", "utilities & services")
-            : task === "amenities"
-              ? t("Placemaker.UI.City.Task.amenities", "parks & squares")
-              : task === "roads"
-                ? t("Placemaker.UI.City.Task.roads", "roads & zoning")
-                : "";
+        task === "external"
+            ? t("Placemaker.UI.City.Task.external", "outside rail & power links")
+            : task === "buildings"
+              ? t("Placemaker.UI.City.Task.buildings", "utilities & services")
+              : task === "amenities"
+                ? t("Placemaker.UI.City.Task.amenities", "parks & squares")
+                : task === "roads"
+                  ? t("Placemaker.UI.City.Task.roads", "roads & zoning")
+                  : "";
 
     const km = (v: number): string => t("Placemaker.UI.City.KmValue", "{0} km", [dec(v)]);
 
@@ -180,8 +182,22 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     onChange={(v) => act.setCityParks(v === "on")}
                 />
             </div>
+            <div className={s.optRow}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.OptionMargin", "Edge margin (m)")}</span>
+                <input
+                    className={s.seedInput}
+                    data-testid="city-edge-margin"
+                    type="number"
+                    min={0}
+                    max={1500}
+                    step={10}
+                    value={opts.edgeMarginM}
+                    title={t("Placemaker.UI.City.OptionMarginTip", "Distance kept clear from the map / scope edge. 0 = scope default: whole map 500 m, region 100 m, 2 × 2 tiles 80 m, one tile 30 m.")}
+                    onChange={(e) => act.setCityEdgeMargin(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                />
+            </div>
             <div className={s.subRow}>
-                {t("Placemaker.UI.City.OptionsNote", "Changing an option clears a reviewed plan. Seed changes industrial / reserved blocks and the park / square mix; 0 = default.")}
+                {t("Placemaker.UI.City.OptionsNote", "Changing an option clears a reviewed plan. Seed changes industrial / reserved blocks and the park / square mix; edge margin 0 = scope default (whole map 500 m · region 100 m · 2 × 2 80 m · tile 30 m).")}
             </div>
         </div>
     );
@@ -205,7 +221,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     <div className={s.note}>{t("Placemaker.UI.City.HelpOptions", "3 · Options: density controls how much of each town is high density; city style changes town size / how many parks are kept (Match theme follows the city's theme: European -> compact); seed varies reserved / industrial blocks and the park / square mix; services and parks can be switched off for a roads-and-zones-only city.")}</div>
                     <div className={s.note}>{t("Placemaker.UI.City.HelpBuild", "4 · Build: the sandbox is switched on (all unlocked, unlimited money, all map tiles) and the game pauses. Chunks build one by one — roads and zoning, then utility / service buildings, then parks and squares. Progress shows every chunk and category; a failed chunk is isolated and listed; Cancel keeps the chunks already built and restores the game speed.")}</div>
                     <div className={s.note}>{t("Placemaker.UI.City.HelpGrow", "5 · Grow: after the build the game runs again and the vanilla simulation grows the city. Services and utilities need workers, so give the city time and keep water / power / sewage in mind.")}</div>
-                    <div className={s.note}>{t("Placemaker.UI.City.HelpLimits", "Known limits: on steep maps some connector roads or shoreline outlets may not merge into the city's water / sewage network; parks and squares are built with the existing recipe composer and can cause a short frame pause. The city preview and the built result are both reported honestly.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpLimits", "Edge margin, outside rail and outside power: V8 keeps normal roads, blocks and buildings away from the map / scope border; only dedicated links reach the outside road, train and high-voltage connections. A planning check reports overlaps / invalid shapes (0 / 0 required). Known limits: on steep maps a connector road, shoreline outlet or outside link may not merge into the city network; parks and squares can cause a short frame pause. The city preview and the built result are both reported honestly.")}</div>
                 </>
             ) : null}
         </div>
@@ -238,13 +254,14 @@ export const CityStage = ({ city }: { city: CityState }) => {
                 : p.skippedAreaM2 >= 1e4
                   ? t("Placemaker.UI.City.AreaHa", "{0} ha", [dec(p.skippedAreaM2 / 1e4, 1)])
                   : t("Placemaker.UI.City.AreaM2", "{0} m²", [num(p.skippedAreaM2)]);
-        return t("Placemaker.UI.City.PlanSkippedDetail", "water {0} · steep {1} · obstacle {2} · isolated {3} · highway {4} cells ({5})", [
+        return t("Placemaker.UI.City.PlanSkippedDetail", "margin {6} · water {0} · steep {1} · obstacle {2} · isolated {3} · highway {4} cells ({5})", [
             p.skippedWater,
             p.skippedSteep,
             p.skippedObstacle,
             p.skippedIsolated,
             p.skippedHighway,
             area,
+            p.skippedMargin ?? 0,
         ]);
     };
 
@@ -277,6 +294,14 @@ export const CityStage = ({ city }: { city: CityState }) => {
                         ]
                             .filter((x) => x.length > 0)
                             .join(" · ")}
+                    </span>
+                </div>
+            ) : null}
+            {typeof p.edgeMarginM === "number" && p.edgeMarginM > 0 ? (
+                <div className={s.row}>
+                    <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanMargin", "Edge margin")}</span>
+                    <span className={s.rowValue} data-testid="city-sum-margin">
+                        {t("Placemaker.UI.City.MarginValue", "{0} m · {1} margin cells skipped", [num(p.edgeMarginM), num(p.skippedMargin ?? 0)])}
                     </span>
                 </div>
             ) : null}
@@ -453,6 +478,43 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     </span>
                 )}
             </div>
+            {p.scopeKind === "map" ? (
+                <>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanRail", "Outside rail")}</span>
+                        {p.railPresent ? (
+                            <span className={classNames(s.rowValue, p.railLinked ? s.good : s.bad)} data-testid="city-sum-rail">
+                                {p.railLinked
+                                    ? t("Placemaker.UI.City.RailLinked", "{0} m track · station ({1}, {2})", [num(p.railLinkM ?? 0), num(p.railStationX ?? 0), num(p.railStationY ?? 0)])
+                                    : t("Placemaker.UI.City.RailFailed", "station / track could not be placed")}
+                            </span>
+                        ) : (
+                            <span className={s.rowValue} data-testid="city-sum-rail">{t("Placemaker.UI.City.RailNone", "no train connection on this map")}</span>
+                        )}
+                    </div>
+                    <div className={s.row}>
+                        <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanPowerLine", "Outside power line")}</span>
+                        {p.powerPresent ? (
+                            <span className={classNames(s.rowValue, p.powerLinked ? s.good : s.bad)} data-testid="city-sum-powerline">
+                                {p.powerLinked
+                                    ? t("Placemaker.UI.City.PowerLineLinked", "{0} m line · transformer ({1}, {2})", [num(p.powerLinkM ?? 0), num(p.powerStationX ?? 0), num(p.powerStationY ?? 0)])
+                                    : t("Placemaker.UI.City.PowerLineFailed", "transformer / line could not be placed")}
+                            </span>
+                        ) : (
+                            <span className={s.rowValue} data-testid="city-sum-powerline">{t("Placemaker.UI.City.PowerLineNone", "no power connection on this map")}</span>
+                        )}
+                    </div>
+                </>
+            ) : null}
+            <div className={s.row}>
+                <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanCheck", "Plan check")}</span>
+                <span
+                    className={classNames(s.rowValue, (p.validationOverlaps ?? 0) === 0 && (p.validationInvalidShapes ?? 0) === 0 ? s.good : s.bad)}
+                    data-testid="city-sum-check"
+                >
+                    {t("Placemaker.UI.City.CheckValue", "overlaps {0} · invalid shapes {1}", [num(p.validationOverlaps ?? 0), num(p.validationInvalidShapes ?? 0)])}
+                </span>
+            </div>
             <div className={s.row}>
                 <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanConnected", "Connected")}</span>
                 <span className={classNames(s.rowValue, p.connected ? s.good : s.bad)} data-testid="city-sum-connected">
@@ -510,7 +572,9 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     ? t("Placemaker.UI.City.Category.services", "City services")
                     : id === "amenities"
                       ? t("Placemaker.UI.City.Category.amenities", "Parks & squares")
-                      : id;
+                      : id === "external"
+                        ? t("Placemaker.UI.City.Category.external", "Outside links")
+                        : id;
 
     const catRows = (b: CityBuildView) =>
         b.categories.map((c) => (
@@ -562,6 +626,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
             <span className={s.blockInfo}>
                 {c.itemsPlanned > 0 ? t("Placemaker.UI.City.BlockItems", "{0} / {1}", [c.itemsBuilt, c.itemsPlanned]) : ""}
                 {c.zoneCellsPlanned > 0 ? " · " + c.zoneCellsBuilt + "/" + num(c.zoneCellsPlanned) + " " + t("Placemaker.UI.City.ZoneCellsUnit", "cells") : ""}
+                {c.externalItemsPlanned && c.externalItemsPlanned > 0 ? " · " + (c.externalItemsBuilt ?? 0) + "/" + c.externalItemsPlanned + " " + t("Placemaker.UI.City.ExternalItemsUnit", "links") : ""}
             </span>
             <span className={s.blockTime}>{c.seconds ? clock(c.seconds) : ""}</span>
         </div>
@@ -675,7 +740,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
 
             {stage === "idle" ? (
                 <>
-                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V7 options, whole-map towns and overview")}</div>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V8 edge margin, outside rail / power and overview")}</div>
                     <div className={s.text}>
                         {t(
                             "Placemaker.UI.City.SetupIntro",

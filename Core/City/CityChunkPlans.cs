@@ -38,6 +38,11 @@ namespace Placemaker.Core.City
         public int WaterItems, PowerItems;
         /// <summary>(V5) service building items ("services") and amenity blocks ("amenities") of this chunk.</summary>
         public int ServiceItems, AmenityItems;
+        /// <summary>(V8) synthetic last chunk for outside rail / power links: external buildings + link net pieces.</summary>
+        public bool IsExternal;
+        public CityExternalBuilding[] ExternalBuildings = Array.Empty<CityExternalBuilding>();
+        public CityExternalNet[] ExternalNets = Array.Empty<CityExternalNet>();
+        public int ExternalItems;
         public float RoadM;
     }
 
@@ -166,7 +171,65 @@ namespace Placemaker.Core.City
                 });
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);
             }
+
+            // (V8) synthetic final chunk: outside station / transformer + the dedicated rail / power link pieces.
+            var ext = layout.External;
+            if (ext != null && (ext.Buildings.Count > 0 || ext.Nets.Count > 0))
+            {
+                cancel.ThrowIfCancellationRequested();
+                var nets = ext.Nets.ToArray();
+                var blds = ext.Buildings.ToArray();
+                float2 mn = new float2(float.MaxValue), mx = new float2(float.MinValue);
+                foreach (var n in nets)
+                {
+                    mn = math.min(mn, math.min(n.A.xz, n.D.xz));
+                    mx = math.max(mx, math.max(n.A.xz, n.D.xz));
+                }
+                foreach (var b in blds)
+                {
+                    mn = math.min(mn, b.Min); mx = math.max(mx, b.Max);
+                    var tp = b.Position.xz; mn = math.min(mn, tp); mx = math.max(mx, tp);
+                }
+                if (mn.x > mx.x) { mn = mx = float2.zero; }
+                float pad = 12f;
+                result.Add(new CityChunkPlan
+                {
+                    Index = result.Count,
+                    Col = -1, Row = -1,
+                    Min = mn - new float2(pad), Max = mx + new float2(pad),
+                    Center = (mn + mx) * 0.5f,
+                    Plan = BuildExternalPlan(nets),
+                    IsExternal = true,
+                    ExternalBuildings = blds,
+                    ExternalNets = nets,
+                    ExternalItems = nets.Length + blds.Length,
+                    EdgeIndices = Array.Empty<int>(),
+                    Edges = Array.Empty<CityRoadEdge>(),
+                });
+            }
             return result;
+        }
+
+        private static ComposedPlan BuildExternalPlan(IReadOnlyList<CityExternalNet> nets)
+        {
+            var plan = new ComposedPlan();
+            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-external" };
+            if (nets != null)
+                foreach (var n in nets)
+                {
+                    area.Nets.Add(new PlannedNet
+                    {
+                        A = n.A, B = n.B, C = n.C, D = n.D,
+                        Role = NetRole.Street,
+                        Asset = new AssetRef(n.Asset, n.Fallbacks),
+                        Category = n.Category,
+                        FollowTerrain = true,
+                        StartAttach = n.StartAttach,
+                        EndAttach = n.EndAttach,
+                    });
+                }
+            plan.Layers.Add(area);
+            return plan;
         }
 
         /// <summary>Compose one chunk's road + zoning plan from the layout's edges and zoning quads.</summary>
@@ -201,6 +264,7 @@ namespace Placemaker.Core.City
         {
             if (layout == null || cp == null) return cp?.Plan;
             if (cp.Plan != null) return cp.Plan;
+            if (cp.IsExternal) { cp.Plan = BuildExternalPlan(cp.ExternalNets); return cp.Plan; }
             var quads = new List<CityZoneQuad>();
             if (layout.LandUse?.Quads != null)
                 foreach (var q in layout.LandUse.Quads)

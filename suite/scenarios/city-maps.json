@@ -1,6 +1,6 @@
 {
   "set": "city-maps",
-  "description": "V7 all built-in maps sweep: on each vanilla map plan the whole 14.3 km map with the default options (density balanced, style auto / match theme, seed 0, services and parks on), build it to 100%, review the UI summary and failure list, take preview / built pictures, then grow the city for 45 s at speed 4 and capture the grown map. Run with -Opt \"world=map:<map name>\" for each built-in map; the suite prints the map name and writes the facts.",
+  "description": "V8 all built-in maps sweep: on each vanilla map plan the whole 14.3 km map with the default options (density balanced, style auto / match theme, seed 0, services and parks on, edge margin 500 m), verify all road gates attached plus the outside rail station / power transformer links and 规划校验 重叠 0 / 无效形状 0, build it to 100%, review the UI summary and failure list, take preview / built pictures, then grow the city for 45 s at speed 4 and capture the grown map. Run with -Opt \"world=map:<map name>\" for each built-in map; the suite prints the map name and writes the facts.",
   "scenarios": [
     {
       "id": "city-map-check",

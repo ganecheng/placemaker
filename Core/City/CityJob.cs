@@ -25,6 +25,8 @@ namespace Placemaker.Core.City
         public int ServiceItemsPlanned;
         /// <summary>(V5) amenity blocks (park / plaza / parking / shops recipe) of the chunk.</summary>
         public int AmenityItemsPlanned;
+        /// <summary>(V8) outside links (station / transformer + rail / power pieces) of the synthetic last chunk.</summary>
+        public int ExternalItemsPlanned;
         public float RoadM;
     }
 
@@ -36,6 +38,7 @@ namespace Placemaker.Core.City
         public const string PowerCategoryId = "power";
         public const string ServicesCategoryId = "services";
         public const string AmenitiesCategoryId = "amenities";
+        public const string ExternalCategoryId = "external";
 
         private readonly List<CityChunkSpec> _chunks;
 
@@ -49,14 +52,16 @@ namespace Placemaker.Core.City
         public int TotalPowerItems { get; }
         public int TotalServiceItems { get; }
         public int TotalAmenityItems { get; }
-        /// <summary>All planned tasks: road items + zone cells + utility, service and amenity items.</summary>
-        public int TotalItems => TotalRoadItems + TotalZoneCells + TotalWaterItems + TotalPowerItems + TotalServiceItems + TotalAmenityItems;
+        /// <summary>(V8) outside rail / power link items (buildings + net pieces).</summary>
+        public int TotalExternalItems { get; }
+        /// <summary>All planned tasks: road items + zone cells + utility, service, amenity and external items.</summary>
+        public int TotalItems => TotalRoadItems + TotalZoneCells + TotalWaterItems + TotalPowerItems + TotalServiceItems + TotalAmenityItems + TotalExternalItems;
 
         public CityJob(CityScope scope, IEnumerable<CityChunkSpec> chunks)
         {
             Scope = scope ?? throw new ArgumentNullException(nameof(scope));
             _chunks = new List<CityChunkSpec>(chunks ?? Array.Empty<CityChunkSpec>());
-            int items = 0, zones = 0, water = 0, power = 0, services = 0, amenities = 0;
+            int items = 0, zones = 0, water = 0, power = 0, services = 0, amenities = 0, external = 0;
             foreach (var c in _chunks)
             {
                 items += Math.Max(0, c.ItemsPlanned);
@@ -65,6 +70,7 @@ namespace Placemaker.Core.City
                 power += Math.Max(0, c.PowerItemsPlanned);
                 services += Math.Max(0, c.ServiceItemsPlanned);
                 amenities += Math.Max(0, c.AmenityItemsPlanned);
+                external += Math.Max(0, c.ExternalItemsPlanned);
             }
             TotalRoadItems = items;
             TotalZoneCells = zones;
@@ -72,6 +78,7 @@ namespace Placemaker.Core.City
             TotalPowerItems = power;
             TotalServiceItems = services;
             TotalAmenityItems = amenities;
+            TotalExternalItems = external;
         }
 
         /// <summary>Build job over a planned layout: one chunk spec per chunk plan, in layout order.</summary>
@@ -96,6 +103,7 @@ namespace Placemaker.Core.City
                     PowerItemsPlanned = p.PowerItems,
                     ServiceItemsPlanned = p.Services.Length,
                     AmenityItemsPlanned = p.Amenities.Length,
+                    ExternalItemsPlanned = p.IsExternal ? p.ExternalItems : 0,
                     RoadM = p.RoadM,
                 });
             }

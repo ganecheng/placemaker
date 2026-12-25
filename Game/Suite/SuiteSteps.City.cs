@@ -142,6 +142,7 @@ namespace Placemaker.Game.Suite
                     if (step["seed"] != null) CityDir.SetSeed(CityNum(step["seed"]));
                     if (step["services"] != null) CityDir.SetServices((bool?)step["services"] ?? true);
                     if (step["parks"] != null) CityDir.SetParks((bool?)step["parks"] ?? true);
+                    if (step["edgeMargin"] != null) CityDir.SetEdgeMargin(CityNum(step["edgeMargin"]));
                     yield return Frames(6);
                     rec["before"] = before;
                     rec["after"] = CityStateObj(CityDir.StateJson())["options"] as JObject;
@@ -235,13 +236,14 @@ namespace Placemaker.Game.Suite
             foreach (var id in new[]
                      {
                          "city-stage", "city-scope-size", "city-plan-progress", "city-plan-phase", "city-plan-elapsed", "city-plan-title",
-                         "city-sum-scope", "city-sum-center", "city-sum-options", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
+                         "city-sum-scope", "city-sum-center", "city-sum-options", "city-sum-margin", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
                          "city-sum-items", "city-sum-zones", "city-sum-zones-by", "city-sum-towns", "city-sum-estimate", "city-sum-water", "city-sum-sewage", "city-sum-power", "city-sum-unmet",
                          "city-sum-services", "city-sum-service-note", "city-sum-service-unmet", "city-sum-amenities",
-                         "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connected", "city-sum-ms",
+                         "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connectivity", "city-sum-connected", "city-sum-ms",
+                         "city-sum-rail", "city-sum-powerline", "city-sum-check",
                          "city-percent", "city-phase", "city-total", "city-done", "city-remaining", "city-failed", "city-current",
-                         "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-cat-services", "city-cat-amenities", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox", "city-failures",
-                         "city-options", "city-help", "city-overview", "city-overview-result", "city-overview-city", "city-overview-warnings",
+                         "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-cat-services", "city-cat-amenities", "city-cat-external", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox", "city-failures",
+                         "city-options", "city-edge-margin", "city-help", "city-overview", "city-overview-result", "city-overview-city", "city-overview-warnings",
                      })
             {
                 JObject reply = null;

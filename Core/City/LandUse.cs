@@ -241,6 +241,16 @@ namespace Placemaker.Core.City
                     else cls[k] = CityLandClass.Outer;
                 }
             }
+            // (V8) reserved blocks of external buildings / rail / power corridors stay unzoned
+            var extClaimed = layout.External?.ClaimedBlocks;
+            if (extClaimed != null && extClaimed.Count > 0)
+            {
+                foreach (int bi in extClaimed)
+                {
+                    if (bi < 0 || bi >= cls.Length) continue;
+                    if (cls[bi] != CityLandClass.Reserved) { cls[bi] = CityLandClass.Reserved; lu.ReservedBlocks++; }
+                }
+            }
             lu.Core = core;
             lu.MaxDist = 1f;
             lu.BlockClass = cls;

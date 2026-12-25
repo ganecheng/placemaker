@@ -20,6 +20,28 @@ namespace Placemaker.Core.City
         public bool HasAttach => AttachId >= 0;
     }
 
+    /// <summary>(V8) An outside train / power connection: the connection object and the existing external
+    /// net it belongs to (captured in the game layer).</summary>
+    public sealed class CityOutsideNet
+    {
+        /// <summary>"rail" or "power".</summary>
+        public string Kind = "";
+        /// <summary>True when the map has an outside connection object of this kind.</summary>
+        public bool Present;
+        public string Name = "";
+        /// <summary>Outside connection object position.</summary>
+        public float2 Point;
+        /// <summary>Inland endpoint of the existing external edge (rail track / high-voltage line).</summary>
+        public float2 InlandPoint;
+        /// <summary>(V8) unit direction pointing from the existing edge's inland endpoint further into the map.</summary>
+        public float2 InlandTangent;
+        public float Width;
+        /// <summary>Packed entity id of that existing edge; -1 = not found.</summary>
+        public long AttachId = -1;
+        public string NetPrefab = "";
+        public bool Found => AttachId >= 0;
+    }
+
     /// <summary>An existing net edge near the site (road, path, track): its cubic curve and full width.</summary>
     public struct CitySiteNet
     {
@@ -28,6 +50,13 @@ namespace Placemaker.Core.City
         public float Width;
         public bool IsRoad;
         public bool IsOneWay;
+        public bool IsTrainTrack;
+        public bool IsPowerLine;
+        public bool IsMarker;
+        /// <summary>(V8) packed start / end node entity ids of the existing edge (existing road network connectivity).</summary>
+        public long StartNodeId, EndNodeId;
+        /// <summary>(V8) composition node offset: attachments closer than this to an existing edge end snap to its node.</summary>
+        public float NodeOffset;
     }
 
     /// <summary>An existing building footprint (or lot) as an oriented quad.</summary>
@@ -52,6 +81,9 @@ namespace Placemaker.Core.City
         public List<CitySiteNet> Nets = new List<CitySiteNet>();
         public List<CitySiteQuad> Obstacles = new List<CitySiteQuad>();
         public List<CityGate> Gates = new List<CityGate>();
+        /// <summary>(V8) Outside rail / power connections (Present stays false on maps / scopes without them).</summary>
+        public CityOutsideNet RailLink = new CityOutsideNet { Kind = "rail" };
+        public CityOutsideNet PowerLink = new CityOutsideNet { Kind = "power" };
         public bool LeftHandTraffic;
 
         public float2 Size => Max - Min;

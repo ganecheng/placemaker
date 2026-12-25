@@ -116,6 +116,41 @@ namespace Placemaker.Core.Build
             return result;
         }
 
+        /// <summary>(V8) Smooth-grade fit for outside rail pieces: keeps a linear vertical profile
+        /// between the piece ends (no terrain-deviation splitting), so terrain bumps become one gentle
+        /// grade the track prefab levels. Piece ends near the live ground are pinned to it; an end that
+        /// was deliberately planned well above ground (attaching to an existing rail on an embankment /
+        /// bridge, with the whole spur ramping down gently) keeps its planned height.</summary>
+        public static List<Cubic> FitSmoothGrade(Cubic curve, Func<float2, float> heightAt, float maxLength, bool preserveStartY = false, bool preserveEndY = false)
+        {
+            var result = new List<Cubic>();
+            if (!IsFinite(curve)) return result;
+            var pieces = new List<Cubic>();
+            if (maxLength > 1f) SplitByLength(curve, maxLength, null, false, pieces);
+            else pieces.Add(curve);
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                var c = pieces[i];
+                if (heightAt != null)
+                {
+                    if (!(preserveStartY && i == 0))
+                    {
+                        float ga = heightAt(c.A.xz);
+                        if (math.isfinite(ga)) c.A.y = ga;
+                    }
+                    if (!(preserveEndY && i == pieces.Count - 1))
+                    {
+                        float gd = heightAt(c.D.xz);
+                        if (math.isfinite(gd)) c.D.y = gd;
+                    }
+                }
+                c.B.y = math.lerp(c.A.y, c.D.y, 1f / 3f);
+                c.C.y = math.lerp(c.A.y, c.D.y, 2f / 3f);
+                result.Add(c);
+            }
+            return result;
+        }
+
         private static void FitRecursive(Cubic c, Func<float2, float> heightAt, CourseFitSettings s, int depth, List<Cubic> output)
         {
             if (s.FollowTerrain && heightAt != null) c = FitProfile(c, heightAt);

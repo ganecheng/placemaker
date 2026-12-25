@@ -47,6 +47,9 @@ namespace Placemaker.Core.City
         public string Asset = "";
         public float Width;
         public long StartAttach = -1, EndAttach = -1;
+        /// <summary>(V8) Dedicated outside access link (highway, gate access or access to an existing road):
+        /// the only roads allowed to cross the edge margin, always ending at the connection.</summary>
+        public bool MarginLink;
         /// <summary>Graph junction this end connects to (same id on both sides of a junction); -1 = free end.</summary>
         public int StartNode = -1, EndNode = -1;
         public int Chunk = -1;
@@ -107,6 +110,9 @@ namespace Placemaker.Core.City
         public int ComponentsDropped;
         public int IsolatedEdgesDropped;
         public int SkippedWater, SkippedSteep, SkippedObstacle, SkippedIsolated, SkippedHighway;
+        /// <summary>(V8) edge margin (m) reserved from the map / scope border; grid cells skipped by that margin.</summary>
+        public float EdgeMarginM;
+        public int SkippedMargin;
         public double SkippedAreaM2;
         public double CellSizeM;
         // V3 land use: planned zone cells per ZoneKinds id, zoning quads (marquee strips), blocks kept unzoned for parks/services.
@@ -134,8 +140,15 @@ namespace Placemaker.Core.City
         public string ServiceNote = "";
         // V6: multi-centre towns, stitching roads between road-network components, cells outside every town.
         public int Towns, Connectors, ComponentsKept, SkippedRural;
+        // V8: external rail / power links and the shared planning-stage validation baseline.
+        public bool RailPresent, RailLinked, PowerPresent, PowerLinked;
+        public float RailLinkM, PowerLinkM;
+        public float RailStationX, RailStationY, PowerStationX, PowerStationY;
+        public int ExternalBuildings, ExternalNets;
+        public int ValidationOverlaps, ValidationInvalidShapes;
+        public string ValidationNote = "";
 
-        public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway;
+        public int SkippedCells => SkippedWater + SkippedSteep + SkippedObstacle + SkippedIsolated + SkippedHighway + SkippedMargin;
         public double HighwayKm => RoadMHighway / 1000.0;
         public double ArterialKm => RoadMArterial / 1000.0;
         public double CollectorKm => RoadMCollector / 1000.0;
@@ -150,6 +163,15 @@ namespace Placemaker.Core.City
         /// <summary>Arterial every (CollectorEvery × ArterialEvery) grid lines; 0 = no arterials.</summary>
         public int ArterialEvery = 0;
         public float Inset = 0f;
+        /// <summary>(V8) Minimum distance from the scope / map border that normal city content keeps
+        /// (all roads except dedicated outside links, blocks, zoning, services, utilities and external buildings).
+        /// Combined with <see cref="Inset"/> (the larger wins); 0 = no extra margin beyond Inset.</summary>
+        public float EdgeMarginM = 0f;
+        /// <summary>(V8) maximum rail grade used when planning the outside rail spur (set from the track prefab in the game).</summary>
+        public float RailMaxGrade = 0.04f;
+        /// <summary>(V8) External station &amp; transformer prefab geometry (replaced with the real prefab values by the game before planning).</summary>
+        public CityExternalBuildingSpec TrainStation = CityExternalBuildingSpec.DefaultTrainStation();
+        public CityExternalBuildingSpec Transformer = CityExternalBuildingSpec.DefaultTransformer();
         // V4 utilities (prefab lots / capacities are the game defaults; the game replaces them with the real prefab values before planning)
         public CityUtilitySpec UtilityWater = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "GroundwaterPumpingStation01", LotX = 6, LotY = 6, Capacity = 75000 };
         public CityUtilitySpec UtilityWaterSurface = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "WaterPumpingStation01", LotX = 4, LotY = 6, Capacity = 100000, Shoreline = true };
@@ -232,13 +254,13 @@ namespace Placemaker.Core.City
             switch (kind)
             {
                 case CityScopeKind.WholeMap:
-                    return new CityLayoutSettings { LocalCells = 72, CollectorEvery = 2, ArterialEvery = 3, Inset = 60f, ChunkCells = 12, HighwayCells = 96 };
+                    return new CityLayoutSettings { LocalCells = 72, CollectorEvery = 2, ArterialEvery = 3, Inset = 60f, EdgeMarginM = 500f, ChunkCells = 12, HighwayCells = 96 };
                 case CityScopeKind.Region:
-                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 2, ArterialEvery = 2, Inset = 0f, ChunkCells = 6 };
+                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 2, ArterialEvery = 2, Inset = 0f, EdgeMarginM = 100f, ChunkCells = 6 };
                 case CityScopeKind.TwoTiles:
-                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 3, ArterialEvery = 2, Inset = 0f, ChunkCells = 6 };
+                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 3, ArterialEvery = 2, Inset = 0f, EdgeMarginM = 80f, ChunkCells = 6 };
                 default:
-                    return new CityLayoutSettings { LocalCells = 6, CollectorEvery = 3, ArterialEvery = 0, Inset = 0f, ChunkCells = 6 };
+                    return new CityLayoutSettings { LocalCells = 6, CollectorEvery = 3, ArterialEvery = 0, Inset = 0f, EdgeMarginM = 30f, ChunkCells = 6 };
             }
         }
 
@@ -288,9 +310,13 @@ namespace Placemaker.Core.City
         public CityUtilities Utilities = new CityUtilities();
         /// <summary>City service buildings &amp; amenity blocks (V5); filled by <see cref="Services.Apply"/>.</summary>
         public CityServices Services = new CityServices();
+        /// <summary>(V8) External rail / power link planning (station, transformer, connecting track and power line).</summary>
+        public CityExternals External = new CityExternals();
         /// <summary>Grid origin (cell 0,0 corner) and cell size; cells are indexed Row (z) / Col (x).</summary>
         public float2 GridMin, GridStep;
         public int GridN;
+        /// <summary>(V8) Inner buildable rectangle after the edge margin; normal city content stays inside it.</summary>
+        public float2 BuildMin, BuildMax;
         /// <summary>What the highway router did on the whole map (empty when not a whole-map plan); logged by the game.</summary>
         public string HighwayNote = "";
 
@@ -325,6 +351,9 @@ namespace Placemaker.Core.City
             public long AttachA = -1, AttachB = -1;
             public int BaseKind = -1, BaseI, BaseJ;
             public float Length;
+            public bool MarginLink;
+            /// <summary>(V8) gate connection ids covered via an existing road network component.</summary>
+            public List<long> GateIds;
         }
 
         private sealed class ChainSeg
@@ -382,16 +411,22 @@ namespace Placemaker.Core.City
             while (n % chunkCells != 0) chunkCells--;
             int chunkCols = n / chunkCells;
 
-            float inset = math.max(0f, settings.Inset);
-            float2 gMin = rect.Min + new float2(inset);
-            float2 gMax = rect.Max - new float2(inset);
+            float margin = math.max(0f, math.max(settings.Inset, settings.EdgeMarginM));
+            float maxMargin = 0.4f * math.min(rect.Max.x - rect.Min.x, rect.Max.y - rect.Min.y);
+            margin = math.min(margin, math.max(0f, maxMargin));
+            float2 gMin = rect.Min + new float2(margin);
+            float2 gMax = rect.Max - new float2(margin);
             float S = (gMax.x - gMin.x) / n;
             float2 S2 = (gMax - gMin) / n;
             if (S <= 1f) return layout;
             stats.CellSizeM = S;
+            stats.EdgeMarginM = margin;
+            stats.SkippedMargin = (int)Math.Round(math.max(0f, (float)(side * side - (double)(gMax.x - gMin.x) * (gMax.y - gMin.y))) / math.max(1f, S * S));
             layout.GridMin = gMin;
             layout.GridStep = S2;
             layout.GridN = n;
+            layout.BuildMin = gMin;
+            layout.BuildMax = gMax;
 
             int n1 = n + 1;
             var nodes = new List<float2>(n1 * n1 + 64);
@@ -721,7 +756,7 @@ namespace Placemaker.Core.City
                 {
                     if (seg.Splits == null)
                     {
-                        final.Add(new FinalEdge { A = seg.A, B = seg.B, Class = CityRoadClass.Highway, NodeA = seg.NodeA, NodeB = seg.NodeB, AttachA = -1, AttachB = -1, Length = seg.Length });
+                        final.Add(new FinalEdge { A = seg.A, B = seg.B, Class = CityRoadClass.Highway, NodeA = seg.NodeA, NodeB = seg.NodeB, AttachA = -1, AttachB = -1, Length = seg.Length, MarginLink = true });
                         continue;
                     }
                     var splits = seg.Splits;
@@ -736,7 +771,7 @@ namespace Placemaker.Core.City
                             float2 a = math.lerp(seg.A, seg.B, (float)lastT), b = math.lerp(seg.A, seg.B, (float)t);
                             float len = math.distance(a, b);
                             if (len >= math.min(2f, settings.MinPieceMeters))
-                                final.Add(new FinalEdge { A = a, B = b, Class = CityRoadClass.Highway, NodeA = lastNode, NodeB = node, Length = len });
+                                final.Add(new FinalEdge { A = a, B = b, Class = CityRoadClass.Highway, NodeA = lastNode, NodeB = node, Length = len, MarginLink = true });
                         }
                         if (si < splits.Count) { lastT = t; lastNode = node; }
                     }
@@ -805,7 +840,7 @@ namespace Placemaker.Core.City
                         final.Add(new FinalEdge
                         {
                             A = l.NodePos, B = l.Hit, Class = CityRoadClass.Local, NodeA = l.Node, NodeB = -1,
-                            AttachA = -1, AttachB = l.Id, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(0.5f, l.Dist),
+                            AttachA = -1, AttachB = l.Id, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(0.5f, l.Dist), MarginLink = true,
                         });
                 }
             }
@@ -830,6 +865,7 @@ namespace Placemaker.Core.City
                 for (int k = 0; k < nodes.Count && k < nodeUsed.Length; k++)
                 {
                     if (!nodeUsed[k]) continue;
+                    if (nodes[k].x < gMin.x || nodes[k].y < gMin.y || nodes[k].x > gMax.x || nodes[k].y > gMax.y) continue;
                     long key = NodeBucketKey(nodes[k], bmin, bucket);
                     if (!buckets.TryGetValue(key, out var list)) buckets[key] = list = new List<int>();
                     list.Add(k);
@@ -955,6 +991,7 @@ namespace Placemaker.Core.City
                     {
                         int node = list[li];
                         float2 p0 = nodes[node];
+                        if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
                         for (int d = 0; d < dirs.Length; d++)
                         {
                             float2 prev = p0;
@@ -963,7 +1000,7 @@ namespace Placemaker.Core.City
                             for (int k = 1; k <= 130; k++)
                             {
                                 float2 p = p0 + dirs[d] * (k * 22f);
-                                if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
                                 float depth = site.WaterAt(p);
                                 if (depth > settings.WaterDepth)
                                 {
@@ -998,8 +1035,10 @@ namespace Placemaker.Core.City
                         float2 cmn = new float2(float.MaxValue), cmx = new float2(float.MinValue);
                         foreach (int node in list)
                         {
-                            cmn = math.min(cmn, nodes[node]);
-                            cmx = math.max(cmx, nodes[node]);
+                            float2 np = nodes[node];
+                            if (np.x < gMin.x || np.y < gMin.y || np.x > gMax.x || np.y > gMax.y) continue;
+                            cmn = math.min(cmn, np);
+                            cmx = math.max(cmx, np);
                         }
                         float2 wet = float2.zero;
                         float wetD = float.MaxValue;
@@ -1009,6 +1048,7 @@ namespace Placemaker.Core.City
                             for (int i = 0; i < site.NX; i += ws)
                             {
                                 float2 p = site.Min + new float2(i * site.Cell, j * site.Cell);
+                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) continue;
                                 if (site.WaterAt(p) <= settings.WaterDepth) continue;
                                 float2 q = math.clamp(p, cmn, cmx);
                                 float d = math.distance(p, q);
@@ -1021,6 +1061,7 @@ namespace Placemaker.Core.City
                             {
                                 int node = list[li];
                                 float2 p0 = nodes[node];
+                                if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
                                 float2 to = wet - p0;
                                 float total = math.length(to);
                                 if (total < 8f) continue;
@@ -1032,7 +1073,7 @@ namespace Placemaker.Core.City
                                 for (int k = 1; k <= maxSteps; k++)
                                 {
                                     float2 p = p0 + dir * math.min(total + 40f, k * 20f);
-                                    if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                    if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
                                     if (site.WaterAt(p) > settings.WaterDepth)
                                     {
                                         float2 a = prev, b = p;
@@ -1064,7 +1105,7 @@ namespace Placemaker.Core.City
                         var a = nodes[bestNode];
                         // access road to the shore, then a short leg along the shoreline: the lot's water side must be
                         // beside the road (a road ending head-on at the water has dry land on both sides).
-                        float2 bend = a + bestDir * Math.Max(2f, bestLen - 12f);
+                        float2 bend = math.clamp(a + bestDir * Math.Max(2f, bestLen - 12f), gMin, gMax);
                         float2 tangent = new float2(bestDir.y, -bestDir.x);
                         float bestLeg = 0f;
                         float2 bestLegDir = float2.zero;
@@ -1075,7 +1116,7 @@ namespace Placemaker.Core.City
                             for (int k = 1; k <= 8; k++)
                             {
                                 float2 p = bend + ld * (k * 20f);
-                                if (p.x < rect.Min.x || p.y < rect.Min.y || p.x > rect.Max.x || p.y > rect.Max.y) break;
+                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
                                 if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
                                 run = k * 20f;
                             }
@@ -1089,7 +1130,7 @@ namespace Placemaker.Core.City
                         });
                         if (bestLeg >= 20f)
                         {
-                            float2 legEnd = bend + bestLegDir * bestLeg;
+                            float2 legEnd = math.clamp(bend + bestLegDir * bestLeg, gMin, gMax);
                             final.Add(new FinalEdge
                             {
                                 A = bend, B = legEnd, Class = CityRoadClass.Local, NodeA = bendNode, NodeB = -1,
@@ -1133,6 +1174,9 @@ namespace Placemaker.Core.City
                 if (e.Class != CityRoadClass.Highway) ci.NonHighwayLen += e.Length;
                 if (e.AttachA >= 0) AddAttach(ci, e.AttachA);
                 if (e.AttachB >= 0) AddAttach(ci, e.AttachB);
+                if (e.GateIds != null && gateMode)
+                    foreach (long gid in e.GateIds)
+                        if (gateAttachIds.Contains(gid)) ci.Gates.Add(gid);
             }
             // (V6) whole map: the connectors above tried to stitch road components first; any component
             // still apart from the main network is dropped like on the small scopes, so every kept block
@@ -1261,6 +1305,7 @@ namespace Placemaker.Core.City
                     Mid = mid,
                     LengthM = e.Length,
                     GridKind = e.BaseKind, GridI = e.BaseI, GridJ = e.BaseJ,
+                    MarginLink = e.MarginLink,
                 };
                 int ck = ChunkCellAt(mid);
                 edge.Chunk = ck;
@@ -1410,6 +1455,10 @@ namespace Placemaker.Core.City
             progress?.Invoke(0.94);
             cancel.ThrowIfCancellationRequested();
 
+            // ── 6b. (V8) outside rail / power links: station + transformer inside the margin, dedicated
+            //        connecting track / high-voltage line to the captured external edges (may carve crossings). ──
+            Placemaker.Core.City.External.Apply(layout, cancel);
+
             // ── 7. land use: zone kinds per block side / depth band and the zoning strips (V3) ──
             Placemaker.Core.City.LandUse.Apply(layout);
 
@@ -1418,6 +1467,9 @@ namespace Placemaker.Core.City
 
             // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──
             Placemaker.Core.City.Services.Apply(layout);
+
+            // ── 10. (V8) planning-stage validation baseline: report overlaps / invalid shapes honestly. ──
+            Placemaker.Core.City.CityPlanValidator.Run(layout, stats);
 
             progress?.Invoke(1.0);
             return layout;
@@ -1578,60 +1630,239 @@ namespace Placemaker.Core.City
                 int mainRoot = -1; float bestLen = -1f;
                 foreach (var kv in gridLen)
                     if (kv.Value > bestLen || (kv.Value == bestLen && kv.Key < mainRoot)) { bestLen = kv.Value; mainRoot = kv.Key; }
+                var mainNodes = new List<int>();
+                var seenMain = new HashSet<int>();
+                foreach (var b in bases)
+                {
+                    if (gridUf.Find(b.NodeA) != mainRoot) continue;
+                    if (b.NodeA >= 0 && b.NodeA < nodes.Count && seenMain.Add(b.NodeA)) mainNodes.Add(b.NodeA);
+                    if (b.NodeB >= 0 && b.NodeB < nodes.Count && seenMain.Add(b.NodeB)) mainNodes.Add(b.NodeB);
+                }
+
+                // (V8) connectivity of the map's existing road network (e.g. vanilla outside-connection
+                // ramps / bridges crossing islands): a gate whose land A* is blocked can still be joined
+                // by connecting the main grid to any dry point on its existing road component.
+                var exParent = new Dictionary<long, long>();
+                long ExFind(long x)
+                {
+                    if (!exParent.TryGetValue(x, out long p)) { exParent[x] = x; return x; }
+                    if (p == x) return x;
+                    long r = ExFind(p);
+                    exParent[x] = r;
+                    return r;
+                }
+                var exRoads = new List<CitySiteNet>();
+                if (site.Nets != null)
+                    foreach (var n in site.Nets)
+                    {
+                        if (!n.IsRoad || n.StartNodeId <= 0 || n.EndNodeId <= 0) continue;
+                        exRoads.Add(n);
+                        long a = ExFind(n.StartNodeId), b = ExFind(n.EndNodeId);
+                        if (a != b) exParent[a] = b;
+                    }
+                CitySiteNet NetAt(CitySiteNet n, float t)
+                    => n; // (kept simple: sample below directly)
+                float2 NetPoint(CitySiteNet n, float t)
+                {
+                    float u = 1f - t;
+                    float3 p = n.A * (u * u * u) + n.B * (3f * u * u * t) + n.C * (3f * u * t * t) + n.D * (t * t * t);
+                    return p.xz;
+                }
+                float localHalf = settings.WidthOf(CityRoadClass.Local) * 0.5f + settings.Clearance;
+                bool ConnectorClear(float2 a, float2 b)
+                {
+                    float len = math.distance(a, b);
+                    int steps = math.max(4, (int)math.ceil(len / 8f));
+                    for (int s = 0; s <= steps; s++)
+                    {
+                        float2 p = math.lerp(a, b, s / (float)steps);
+                        if (site.WaterAt(p) > settings.WaterDepth) return false;
+                        if (math.distance(p, b) < 22f || math.distance(p, a) < 5f) continue;
+                        if (site.Occupied(p, localHalf)) return false;
+                    }
+                    return true;
+                }
+
+                var usedAccessNodes = new HashSet<int>();
                 foreach (var g in gates)
                 {
                     if (g.AttachId < 0 || usedGates.Contains(g.AttachId)) continue;
                     int targetNode = -1;
                     float bestD = float.MaxValue;
-                    foreach (var b in bases)
-                    {
-                        if (gridUf.Find(b.NodeA) != mainRoot) continue;
-                        if (b.NodeA >= 0 && b.NodeA < nodes.Count)
+                    for (int pass = 0; pass < 2 && targetNode < 0; pass++)
+                        foreach (var b in bases)
                         {
-                            float dist = math.distance(nodes[b.NodeA], g.Point);
-                            if (dist < bestD) { bestD = dist; targetNode = b.NodeA; }
+                            if (gridUf.Find(b.NodeA) != mainRoot) continue;
+                            if (b.NodeA >= 0 && b.NodeA < nodes.Count && (pass == 1 || !usedAccessNodes.Contains(b.NodeA)))
+                            {
+                                float dist = math.distance(nodes[b.NodeA], g.Point);
+                                if (dist < bestD) { bestD = dist; targetNode = b.NodeA; }
+                            }
+                            if (b.NodeB >= 0 && b.NodeB < nodes.Count && (pass == 1 || !usedAccessNodes.Contains(b.NodeB)))
+                            {
+                                float dist = math.distance(nodes[b.NodeB], g.Point);
+                                if (dist < bestD) { bestD = dist; targetNode = b.NodeB; }
+                            }
                         }
-                        if (b.NodeB >= 0 && b.NodeB < nodes.Count)
-                        {
-                            float dist = math.distance(nodes[b.NodeB], g.Point);
-                            if (dist < bestD) { bestD = dist; targetNode = b.NodeB; }
-                        }
-                    }
                     if (targetNode < 0) continue;
-                    var access = RouteHighway(site, settings, rect, g.Point, nodes[targetNode], cancel, out string accessNote);
-                    if (access == null || access.Count < 2)
+                    var access = RouteHighway(site, settings, rect, g.Point, nodes[targetNode], cancel, out string accessNote,
+                        320, localHalf, true, 45f);
+                    if (access != null && access.Count >= 2)
                     {
-                        if (notes.Count < 6) notes.Add($"gate ({g.Point.x:F0},{g.Point.y:F0}) access: {accessNote}");
-                        continue;
-                    }
-                    var pts = new List<float2>(access.Count + 16);
-                    for (int i = 0; i < access.Count; i++)
-                    {
-                        if (i == 0) { pts.Add(g.Point); continue; }
-                        float2 a = pts[pts.Count - 1], b = access[i];
-                        if (i == access.Count - 1) b = nodes[targetNode];
-                        int div = math.max(1, (int)math.ceil(math.distance(a, b) / 60f));
-                        for (int d = 1; d <= div; d++) pts.Add(math.lerp(a, b, d / (float)div));
-                    }
-                    if (pts.Count < 2) continue;
-                    pts[pts.Count - 1] = nodes[targetNode];
-                    int prev = addNode(pts[0]);
-                    int added = 0;
-                    for (int i = 1; i < pts.Count; i++)
-                    {
-                        float len = math.distance(pts[i - 1], pts[i]);
-                        if (len < 0.75f) continue;
-                        int cur = i == pts.Count - 1 ? targetNode : addNode(pts[i]);
-                        gateAccess.Add(new FinalEdge
+                        var pts = new List<float2>(access.Count + 16);
+                        for (int i = 0; i < access.Count; i++)
                         {
-                            A = pts[i - 1], B = pts[i], Class = CityRoadClass.Local, NodeA = prev, NodeB = cur,
-                            AttachA = added == 0 ? g.AttachId : -1, AttachB = -1,
-                            BaseKind = -1, BaseI = -1, BaseJ = -1, Length = len,
-                        });
-                        prev = cur;
-                        added++;
+                            if (i == 0) { pts.Add(g.Point); continue; }
+                            float2 a = pts[pts.Count - 1], b = access[i];
+                            if (i == access.Count - 1) b = nodes[targetNode];
+                            int div = math.max(1, (int)math.ceil(math.distance(a, b) / 60f));
+                            for (int d = 1; d <= div; d++) pts.Add(math.lerp(a, b, d / (float)div));
+                        }
+                        if (pts.Count < 2) continue;
+                        pts[pts.Count - 1] = nodes[targetNode];
+                        int prev = addNode(pts[0]);
+                        int added = 0;
+                        for (int i = 1; i < pts.Count; i++)
+                        {
+                            float len = math.distance(pts[i - 1], pts[i]);
+                            if (len < 0.75f) continue;
+                            int cur = i == pts.Count - 1 ? targetNode : addNode(pts[i]);
+                            gateAccess.Add(new FinalEdge
+                            {
+                                A = pts[i - 1], B = pts[i], Class = CityRoadClass.Local, NodeA = prev, NodeB = cur,
+                                AttachA = added == 0 ? g.AttachId : -1, AttachB = -1,
+                                BaseKind = -1, BaseI = -1, BaseJ = -1, Length = len, MarginLink = true,
+                            });
+                            prev = cur;
+                            added++;
+                        }
+                        if (added > 0) { accessRoads++; usedGates.Add(g.AttachId); usedAccessNodes.Add(targetNode); continue; }
                     }
-                    if (added > 0) { accessRoads++; usedGates.Add(g.AttachId); }
+
+                    if (exRoads.Count > 0 && mainNodes.Count > 0)
+                    {
+                        CitySiteNet gateEdge = default;
+                        bool hasGateEdge = false;
+                        foreach (var n in exRoads)
+                            if (n.Id == g.AttachId) { gateEdge = n; hasGateEdge = true; break; }
+                        if (!hasGateEdge) accessNote += " (gate edge not captured)";
+                        else if (gateEdge.StartNodeId <= 0) accessNote += " (gate edge has no nodes)";
+                        if (hasGateEdge && gateEdge.StartNodeId > 0)
+                        {
+                            long root = ExFind(gateEdge.StartNodeId);
+                            var compEdges = new List<CitySiteNet>();
+                            foreach (var n in exRoads)
+                                if (ExFind(n.StartNodeId) == root) compEdges.Add(n);
+                            if (compEdges.Count > 0)
+                            {
+                                var gateIds = new List<long>();
+                                foreach (var gg in gates)
+                                {
+                                    if (gg.AttachId < 0) continue;
+                                    foreach (var n in compEdges)
+                                        if (n.Id == gg.AttachId) { gateIds.Add(gg.AttachId); break; }
+                                }
+                                if (gateIds.Count == 0) gateIds.Add(g.AttachId);
+                                var connPairs = new List<(float Dist, int Node, float2 Point, long Edge, float2 NodePos)>();
+                                foreach (var n in compEdges)
+                                {
+                                    for (int k = 0; k <= 4; k++)
+                                    {
+                                        float2 hp = NetPoint(n, k / 4f);
+                                        if (site.WaterAt(hp) > settings.WaterDepth) continue;
+                                        foreach (int ni in mainNodes)
+                                        {
+                                            if (usedAccessNodes.Contains(ni)) continue;
+                                            float2 np = nodes[ni];
+                                            float dist = math.distance(np, hp);
+                                            if (dist < 10f || dist > 3200f) continue;
+                                            connPairs.Add((dist, ni, hp, n.Id, np));
+                                        }
+                                    }
+                                }
+                                connPairs.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+                                bool connected = false;
+                                float connDist = 0f;
+                                bool AddConnector(List<float2> rawLine, float2 nodePos, int node, float2 point, long edge)
+                                {
+                                    if (rawLine == null || rawLine.Count < 2) return false;
+                                    var line = new List<float2>();
+                                    for (int i = 0; i < rawLine.Count; i++)
+                                    {
+                                        if (i == 0) { line.Add(nodePos); continue; }
+                                        float2 a0 = line[line.Count - 1], b0 = rawLine[i];
+                                        if (i == rawLine.Count - 1) b0 = point;
+                                        int div = math.max(1, (int)math.ceil(math.distance(a0, b0) / 60f));
+                                        for (int d = 1; d <= div; d++) line.Add(math.lerp(a0, b0, d / (float)div));
+                                    }
+                                    if (line.Count < 2) return false;
+                                    line[0] = nodePos;
+                                    line[line.Count - 1] = point;
+                                    int prev = node;
+                                    int added = 0;
+                                    for (int i = 1; i < line.Count; i++)
+                                    {
+                                        float len = math.distance(line[i - 1], line[i]);
+                                        if (len < 0.5f) continue;
+                                        bool last = i == line.Count - 1;
+                                        int cur = last ? -1 : addNode(line[i]);
+                                        gateAccess.Add(new FinalEdge
+                                        {
+                                            A = line[i - 1], B = line[i], Class = CityRoadClass.Local, NodeA = prev, NodeB = cur,
+                                            AttachA = -1, AttachB = last ? edge : -1,
+                                            BaseKind = -1, BaseI = -1, BaseJ = -1, Length = len, MarginLink = true,
+                                            GateIds = added == 0 ? gateIds : null,
+                                        });
+                                        prev = cur;
+                                        added++;
+                                    }
+                                    if (added <= 0) return false;
+                                    accessRoads++;
+                                    foreach (long gid in gateIds) usedGates.Add(gid);
+                                    usedAccessNodes.Add(node);
+                                    return true;
+                                }
+                                // Cheap first pass: straight local connectors on open land between the main grid
+                                // and the existing road component (no A* grid rebuild per pair).
+                                int straightTried = 0;
+                                foreach (var pr in connPairs)
+                                {
+                                    if (++straightTried > 400) break;
+                                    if (!ConnectorClear(pr.NodePos, pr.Point)) continue;
+                                    if (!AddConnector(new List<float2> { pr.NodePos, pr.Point }, pr.NodePos, pr.Node, pr.Point, pr.Edge)) continue;
+                                    connected = true; connDist = pr.Dist;
+                                    notes.Add($"gate ({g.Point.x:F0},{g.Point.y:F0}) access via existing road {connDist:F0} m");
+                                    break;
+                                }
+                                if (!connected)
+                                {
+                                    var sourceNodes = new List<int>();
+                                    foreach (int ni in mainNodes)
+                                        if (ni >= 0 && ni < nodes.Count && !usedAccessNodes.Contains(ni)) sourceNodes.Add(ni);
+                                    var targets = new List<(float2 Point, long Edge)>();
+                                    foreach (var n in compEdges)
+                                        for (int k = 0; k <= 4; k++)
+                                        {
+                                            float2 hp = NetPoint(n, k / 4f);
+                                            if (site.WaterAt(hp) > settings.WaterDepth) continue;
+                                            targets.Add((hp, n.Id));
+                                        }
+                                    var found = FindAccessRoute(site, settings, rect, localHalf, sourceNodes, nodes, targets,
+                                        usedAccessNodes, cancel, out int srcNode, out float2 tgtPoint, out long tgtEdge, out string findNote);
+                                    if (found != null && srcNode >= 0 && srcNode < nodes.Count
+                                        && AddConnector(found, nodes[srcNode], srcNode, tgtPoint, tgtEdge))
+                                    {
+                                        connected = true;
+                                        notes.Add($"gate ({g.Point.x:F0},{g.Point.y:F0}) access via existing road {math.distance(nodes[srcNode], tgtPoint):F0} m");
+                                    }
+                                    else if (!string.IsNullOrEmpty(findNote)) accessNote += $" ({findNote})";
+                                }
+                                if (connected) continue;
+                                accessNote += $" (no clear connector; component {compEdges.Count} edges, {connPairs.Count} pairs)";
+                            }
+                        }
+                    }
+                    if (notes.Count < 6) notes.Add($"gate ({g.Point.x:F0},{g.Point.y:F0}) access: {accessNote} [existing {exRoads.Count} roads, main nodes {mainNodes.Count}]");
                 }
                 if (accessRoads > 0) notes.Add($"gate access roads {accessRoads}");
             }
@@ -1654,16 +1885,17 @@ namespace Placemaker.Core.City
             return result;
         }
 
-        private static List<float2> RouteHighway(CitySite site, CityLayoutSettings settings, CityRect rect, float2 from, float2 to, CancellationToken cancel, out string note)
+        private static List<float2> RouteHighway(CitySite site, CityLayoutSettings settings, CityRect rect, float2 from, float2 to, CancellationToken cancel, out string note,
+            int cellsOverride = 0, float halfOverride = -1f, bool hardAvoidExisting = false, float avoidClearance = 160f)
         {
             note = "";
             float pad = 80f;
             float2 lo = rect.Min - new float2(pad), hi = rect.Max + new float2(pad);
-            int cells = math.clamp(settings.HighwayCells, 16, 256);
+            int cells = cellsOverride > 0 ? math.clamp(cellsOverride, 16, 384) : math.clamp(settings.HighwayCells, 16, 384);
             float cell = math.cmax(hi - lo) / cells;
             int nx = math.max(2, (int)math.ceil((hi.x - lo.x) / cell));
             int nz = math.max(2, (int)math.ceil((hi.y - lo.y) / cell));
-            float half = settings.WidthOf(CityRoadClass.Highway) * 0.5f + settings.Clearance;
+            float half = halfOverride > 0f ? halfOverride : settings.WidthOf(CityRoadClass.Highway) * 0.5f + settings.Clearance;
 
             bool[] pass = new bool[nx * nz];
             float[] cost = new float[nx * nz];
@@ -1678,15 +1910,21 @@ namespace Placemaker.Core.City
                     {
                         float2 p = c + new float2((k == 1 ? -0.3f : k == 2 ? 0.3f : 0f) * cell, (k == 3 ? -0.3f : k == 4 ? 0.3f : 0f) * cell);
                         p = math.clamp(p, rect.Min, rect.Max);
-                        if (site.WaterAt(p) > settings.WaterDepth) ok = false;       // no bridges in V2: go around water
+                        if (site.WaterAt(p) > settings.WaterDepth) { ok = false; break; } // no bridges in V2: go around water
                         grade = math.max(grade, site.SlopeAt(p));                    // steep ground is crossed when needed, at a cost
+                        if (hardAvoidExisting && site.Occupied(p, half)
+                            && math.distance(p, from) > avoidClearance && math.distance(p, to) > avoidClearance) { ok = false; break; }
                     }
                     float cst = 1f;
                     if (ok)
                     {
                         passCount++;
                         cst += 16f * math.max(0f, grade - settings.MaxGrade);
-                        if (site.Occupied(c, half)) cst += settings.Highway.OccupiedPenalty;
+                        // (V8) strongly prefer keeping highways clear of the existing world (rail tracks,
+                        // power lines, roads, buildings), but stay able to cross a map-wide barrier when
+                        // no other route exists (gate links / connectivity prune keep the city connected).
+                        if (site.Occupied(c, half) && math.distance(c, from) > 160f && math.distance(c, to) > 160f)
+                            cst += settings.Highway.OccupiedPenalty * 60f;
                     }
                     pass[z * nx + x] = ok;
                     cost[z * nx + x] = cst;
@@ -1769,6 +2007,181 @@ namespace Placemaker.Core.City
             simplified[simplified.Count - 1] = to;
             note = $"{nx}x{nz} cells {cell:F0} m, passable {passCount}/{nx * nz}, path {pathCells.Count} cells";
             return simplified;
+        }
+
+        /// <summary>(V8) One multi-source A* from every main-grid node to any sampled point of the gate's
+        /// existing road component on dry land, avoiding existing objects except near both ends. Used for
+        /// gate access when a single pair attempt fails; searches all pairings in one grid instead of
+        /// rebuilding the grid per pair.</summary>
+        private static List<float2> FindAccessRoute(CitySite site, CityLayoutSettings settings, CityRect rect, float half,
+            List<int> sourceNodes, List<float2> nodes, List<(float2 Point, long Edge)> targets, HashSet<int> usedNodes,
+            CancellationToken cancel, out int srcNode, out float2 tgtPoint, out long tgtEdge, out string note)
+        {
+            srcNode = -1; tgtPoint = default; tgtEdge = -1; note = "";
+            if (targets.Count == 0 || sourceNodes.Count == 0) { note = "no source/target"; return null; }
+            float pad = 80f;
+            float2 lo = rect.Min - new float2(pad), hi = rect.Max + new float2(pad);
+            const int cells = 320;
+            float cell = math.cmax(hi - lo) / cells;
+            int nx = math.max(2, (int)math.ceil((hi.x - lo.x) / cell));
+            int nz = math.max(2, (int)math.ceil((hi.y - lo.y) / cell));
+            int n = nx * nz;
+            float2 Center(int id) => lo + new float2((id % nx + 0.5f) * cell, (id / nx + 0.5f) * cell);
+            int CellOf(float2 p) => math.clamp((int)math.floor((p.y - lo.y) / cell), 0, nz - 1) * nx
+                                  + math.clamp((int)math.floor((p.x - lo.x) / cell), 0, nx - 1);
+            bool[] nearEnd = new bool[n];
+            float nearR = 45f + cell * 0.75f;
+            void MarkNear(float2 p)
+            {
+                int cx = (int)math.floor((p.x - lo.x) / cell), cz = (int)math.floor((p.y - lo.y) / cell);
+                int r = (int)math.ceil(nearR / cell);
+                for (int z = math.max(0, cz - r); z <= math.min(nz - 1, cz + r); z++)
+                    for (int x = math.max(0, cx - r); x <= math.min(nx - 1, cx + r); x++)
+                    {
+                        int id = z * nx + x;
+                        if (math.distance(Center(id), p) <= nearR) nearEnd[id] = true;
+                    }
+            }
+            foreach (var t in targets) MarkNear(t.Point);
+            foreach (int ni in sourceNodes) if (ni >= 0 && ni < nodes.Count && !usedNodes.Contains(ni)) MarkNear(nodes[ni]);
+
+            bool[] pass = new bool[n];
+            float[] cost = new float[n];
+            int passCount = 0;
+            for (int z = 0; z < nz; z++)
+                for (int x = 0; x < nx; x++)
+                {
+                    int id = z * nx + x;
+                    float2 c = Center(id);
+                    bool ok = true, occ = false;
+                    float grade = 0f;
+                    for (int k = 0; k < 5 && ok; k++)
+                    {
+                        float2 p = c + new float2((k == 1 ? -0.3f : k == 2 ? 0.3f : 0f) * cell, (k == 3 ? -0.3f : k == 4 ? 0.3f : 0f) * cell);
+                        p = math.clamp(p, rect.Min, rect.Max);
+                        if (site.WaterAt(p) > settings.WaterDepth) { ok = false; break; }
+                        grade = math.max(grade, site.SlopeAt(p));
+                        if (site.Occupied(p, half)) occ = true;
+                    }
+                    if (!ok || (occ && !nearEnd[id])) continue;
+                    pass[id] = true;
+                    passCount++;
+                    cost[id] = 1f + 16f * math.max(0f, grade - settings.MaxGrade);
+                }
+
+            int[] goalTgt = new int[n];
+            for (int i = 0; i < n; i++) goalTgt[i] = -1;
+            var goalCells = new List<int>();
+            for (int ti = 0; ti < targets.Count; ti++)
+            {
+                int id = CellOf(targets[ti].Point);
+                if (!pass[id]) id = NearestPassable(pass, nx, nz, id, 2);
+                if (id < 0) continue;
+                if (goalTgt[id] < 0) { goalTgt[id] = ti; goalCells.Add(id); }
+            }
+            if (goalCells.Count == 0) { note = $"no passable gate component cell (passable {passCount}/{n})"; return null; }
+
+            // BFS step distance to the goal set (admissible lower bound for the A* heuristic)
+            int[] gd = new int[n];
+            for (int i = 0; i < n; i++) gd[i] = -1;
+            var bfs = new Queue<int>();
+            foreach (int gc in goalCells) { gd[gc] = 0; bfs.Enqueue(gc); }
+            int[] bdx = { 1, -1, 0, 0, 1, 1, -1, -1 };
+            int[] bdz = { 0, 0, 1, -1, 1, -1, 1, -1 };
+            while (bfs.Count > 0)
+            {
+                int id = bfs.Dequeue();
+                int cx = id % nx, cz = id / nx, nd = gd[id] + 1;
+                for (int d = 0; d < 8; d++)
+                {
+                    int x = cx + bdx[d], z = cz + bdz[d];
+                    if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+                    int nid = z * nx + x;
+                    if (gd[nid] >= 0) continue;
+                    gd[nid] = nd;
+                    bfs.Enqueue(nid);
+                }
+            }
+            float Heur(int id) => gd[id] >= 0 ? gd[id] * 1.0f : 0f;
+
+            float[] g = new float[n];
+            int[] parent = new int[n];
+            int[] sourceOf = new int[n];
+            bool[] closed = new bool[n];
+            for (int i = 0; i < n; i++) { g[i] = float.MaxValue; parent[i] = -1; sourceOf[i] = -1; }
+            var heap = new MinHeap();
+            foreach (int ni in sourceNodes)
+            {
+                if (ni < 0 || ni >= nodes.Count || usedNodes.Contains(ni)) continue;
+                int id = CellOf(nodes[ni]);
+                id = NearestPassable(pass, nx, nz, id, 6);
+                if (id < 0) continue;
+                if (g[id] > 0f)
+                {
+                    g[id] = 0f; parent[id] = -1; sourceOf[id] = ni;
+                    heap.Push(id, Heur(id));
+                }
+            }
+            int expanded = 0;
+            var pathCells = new List<float2>();
+            while (heap.Count > 0)
+            {
+                int cur = heap.Pop();
+                if (closed[cur]) continue;
+                closed[cur] = true;
+                if ((++expanded & 511) == 0) cancel.ThrowIfCancellationRequested();
+                if (goalTgt[cur] >= 0)
+                {
+                    int ti = goalTgt[cur];
+                    var tgt = targets[ti];
+                    pathCells.Clear();
+                    int startId = cur;
+                    for (int id = cur; id >= 0; id = parent[id]) { pathCells.Add(Center(id)); startId = id; }
+                    pathCells.Reverse();
+                    int src = sourceOf[startId];
+                    if (src < 0) { goalTgt[cur] = -1; continue; }
+                    float2 srcPos = nodes[src];
+                    var raw = new List<float2>(pathCells.Count + 2) { srcPos };
+                    raw.AddRange(pathCells);
+                    raw.Add(tgt.Point);
+                    bool clear = true;
+                    for (int i = 1; i < raw.Count && clear; i++)
+                    {
+                        float len = math.distance(raw[i - 1], raw[i]);
+                        if (len < 0.01f) continue;
+                        int steps = math.max(2, (int)math.ceil(len / 8f));
+                        for (int s = 0; s <= steps; s++)
+                        {
+                            float2 p = math.lerp(raw[i - 1], raw[i], s / (float)steps);
+                            if (math.distance(p, tgt.Point) < 30f || math.distance(p, srcPos) < 6f) continue;
+                            if (site.WaterAt(p) > settings.WaterDepth || site.Occupied(p, half)) { clear = false; break; }
+                        }
+                    }
+                    if (!clear) { goalTgt[cur] = -1; continue; }
+                    srcNode = src; tgtPoint = tgt.Point; tgtEdge = tgt.Edge;
+                    note = $"multi-source path {pathCells.Count} cells, passable {passCount}/{n}";
+                    return raw;
+                }
+                int cx = cur % nx, cz = cur / nx;
+                for (int d = 0; d < 8; d++)
+                {
+                    int x = cx + bdx[d], z = cz + bdz[d];
+                    if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+                    int nid = z * nx + x;
+                    if (closed[nid] || !pass[nid]) continue;
+                    bool diag = bdx[d] != 0 && bdz[d] != 0;
+                    if (diag && (!pass[cz * nx + x] || !pass[z * nx + cx])) continue;
+                    float step = diag ? 1.41421356f : 1f;
+                    float ng = g[cur] + step * cost[nid];
+                    if (ng < g[nid])
+                    {
+                        g[nid] = ng; parent[nid] = cur; sourceOf[nid] = sourceOf[cur];
+                        heap.Push(nid, ng + Heur(nid));
+                    }
+                }
+            }
+            note = $"no dry path from any main node to the gate road component (passable {passCount}/{n})";
+            return null;
         }
 
         private static int NearestPassable(bool[] pass, int nx, int nz, int id, int radius)

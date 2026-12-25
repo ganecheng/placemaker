@@ -271,6 +271,7 @@ namespace Placemaker.Game.City
             if (job.Scope.Kind == CityScopeKind.WholeMap)
             {
                 CaptureGates(job.Site);
+                CaptureExternals(job.Site);
                 job.Gates = job.Site.Gates.Count;
             }
             job.Site.LeftHandTraffic = _cityConfig != null && _cityConfig.leftHandTraffic;
@@ -301,7 +302,7 @@ namespace Placemaker.Game.City
                     if (!seen.Add(e) || !_em.HasComponent<Edge>(e) || !_em.HasComponent<Curve>(e)) continue;
                     if (_em.HasComponent<Temp>(e) || _em.HasComponent<Deleted>(e)) continue;
                     var c = _em.GetComponentData<Curve>(e).m_Bezier;
-                    float width = 8f;
+                    float width = 8f, nodeOffset = 0f;
                     bool elevated = false;
                     if (_em.HasComponent<Composition>(e))
                     {
@@ -310,10 +311,10 @@ namespace Placemaker.Game.City
                         {
                             var data = _em.GetComponentData<NetCompositionData>(comp);
                             width = data.m_Width;
+                            nodeOffset = data.m_NodeOffset;
                             if ((data.m_Flags.m_General & (CompositionFlags.General.Elevated | CompositionFlags.General.Tunnel)) != 0) elevated = true;
                         }
                     }
-                    if (elevated && !includeElevated) continue;
                     var prefab = _em.HasComponent<PrefabRef>(e) ? _em.GetComponentData<PrefabRef>(e).m_Prefab : Entity.Null;
                     bool isRoad = _em.HasComponent<Road>(e);
                     bool oneWay = false;
@@ -322,6 +323,35 @@ namespace Placemaker.Game.City
                         var flags = _em.GetComponentData<RoadData>(prefab).m_Flags;
                         oneWay = (flags & (global::Game.Prefabs.RoadFlags.DefaultIsForward | global::Game.Prefabs.RoadFlags.DefaultIsBackward)) != 0;
                     }
+                    bool isTrainTrack = false, isPowerLine = false, isMarker = false;
+                    if (prefab != Entity.Null)
+                    {
+                        if (_em.HasComponent<NetData>(prefab))
+                        {
+                            var layers = _em.GetComponentData<NetData>(prefab).m_RequiredLayers;
+                            isTrainTrack = (layers & Layer.TrainTrack) == Layer.TrainTrack;
+                            isPowerLine = (layers & Layer.PowerlineHigh) == Layer.PowerlineHigh && _em.HasComponent<PowerLineData>(prefab);
+                        }
+                        if (!isTrainTrack && _em.HasComponent<TrainTrack>(e)) isTrainTrack = true;
+                        isMarker = _em.HasComponent<global::Game.Net.Marker>(e);
+                    }
+                    // (V8) rail tracks and high-voltage lines are often in an elevated composition layer; the
+                    // existing world still has to be visible to the planner's occupancy checks so roads and
+                    // outside links stay clear of them.
+                    if (elevated && !includeElevated && !isTrainTrack && !isPowerLine && !isRoad) continue;
+                    long startNode = -1, endNode = -1;
+                    try
+                    {
+                        if (_em.HasComponent<global::Game.Net.Edge>(e))
+                        {
+                            var edge = _em.GetComponentData<global::Game.Net.Edge>(e);
+                            startNode = EntityIds.Pack(edge.m_Start);
+                            endNode = EntityIds.Pack(edge.m_End);
+                            if (startNode < 0) startNode = 0;
+                            if (endNode < 0) endNode = 0;
+                        }
+                    }
+                    catch (Exception) { }
                     result.Add(new CitySiteNet
                     {
                         Id = EntityIds.Pack(e),
@@ -329,6 +359,12 @@ namespace Placemaker.Game.City
                         Width = width,
                         IsRoad = isRoad,
                         IsOneWay = oneWay,
+                        IsTrainTrack = isTrainTrack,
+                        IsPowerLine = isPowerLine,
+                        IsMarker = isMarker,
+                        StartNodeId = startNode,
+                        EndNodeId = endNode,
+                        NodeOffset = nodeOffset,
                     });
                 }
             }
@@ -386,6 +422,78 @@ namespace Placemaker.Game.City
 
         // ───────────────────────── outside road connections (gates) ─────────────────────────
 
+        // ───────────────────────── outside rail / power connections (V8) ─────────────────────────
+
+        private void CaptureExternals(CitySite site)
+        {
+            try
+            {
+                using var q = _em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Objects.OutsideConnection>(),
+                    ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.Exclude<Deleted>());
+                using var arr = q.ToEntityArray(Allocator.Temp);
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    var e = arr[i];
+                    if (!_em.HasComponent<PrefabRef>(e)) continue;
+                    var prefab = _em.GetComponentData<PrefabRef>(e).m_Prefab;
+                    var tr = _em.GetComponentData<global::Game.Objects.Transform>(e);
+                    float2 at = new float2(tr.m_Position.x, tr.m_Position.z);
+
+                    bool isTrain = false;
+                    if (_em.HasComponent<OutsideConnectionData>(prefab))
+                    {
+                        var type = _em.GetComponentData<OutsideConnectionData>(prefab).m_Type;
+                        isTrain = (type & OutsideConnectionTransferType.Train) != 0;
+                    }
+                    if (isTrain && !site.RailLink.Found)
+                        CaptureOutsideNet(site.RailLink, "Train", at, true);
+                    if (_em.HasComponent<global::Game.Objects.ElectricityOutsideConnection>(e) && !site.PowerLink.Found)
+                        CaptureOutsideNet(site.PowerLink, "Power", at, false);
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: outside rail/power connection capture failed: " + e.Message); }
+        }
+
+        private void CaptureOutsideNet(CityOutsideNet link, string name, float2 at, bool train)
+        {
+            link.Present = true;
+            link.Name = name;
+            link.Point = at;
+            var near = QueryNets(at - new float2(280f), at + new float2(280f), 500, includeElevated: true);
+            CitySiteNet best = default;
+            bool have = false;
+            float bestD = 260f;
+            float2 bestHit = at;
+            foreach (var n in near)
+            {
+                bool match = train ? n.IsTrainTrack && !n.IsMarker : n.IsPowerLine && !n.IsMarker;
+                if (!match) continue;
+                var hit = NearestOnCubic(n, at, out float d);
+                if (d < bestD) { bestD = d; best = n; bestHit = hit; have = true; }
+            }
+            if (!have)
+            {
+                link.InlandPoint = at;
+                Mod.Log.Warn($"Placemaker city: {(train ? "train" : "power")} outside connection at ({at.x:F0},{at.y:F0}) has no nearby external {(train ? "train track" : "high-voltage line")}");
+                return;
+            }
+            float da = math.distance(best.A.xz, at), dd = math.distance(best.D.xz, at);
+            // the inland endpoint is the one farther from the map-edge connection object
+            bool inlandIsA = da >= dd;
+            float2 inland = inlandIsA ? best.A.xz : best.D.xz;
+            float2 other = inlandIsA ? best.D.xz : best.A.xz;
+            float2 inward = inland - bestHit;
+            if (math.length(inward) < 1.5f) inward = inland - other;
+            inward = math.lengthsq(inward) > 1e-5f ? math.normalize(inward) : float2.zero;
+            link.InlandPoint = inland;
+            link.InlandTangent = inward;
+            link.Width = best.Width;
+            link.AttachId = best.Id;
+            link.NetPrefab = "";
+            link.Point = at;
+            Mod.Log.Info($"Placemaker city: {(train ? "train" : "power")} outside connection at ({at.x:F0},{at.y:F0}) -> {(train ? "track" : "high-voltage line")} {(best.Id >= 0 ? "found" : "missing")}, hit ({bestHit.x:F0},{bestHit.y:F0}) d={bestD:F1} m, inland ({inland.x:F0},{inland.y:F0}), width {best.Width:F0} m, attach={(best.Id >= 0 ? "yes" : "no")}");
+        }
+
         private void CaptureGates(CitySite site)
         {
             using var q = _em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Objects.OutsideConnection>(),
@@ -397,14 +505,14 @@ namespace Placemaker.Game.City
                 if (!_em.HasComponent<PrefabRef>(e)) continue;
                 var prefab = _em.GetComponentData<PrefabRef>(e).m_Prefab;
                 if (!_em.HasComponent<OutsideConnectionData>(prefab)) continue;
-                string type = _em.GetComponentData<OutsideConnectionData>(prefab).m_Type.ToString();
-                if (type != "Road") continue;
+                var connType = _em.GetComponentData<OutsideConnectionData>(prefab).m_Type;
+                if ((connType & OutsideConnectionTransferType.Road) == 0) continue;
                 var tr = _em.GetComponentData<global::Game.Objects.Transform>(e);
                 float2 at = new float2(tr.m_Position.x, tr.m_Position.z);
-                var near = QueryNets(at - new float2(90f), at + new float2(90f), 300, includeElevated: true);
+                var near = QueryNets(at - new float2(220f), at + new float2(220f), 600, includeElevated: true);
                 long bestId = -1;
                 float2 bestPoint = at;
-                float bestDist = 60f;
+                float bestDist = 180f;
                 bool bestRoad = false;
                 float bestWidth = 0f;
                 foreach (var n in near)

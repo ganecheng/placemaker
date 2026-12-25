@@ -149,9 +149,12 @@ namespace Placemaker.Game.Build
                 // Bridges/piers/boardwalks keep their planned deck: short pieces, each node with its own
                 // elevation and forced elevated (CourseFitting.FitElevated explains why not one course).
                 bool elevated = !net.FollowTerrain;
+                bool smoothGrade = net.Category == "net.rail";
                 var pieces = elevated
                     ? CourseFitting.FitElevated(new Cubic(net.A, net.B, net.C, net.D), settings.MaxLength > 1f ? math.min(ElevatedPieceLength, settings.MaxLength) : ElevatedPieceLength)
-                    : CourseFitting.Fit(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings);
+                    : smoothGrade
+                        ? CourseFitting.FitSmoothGrade(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings.MaxLength, net.StartAttach >= 0, net.EndAttach >= 0)
+                        : CourseFitting.Fit(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings);
                 long key = PlanWork.Key(w);
                 bool any = false;
                 for (int p = 0; p < pieces.Count; p++)
@@ -241,10 +244,46 @@ namespace Placemaker.Game.Build
                 float d = MathUtils.Distance(curve.xz, position.xz, out float t);
                 if (d > AttachTolerance) return pos;
                 var edge = EntityManager.GetComponentData<Edge>(target);
-                if (t <= 0.01f) { pos.m_Entity = edge.m_Start; pos.m_SplitPosition = 0f; }
-                else if (t >= 0.99f) { pos.m_Entity = edge.m_End; pos.m_SplitPosition = 1f; }
-                else { pos.m_Entity = target; pos.m_SplitPosition = t; }
-                pos.m_Position = MathUtils.Position(curve, t);
+                float nodeOffset = 0f;
+                try
+                {
+                    if (EntityManager.HasComponent<Composition>(target))
+                    {
+                        var ce = EntityManager.GetComponentData<Composition>(target).m_Edge;
+                        if (ce != Entity.Null && EntityManager.HasComponent<NetCompositionData>(ce))
+                            nodeOffset = EntityManager.GetComponentData<NetCompositionData>(ce).m_NodeOffset;
+                    }
+                }
+                catch (Exception) { }
+                float lenStart = t <= 0.01f ? 0f : MathUtils.Length(curve.xz, new Bounds1(0f, t));
+                float lenEnd = t >= 0.99f ? 0f : MathUtils.Length(curve.xz, new Bounds1(t, 1f));
+                float ownHalf = 0f;
+                try
+                {
+                    if (EntityManager.HasComponent<NetGeometryData>(prefab))
+                        ownHalf = EntityManager.GetComponentData<NetGeometryData>(prefab).m_DefaultWidth * 0.5f;
+                }
+                catch (Exception) { }
+                float3 nodeStartPos = EntityManager.GetComponentData<global::Game.Net.Node>(edge.m_Start).m_Position;
+                float3 nodeEndPos = EntityManager.GetComponentData<global::Game.Net.Node>(edge.m_End).m_Position;
+                float dStart = math.distance(position.xz, nodeStartPos.xz);
+                float dEnd = math.distance(position.xz, nodeEndPos.xz);
+                float nodeSnap = math.max(nodeOffset, ownHalf + 0.5f);
+                bool nearStart = t <= 0.01f || dStart <= nodeSnap || (nodeOffset > 0f && lenStart <= nodeOffset);
+                bool nearEnd = t >= 0.99f || dEnd <= nodeSnap || (nodeOffset > 0f && lenEnd <= nodeOffset);
+                if (nearStart && (!nearEnd || lenStart <= lenEnd))
+                {
+                    // the game snaps an attachment closer than the node offset to the edge node;
+                    // use the node position so the emitted curve and the built temporary agree
+                    pos.m_Entity = edge.m_Start; pos.m_SplitPosition = 0f;
+                    pos.m_Position = EntityManager.GetComponentData<global::Game.Net.Node>(edge.m_Start).m_Position;
+                }
+                else if (nearEnd)
+                {
+                    pos.m_Entity = edge.m_End; pos.m_SplitPosition = 1f;
+                    pos.m_Position = EntityManager.GetComponentData<global::Game.Net.Node>(edge.m_End).m_Position;
+                }
+                else { pos.m_Entity = target; pos.m_SplitPosition = t; pos.m_Position = MathUtils.Position(curve, t); }
             }
             else if (EntityManager.HasComponent<global::Game.Net.Node>(target))
             {
@@ -292,7 +331,16 @@ namespace Placemaker.Game.Build
             bool mineRoad = EntityManager.HasComponent<RoadData>(prefab), otherRoad = EntityManager.HasComponent<RoadData>(other);
             bool minePath = EntityManager.HasComponent<PathwayData>(prefab), otherPath = EntityManager.HasComponent<PathwayData>(other);
             // Footpath entrances (parking US3/US4) may end on a road like a vanilla pedestrian path does.
-            return (mineRoad && otherRoad) || (minePath && (otherPath || otherRoad));
+            if ((mineRoad && otherRoad) || (minePath && (otherPath || otherRoad))) return true;
+            // (V8) rail tracks attach to rail track markers / station track subnets, high-voltage lines to
+            // high-voltage line / transformer HV marker nets: same required net layer.
+            if (EntityManager.HasComponent<NetData>(prefab) && EntityManager.HasComponent<NetData>(other))
+            {
+                var mineLayers = EntityManager.GetComponentData<NetData>(prefab).m_RequiredLayers;
+                var otherLayers = EntityManager.GetComponentData<NetData>(other).m_RequiredLayers;
+                return (mineLayers & otherLayers) != default;
+            }
+            return false;
         }
 
         /// <summary>Inverse of <see cref="NetRefs.Encode"/>.</summary>

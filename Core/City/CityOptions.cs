@@ -32,10 +32,12 @@ namespace Placemaker.Core.City
         public uint Seed = 0;
         public bool Services = true;
         public bool Parks = true;
+        /// <summary>(V8) Edge margin in metres; 0 = the default of the selected scope (whole map 500 m, region 100 m, 2x2 80 m, tile 30 m).</summary>
+        public int EdgeMarginM = 0;
 
         public CityPlanOptions Clone() => new CityPlanOptions
         {
-            Density = Density, Style = Style, Seed = Seed, Services = Services, Parks = Parks,
+            Density = Density, Style = Style, Seed = Seed, Services = Services, Parks = Parks, EdgeMarginM = EdgeMarginM,
         };
 
         public static string DensityId(CityDensity d) =>
@@ -88,6 +90,7 @@ namespace Placemaker.Core.City
             s.Seed = o.Seed;
             s.EnableServices = o.Services;
             s.EnableParks = o.Parks;
+            if (o.EdgeMarginM > 0) s.EdgeMarginM = Math.Min(2000, o.EdgeMarginM);
             switch (o.Density)
             {
                 case CityDensity.Sparse:

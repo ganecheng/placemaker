@@ -325,6 +325,7 @@ export function normalizeCity(raw: unknown): CityState {
         seed: Math.max(0, Math.round(Number(op.seed) || 0)),
         services: op.services !== false,
         parks: op.parks !== false,
+        edgeMarginM: Math.max(0, Math.round(Number(op.edgeMarginM) || 0)),
     };
     let planning: CityPlanningView | undefined;
     if (isObj(v.planning))
@@ -398,6 +399,22 @@ export function normalizeCity(raw: unknown): CityState {
             services: typeof p.services === "boolean" ? p.services : undefined,
             parks: typeof p.parks === "boolean" ? p.parks : undefined,
             theme: typeof p.theme === "string" ? p.theme : undefined,
+            edgeMarginM: Number(p.edgeMarginM) || 0,
+            skippedMargin: Number(p.skippedMargin) || 0,
+            railPresent: p.railPresent === true,
+            railLinked: p.railLinked === true,
+            railLinkM: Number(p.railLinkM) || 0,
+            railStationX: Number(p.railStationX) || 0,
+            railStationY: Number(p.railStationY) || 0,
+            powerPresent: p.powerPresent === true,
+            powerLinked: p.powerLinked === true,
+            powerLinkM: Number(p.powerLinkM) || 0,
+            powerStationX: Number(p.powerStationX) || 0,
+            powerStationY: Number(p.powerStationY) || 0,
+            externalBuildings: Number(p.externalBuildings) || 0,
+            externalNets: Number(p.externalNets) || 0,
+            validationOverlaps: Number(p.validationOverlaps) || 0,
+            validationInvalidShapes: Number(p.validationInvalidShapes) || 0,
         };
     }
     let build: CityBuildView | undefined;
@@ -418,7 +435,7 @@ export function normalizeCity(raw: unknown): CityState {
                           index: Number(cur.index) || 0,
                           id: String(cur.id),
                           progress: Math.max(0, Math.min(1, Number(cur.progress) || 0)),
-                          task: cur.task === "roads" || cur.task === "buildings" || cur.task === "amenities" ? cur.task : undefined,
+                          task: cur.task === "roads" || cur.task === "buildings" || cur.task === "amenities" || cur.task === "external" ? cur.task : undefined,
                       }
                     : undefined,
             categories: arr<any>(b.categories)
@@ -442,6 +459,8 @@ export function normalizeCity(raw: unknown): CityState {
                     serviceItemsBuilt: Number(c.serviceItemsBuilt) || 0,
                     amenityItemsPlanned: Number(c.amenityItemsPlanned) || 0,
                     amenityItemsBuilt: Number(c.amenityItemsBuilt) || 0,
+                    externalItemsPlanned: Number(c.externalItemsPlanned) || 0,
+                    externalItemsBuilt: Number(c.externalItemsBuilt) || 0,
                     groupId: typeof c.groupId === "number" ? c.groupId : undefined,
                     seconds: typeof c.seconds === "number" ? c.seconds : undefined,
                     error: normalizeLoc(c.error),
@@ -582,6 +601,8 @@ export const act = {
     setCitySeed: (seed: number) => fire(Triggers.citySeed, seed),
     setCityServices: (on: boolean) => fire(Triggers.cityServices, on),
     setCityParks: (on: boolean) => fire(Triggers.cityParks, on),
+    /** City mode V8: edge margin in metres (0 = scope default). */
+    setCityEdgeMargin: (metres: number) => fire(Triggers.cityEdgeMargin, metres),
     /** City mode: plan the selected scope (latest request wins). */
     cityPlan: () => fire(Triggers.cityPlan),
     /** City mode: cancel the running plan. */

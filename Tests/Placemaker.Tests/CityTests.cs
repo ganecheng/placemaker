@@ -107,13 +107,15 @@ namespace Placemaker.Tests
             Assert.Equal(0, st.EdgesArterial);
             Assert.Equal(36, st.EdgesCollector);                  // lines 0, 3, 6
             Assert.Equal(48, st.EdgesLocal);
-            Assert.Equal(8_400.0, st.RoadM, 1);                   // 84 × 100 m
+            Assert.Equal(30f, st.EdgeMarginM, 2);                  // V8 tile default edge margin
+            Assert.Equal(8, st.SkippedMargin);
+            Assert.Equal(8, st.SkippedCells);                     // margin cells reported in skipped cells
+            Assert.Equal(7_560.0, st.RoadM, 1);                   // 84 × 540/6 m
             Assert.Equal(45, st.Junctions);                       // 5×5 degree-4 + 20 boundary degree-3
-            Assert.Equal(0, st.SkippedCells);
             Assert.Equal(0, st.Gates);
             Assert.True(st.Connected);
             Assert.Equal(600 * 600, st.AreaM2);
-            Assert.Equal(100.0, st.CellSizeM, 3);
+            Assert.Equal(540.0 / 6.0, st.CellSizeM, 3);
             Assert.All(layout.Roads, e => Assert.Equal(0, e.Chunk));
             Assert.All(layout.Blocks, b => Assert.Equal(0, b.Chunk));
 
@@ -135,7 +137,7 @@ namespace Placemaker.Tests
             Assert.Equal(84, cp.Edges.Length);
             Assert.Equal(84, cp.Items);
             Assert.Equal(84, cp.EdgeIndices.Length);
-            Assert.Equal(8_400f, cp.RoadM, 1);
+            Assert.Equal(7_560f, cp.RoadM, 1);
             var layer = cp.Plan.Layers[0];
             Assert.Equal(CityLayout.GeneratorId, layer.GeneratorId);
             Assert.Equal(84, layer.Nets.Count);
@@ -169,7 +171,8 @@ namespace Placemaker.Tests
             Assert.Equal(96, st.EdgesArterial);                   // lines 0,4,8,12
             Assert.Equal(72, st.EdgesCollector);                  // lines 2,6,10
             Assert.Equal(144, st.EdgesLocal);
-            Assert.Equal(46_800.0, st.RoadM, 1);                  // 312 × 150 m
+            Assert.Equal(100f, st.EdgeMarginM, 2);
+            Assert.Equal(41_600.0, st.RoadM, 1);                  // 312 × 1600/12 m
             Assert.True(st.Connected);
             Assert.All(layout.Chunks, c => Assert.True(c.EdgeCount > 0));
             Assert.Equal(layout.Roads.Count, layout.Chunks.Sum(c => c.EdgeCount));
@@ -229,11 +232,16 @@ namespace Placemaker.Tests
             Assert.True(st.SkippedRural > 4_000, "rural cells " + st.SkippedRural);
             Assert.Contains(layout.Towns, t => t.Main);
             Assert.Equal(1, layout.Towns.Count(t => t.Main));
-            // flat map: every cell outside the towns is rural (highway corridors run through the countryside)
-            Assert.Equal(0, st.SkippedCells);
+            // V8 edge margin leaves the border unbuilt and reports its skipped cells
+            Assert.Equal(500f, st.EdgeMarginM, 2);
+            Assert.True(st.SkippedMargin > 500, "margin cells " + st.SkippedMargin);
+            Assert.Equal(st.SkippedMargin, st.SkippedCells);
             Assert.True(st.Connected);
             Assert.Equal(0, st.SkippedWater);
             Assert.Equal(0, st.SkippedSteep);
+            Assert.Equal(0, st.SkippedObstacle);
+            Assert.Equal(0, st.SkippedHighway);
+            Assert.True(st.SkippedRural > 0);
             // each gate attach id sits on exactly one highway end
             var attaches = layout.Roads.SelectMany(e => new[] { e.StartAttach, e.EndAttach }).Where(a => a >= 0).ToList();
             foreach (long id in new long[] { 101, 102, 103, 104 }) Assert.Equal(1, attaches.Count(a => a == id));
@@ -265,7 +273,7 @@ namespace Placemaker.Tests
             // grid rows: the grid edges cannot cross the band, but a straight diagonal connector can pass the gap.
             float2 mn = new float2(-7168f), mx = new float2(7168f);
             var site = CitySite.Create(mn, mx, 28f);
-            float gMin = -7168f + 60f, S = 14216f / 72f;
+            float gMin = -7168f + 500f, S = 13336f / 72f;
             float bandX = gMin + 34.5f * S;
             float row34 = gMin + 34f * S, row35 = gMin + 35f * S;
             float gapLo = row34 + 15f, gapHi = row35 - 13f;
@@ -464,7 +472,7 @@ namespace Placemaker.Tests
             var site = FlatSite(float2.zero, 600f, 8f);
             site.Obstacles.Add(new CitySiteQuad
             {
-                A = new float2(130f, 130f), B = new float2(170f, 130f), C = new float2(170f, 170f), D = new float2(130f, 170f),
+                A = new float2(120f, 120f), B = new float2(160f, 120f), C = new float2(160f, 160f), D = new float2(120f, 160f),
             });
             var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
             AssertLayoutInvariants(layout);
@@ -482,7 +490,7 @@ namespace Placemaker.Tests
             site.Nets.Add(new CitySiteNet
             {
                 Id = 77,
-                A = new float3(0f, 0f, 150f), B = new float3(150f, 0f, 150f), C = new float3(300f, 0f, 150f), D = new float3(450f, 0f, 150f),
+                A = new float3(0f, 0f, 135f), B = new float3(150f, 0f, 135f), C = new float3(300f, 0f, 135f), D = new float3(450f, 0f, 135f),
                 Width = 12f, IsRoad = true,
             });
             var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
@@ -500,7 +508,7 @@ namespace Placemaker.Tests
                 {
                     float2 p = math.lerp(e.A.xz, e.D.xz, k / 20f);
                     if (p.x >= 0f && p.x <= 450f)
-                        Assert.True(math.abs(p.y - 150f) > e.Width * 0.5f + 2.5f - 1.02f, $"road {e.Index} at {p} overlaps the existing road");
+                        Assert.True(math.abs(p.y - 135f) > e.Width * 0.5f + 2.5f - 1.02f, $"road {e.Index} at {p} overlaps the existing road");
                 }
             }
             // V5: one access road leaves a perimeter node and attaches to the existing road
@@ -742,10 +750,10 @@ namespace Placemaker.Tests
             Assert.Equal("planned", planned["stage"].AsString());
             var plan = planned["plan"];
             Assert.Equal("tile", plan["scopeKind"].AsString());
-            Assert.Equal(8.4, plan["roadKm"].AsNumber(), 2);
+            Assert.Equal(7.56, plan["roadKm"].AsNumber(), 2);
             Assert.Equal(0.0, plan["highwayKm"].AsNumber(), 3);
-            Assert.Equal(3.6, plan["collectorKm"].AsNumber(), 2);
-            Assert.Equal(4.8, plan["localKm"].AsNumber(), 2);
+            Assert.Equal(3.24, plan["collectorKm"].AsNumber(), 2);
+            Assert.Equal(4.32, plan["localKm"].AsNumber(), 2);
             Assert.Equal(36, plan["blocks"].AsNumber());
             Assert.Equal(1, plan["chunks"].AsNumber());
             Assert.Equal(84, plan["items"].AsNumber());
@@ -952,6 +960,177 @@ namespace Placemaker.Tests
             Assert.Contains(layout.Roads, e => e.GridKind < 0 && e.Class == CityRoadClass.Local);
             Assert.True(st.Connected);
             Assert.True(st.Blocks > 0);
+        }
+
+        // ───────────── V8: edge margin, outside rail / power links, validation baseline ─────────────
+
+        [Fact]
+        public void EdgeMarginKeepsNormalGridAndBlocksInsideAndCountsSkippedCells()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero));
+            var st = layout.Stats;
+            Assert.Equal(30f, st.EdgeMarginM, 2);
+            Assert.True(st.SkippedMargin > 0);
+            Assert.Equal(st.SkippedMargin, st.SkippedCells);
+            Assert.True(layout.BuildMax.x - layout.BuildMin.x < 600f - 2f * 30f + 1f);
+            foreach (var e in layout.Roads.Where(r => r.GridKind >= 0))
+            {
+                Assert.True(math.all(e.A.xz >= layout.BuildMin - 0.1f) && math.all(e.A.xz <= layout.BuildMax + 0.1f), "grid road A inside margin");
+                Assert.True(math.all(e.D.xz >= layout.BuildMin - 0.1f) && math.all(e.D.xz <= layout.BuildMax + 0.1f), "grid road D inside margin");
+            }
+            foreach (var b in layout.Blocks)
+                foreach (var p in b.Ring)
+                    Assert.True(math.all(p >= layout.BuildMin - 0.1f) && math.all(p <= layout.BuildMax + 0.1f), "block inside margin");
+            Assert.Equal(0, st.ValidationOverlaps);
+            Assert.Equal(0, st.ValidationInvalidShapes);
+        }
+
+        [Fact]
+        public void EdgeMarginOptionOverridesScopeDefault()
+        {
+            var settings = CityLayoutSettings.For(CityScopeKind.SingleTile);
+            Assert.Equal(30f, settings.EdgeMarginM);
+            var resolved = CityOptionRules.Apply(settings, new CityPlanOptions { EdgeMarginM = 120 }, "");
+            Assert.Equal(CityStyle.Balanced, resolved);
+            Assert.Equal(120f, settings.EdgeMarginM);
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero), settings);
+            Assert.Equal(120f, layout.Stats.EdgeMarginM, 2);
+            Assert.Equal(360f, layout.BuildMax.x - layout.BuildMin.x, 2);
+            Assert.True(layout.Stats.SkippedMargin > 16);
+            Assert.True(layout.Stats.Blocks > 0);
+            Assert.Equal(0, layout.Stats.ValidationOverlaps);
+            Assert.Equal(0, layout.Stats.ValidationInvalidShapes);
+        }
+
+        [Fact]
+        public void WholeMapExternalRailAndPowerLinksArePlannedInsideTheMargin()
+        {
+            var site = FlatSite(float2.zero, CityScope.MapSizeMeters, 112f);
+            site.RailLink = new CityOutsideNet
+            {
+                Kind = "rail", Present = true, Name = "Train",
+                Point = new float2(7160f, -900f), InlandPoint = new float2(7000f, -900f), AttachId = 501,
+            };
+            site.PowerLink = new CityOutsideNet
+            {
+                Kind = "power", Present = true, Name = "Power",
+                Point = new float2(-7160f, -1600f), InlandPoint = new float2(-7000f, -1600f), AttachId = 502,
+            };
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            AssertLayoutInvariants(layout);
+            var st = layout.Stats;
+            Assert.True(st.RailPresent && st.RailLinked, "rail link: " + layout.External.Rail.Note);
+            Assert.True(st.PowerPresent && st.PowerLinked, "power link: " + layout.External.Power.Note);
+            Assert.Equal(2, st.ExternalBuildings);
+            Assert.True(st.ExternalNets >= 2, "external net pieces " + st.ExternalNets);
+            Assert.Equal(2, layout.External.Buildings.Count);
+            Assert.Contains(layout.External.Buildings, b => b.Kind == CityExternalBuildingKind.TrainStation && b.Prefab == "TrainStation02");
+            Assert.Contains(layout.External.Buildings, b => b.Kind == CityExternalBuildingKind.Transformer && b.Prefab == "TransformerStation02");
+            foreach (var b in layout.External.Buildings)
+            {
+                Assert.True(math.all(b.Min >= layout.BuildMin - 0.1f) && math.all(b.Max <= layout.BuildMax + 0.1f), "external building inside margin");
+                if (b.Kind == CityExternalBuildingKind.TrainStation)
+                {
+                    Assert.True(math.all(b.TrackA >= layout.BuildMin - 0.1f) && math.all(b.TrackA <= layout.BuildMax + 0.1f), "station track A inside margin");
+                    Assert.True(math.all(b.TrackB >= layout.BuildMin - 0.1f) && math.all(b.TrackB <= layout.BuildMax + 0.1f), "station track B inside margin");
+                }
+                else Assert.True(math.all(b.MarkerPoint >= layout.BuildMin - 0.1f) && math.all(b.MarkerPoint <= layout.BuildMax + 0.1f), "HV marker inside margin");
+            }
+            Assert.Contains(layout.External.Nets, n => n.Kind == CityExternalKind.Rail && n.Asset == "Double Train Track" && n.Category == "net.rail" && n.StartAttach == 501);
+            Assert.Contains(layout.External.Nets, n => n.Kind == CityExternalKind.Power && n.Asset == "High-voltage Line" && n.Category == "net.power" && n.StartAttach == 502);
+            Assert.All(layout.External.Nets, n => Assert.True(n.EndAttach == -1 || n.EndAttach == CityExternalNet.AttachToBuilding));
+            Assert.Contains(layout.External.Nets, n => n.EndAttach == CityExternalNet.AttachToBuilding);
+            Assert.Equal(0, st.ValidationOverlaps);
+            Assert.Equal(0, st.ValidationInvalidShapes);
+
+            var plans = CityChunkPlans.Build(layout);
+            Assert.Equal(st.Chunks + 1, plans.Count);
+            var ep = plans[plans.Count - 1];
+            Assert.True(ep.IsExternal);
+            Assert.Equal(2, ep.ExternalBuildings.Length);
+            Assert.Equal(st.ExternalNets, ep.ExternalNets.Length);
+            Assert.Equal(2 + st.ExternalNets, ep.ExternalItems);
+            Assert.Equal(layout.External.Nets.Count, ep.Plan.Layers[0].Nets.Count);
+            Assert.All(ep.Plan.Layers[0].Nets, n => Assert.Contains(n.Category, new[] { "net.rail", "net.power" }));
+            var job = CityJob.FromLayout(layout, plans);
+            Assert.Equal(st.Chunks + 1, job.Total);
+            Assert.Equal(ep.ExternalItems, job.TotalExternalItems);
+            Assert.Equal(ep.ExternalItems, job.Chunks.Last().ExternalItemsPlanned);
+            var prog = new CityProgress(job);
+            Assert.Equal(ep.ExternalItems, prog.Category(CityJob.ExternalCategoryId).Planned);
+            int last = plans.Count - 1;
+            prog.BeginBuild();
+            prog.BeginChunk(last);
+            prog.ChunkDone(last, 0, 0, 0, 0, 0, 0, 0, ep.ExternalItems, 1.0);
+            Assert.Equal(ep.ExternalItems, prog.Category(CityJob.ExternalCategoryId).Built);
+            Assert.Equal(CityChunkPhase.Done, prog.Chunks[last].Phase);
+
+            // the deterministic planner repeats the same link layout
+            var again = CityLayout.Plan(site, CityScope.WholeMap());
+            Assert.Equal(st.ExternalBuildings, again.Stats.ExternalBuildings);
+            Assert.Equal(st.ExternalNets, again.Stats.ExternalNets);
+            Assert.Equal(st.RailLinked, again.Stats.RailLinked);
+            Assert.Equal(st.PowerLinked, again.Stats.PowerLinked);
+            Assert.Equal(st.ValidationOverlaps, again.Stats.ValidationOverlaps);
+            Assert.Equal(st.ValidationInvalidShapes, again.Stats.ValidationInvalidShapes);
+        }
+
+        [Fact]
+        public void ExternalLinksAreSkippedHonestlyWhenNoSiteFits()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            // external connections are only captured on whole-map scopes; a whole-map test with water covering
+            // the outer ring cannot place a station or transformer and must skip them truthfully.
+            Water(site, _ => true);
+            site.RailLink = new CityOutsideNet { Kind = "rail", Present = true, Point = new float2(7160f, -900f), InlandPoint = new float2(7000f, -900f), AttachId = 501 };
+            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            // No crash, truthful counters, and validation still reports clean shapes/overlaps.
+            Assert.True(layout.Stats.RailPresent);
+            Assert.False(layout.Stats.RailLinked);
+            Assert.Empty(layout.External.Buildings);
+            Assert.Equal(0, layout.Stats.ValidationOverlaps);
+            Assert.Equal(0, layout.Stats.ValidationInvalidShapes);
+        }
+
+        [Fact]
+        public void CityPlanValidatorReportsOverlapAndInvalidShape()
+        {
+            var site = FlatSite(float2.zero, 600f, 8f);
+            var layout = new CityLayout
+            {
+                Site = site,
+                Scope = CityScope.Tile(float2.zero),
+                Stats = new CityLayoutStats(),
+                Settings = CityLayoutSettings.For(CityScopeKind.SingleTile),
+                BuildMin = new float2(-200f, -200f),
+                BuildMax = new float2(200f, 200f),
+                Utilities = new CityUtilities(),
+                Services = new CityServices(),
+                External = new CityExternals(),
+            };
+            layout.Utilities.Buildings.Add(new CityUtilityBuilding
+            {
+                Kind = CityUtilityKind.Power, Prefab = "PowerA",
+                Min = new float2(-80f, -80f), Max = new float2(-10f, -10f),
+            });
+            layout.Services.Buildings.Add(new CityServiceBuilding
+            {
+                Kind = CityServiceKind.Fire, Prefab = "FireB",
+                Min = new float2(-60f, -60f), Max = new float2(20f, 20f),
+            });
+            layout.External.Buildings.Add(new CityExternalBuilding
+            {
+                Kind = CityExternalBuildingKind.Transformer, Prefab = "TooFar",
+                Min = new float2(210f, 0f), Max = new float2(230f, 16f),
+                Position = new float3(220f, 0f, 8f),
+                MarkerPoint = new float2(240f, 8f),
+            });
+            CityPlanValidator.Run(layout, layout.Stats);
+            Assert.True(layout.Stats.ValidationOverlaps >= 1, "overlaps " + layout.Stats.ValidationOverlaps);
+            Assert.True(layout.Stats.ValidationInvalidShapes >= 1, "invalid " + layout.Stats.ValidationInvalidShapes);
+            Assert.False(string.IsNullOrEmpty(layout.Stats.ValidationNote));
         }
     }
 }

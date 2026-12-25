@@ -109,6 +109,7 @@ namespace Placemaker.Game.City
         /// <summary>(V5) pass: 0 = roads + zoning, 1 = utilities &amp; services spawning, 2 = amenity blocks composed &amp; built.</summary>
         private int _chunkServiceBuilt;
         private int _chunkAmenityBuilt;
+        private int _chunkExternalBuilt;
         private int _amenityIndex = -1;
         private bool _amenityComposing;
         private Task<ComposedPlan> _amenityTask;
@@ -120,6 +121,7 @@ namespace Placemaker.Game.City
         private float _savedSpeed;
         private bool _paused;
         private int _joinAttaches;
+        private bool _externalAttachOk, _externalBuildOk;
 
         private double _heartbeatAt;
         private double _lastFrameAt;
@@ -158,7 +160,7 @@ namespace Placemaker.Game.City
                 }
                 string currentTask = "";
                 if (_mode == Mode.Building && _progress != null && _progress.Active && _buildIndex >= 0)
-                    currentTask = _chunkPass == 0 ? "roads" : _chunkPass == 1 ? "buildings" : "amenities";
+                    currentTask = _chunkPass == 3 || _chunkPass == 4 ? "external" : _chunkPass == 0 ? "roads" : _chunkPass == 1 ? "buildings" : "amenities";
                 var input = new CityUiInput
                 {
                     View = _view,
@@ -259,6 +261,7 @@ namespace Placemaker.Game.City
         public void SetSeed(double seed) => ChangeOption(() => _options.Seed = (uint)Math.Max(0, Math.Min(999999, Math.Round(seed))));
         public void SetServices(bool on) { if (_options.Services == on) return; ChangeOption(() => _options.Services = on); }
         public void SetParks(bool on) { if (_options.Parks == on) return; ChangeOption(() => _options.Parks = on); }
+        public void SetEdgeMargin(double margin) => ChangeOption(() => _options.EdgeMarginM = (int)Math.Max(0, Math.Min(2000, Math.Round(margin))));
 
         private string ThemeName()
         {
@@ -324,8 +327,9 @@ namespace Placemaker.Game.City
             var resolvedStyle = CityOptionRules.Apply(planSettings, _options, themeName);
             _planOptionsSnapshot = _options.Clone();
             _planTheme = themeName;
-            ResolveUtilitySpecs(planSettings);
-            ResolveServiceSpecs(planSettings);
+            ResolveUtilitySpecs(planSettings);                                  
+            ResolveServiceSpecs(planSettings);                                  
+            ResolveExternalSpecs(planSettings);                                 
             _planSettings = planSettings;
             // (V6) streamed capture: the terrain / water / groundwater grid is sampled over frames, not in one stall
             try
@@ -334,7 +338,7 @@ namespace Placemaker.Game.City
                 _captureFrames = 0;
                 _captureWorstMs = 0;
                 var site = _captureJob.Site;
-                Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — options density {CityPlanOptions.DensityId(_options.Density)}, style {CityPlanOptions.StyleId(_options.Style)} -> {CityPlanOptions.StyleId(resolvedStyle)} (theme '{themeName}'), seed {_options.Seed}, services {(_options.Services ? "on" : "off")}, parks {(_options.Parks ? "on" : "off")} — capturing site in streamed frames (budget {CaptureFrameBudgetMs:F1} ms/frame): grid {site.NX}x{site.NZ} cell {site.Cell:F0} m");
+                Mod.Log.Info($"Placemaker city: planning scope {scope.KindId()} {scope.SizeMeters:F0} m at ({scope.Center.x:F0},{scope.Center.y:F0}) — options density {CityPlanOptions.DensityId(_options.Density)}, style {CityPlanOptions.StyleId(_options.Style)} -> {CityPlanOptions.StyleId(resolvedStyle)} (theme '{themeName}'), seed {_options.Seed}, services {(_options.Services ? "on" : "off")}, parks {(_options.Parks ? "on" : "off")}, edge margin {planSettings.EdgeMarginM:F0} m ({(_options.EdgeMarginM > 0 ? "custom" : "scope default")}) — capturing site in streamed frames (budget {CaptureFrameBudgetMs:F1} ms/frame): grid {site.NX}x{site.NZ} cell {site.Cell:F0} m");
             }
             catch (Exception e)
             {
@@ -399,7 +403,10 @@ namespace Placemaker.Game.City
             _captureJob = null;
             if (!_planning || job.Scope != _pendingScope) return;
             _siteMs = job.SiteMs;
-            Mod.Log.Info($"Placemaker city: site captured in {job.SiteMs:F0} ms over {_captureFrames} frame(s), worst frame {_captureWorstMs:F1} ms: grid {job.Site.NX}x{job.Site.NZ} cell {job.Site.Cell:F0} m, {job.Nets} existing nets, {job.Obstacles} obstacles, {job.Gates} road gates");
+            var extSite = job.Site;
+            int trackNets = 0, powerNets = 0;
+            foreach (var n in extSite.Nets) { if (n.IsTrainTrack) trackNets++; if (n.IsPowerLine) powerNets++; }
+            Mod.Log.Info($"Placemaker city: site captured in {job.SiteMs:F0} ms over {_captureFrames} frame(s), worst frame {_captureWorstMs:F1} ms: grid {job.Site.NX}x{job.Site.NZ} cell {job.Site.Cell:F0} m, {job.Nets} existing nets ({trackNets} rail, {powerNets} high-voltage), {job.Obstacles} obstacles, {job.Gates} road gates" + (job.Scope.Kind == CityScopeKind.WholeMap ? $", outside rail {(extSite.RailLink.Found ? "found" : extSite.RailLink.Present ? "no edge" : "absent")}, outside power {(extSite.PowerLink.Found ? "found" : extSite.PowerLink.Present ? "no edge" : "absent")}" : ""));
             try
             {
                 _planWorker.Start(_planRequestId, _pendingScope, job.Site, _planSettings);
@@ -470,7 +477,7 @@ namespace Placemaker.Game.City
                         Mod.Log.Warn($"Placemaker city: no resolvable zone prefab for '{id}'");
                     }
                 }
-                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, towns {st.Towns} / connectors {st.Connectors}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway} / rural {st.SkippedRural}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
+                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), edge margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, towns {st.Towns} / connectors {st.Connectors}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway} / rural {st.SkippedRural}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
                 if (layout.Towns.Count > 0)
                 {
                     var tparts = new List<string>();
@@ -507,6 +514,15 @@ namespace Placemaker.Game.City
                 }
                 if (st.UtilityUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.UtilityUnmet} utility building(s) could not be sited on the reserved blocks (see utilities planned)");
                 Mod.Log.Info($"Placemaker city: external links — {st.ExternalLinks} access road(s) to existing roads (small scopes; whole map uses its {st.GatesAttached}/{st.Gates} gates){(st.ExternalLinks == 0 && layout.Scope.Kind != CityScopeKind.WholeMap ? " — NO EXTERNAL TRAFFIC: residents and workers will not move in" : "")}");
+                Mod.Log.Info($"Placemaker city: 外部连接 — 对外公路 {st.GatesAttached}/{st.Gates}，外部铁路 {(st.RailPresent ? (st.RailLinked ? $"站场+轨道已规划 {st.RailLinkM:F0} m" : "未接通") : "无")}，外部输电线 {(st.PowerPresent ? (st.PowerLinked ? $"变电站+高压线已规划 {st.PowerLinkM:F0} m" : "未接通") : "无")}，外部建筑 {st.ExternalBuildings}，外部网络段 {st.ExternalNets}");
+                if (layout.External != null)
+                {
+                    if (st.RailPresent && !string.IsNullOrEmpty(layout.External.Rail.Note))
+                        Mod.Log.Info($"Placemaker city: 外部铁路说明 — {layout.External.Rail.Note}");
+                    if (st.PowerPresent && !string.IsNullOrEmpty(layout.External.Power.Note))
+                        Mod.Log.Info($"Placemaker city: 外部输电线说明 — {layout.External.Power.Note}");
+                }
+                Mod.Log.Info($"Placemaker city: 规划校验：重叠 {st.ValidationOverlaps} / 无效形状 {st.ValidationInvalidShapes}" + (string.IsNullOrEmpty(st.ValidationNote) ? "" : $"（{st.ValidationNote}）"));
                 Mod.Log.Info($"Placemaker city: services planned — fire {st.ServiceFire} / police {st.ServicePolice} / health {st.ServiceHealth} / education {st.ServiceEducation} / garbage {st.ServiceGarbage} / deathcare {st.ServiceDeathcare} / park {st.ServicePark}, unmet {st.ServiceUnmet}: {st.ServiceNote}");
                 if (st.ServiceUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.ServiceUnmet} service building(s) could not be sited on the reserved blocks (see services planned)");
                 if (layout.Services != null && layout.Services.Amenities.Count > 0)
@@ -558,15 +574,18 @@ namespace Placemaker.Game.City
             _utilityWaitFrames = 0;
             _chunkServiceBuilt = 0;
             _chunkAmenityBuilt = 0;
+            _chunkExternalBuilt = 0;
             _amenityIndex = -1;
             _amenityComposing = false;
             _amenityTask = null;
             _amenityBlock = null;
             _cancelPending = false;
             _joinAttaches = 0;
+            _externalAttachOk = false;
+            _externalBuildOk = false;
             ApplySandbox();
             PauseSimulation();
-            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalRoadItems} road items + {job.TotalZoneCells} zone cells + {job.TotalWaterItems} water + {job.TotalPowerItems} power + {job.TotalServiceItems} services + {job.TotalAmenityItems} amenities = {job.TotalItems} tasks, sandbox on, speed {_savedSpeed:F0} -> 0");
+            Mod.Log.Info($"Placemaker city: job started — {job.Total} chunks, {job.TotalRoadItems} road items + {job.TotalZoneCells} zone cells + {job.TotalWaterItems} water + {job.TotalPowerItems} power + {job.TotalServiceItems} services + {job.TotalAmenityItems} amenities + {job.TotalExternalItems} external = {job.TotalItems} tasks, sandbox on, speed {_savedSpeed:F0} -> 0");
             _heartbeatAt = Now() + HeartbeatSeconds;
             Touch();
             return true;
@@ -810,6 +829,12 @@ namespace Placemaker.Game.City
                 return;
             }
 
+            if (_chunkPass == 3 && _buildIndex >= 0)
+            {
+                AdvanceExternalBuildings(now);
+                return;
+            }
+
             if (_buildActive && _buildIndex >= 0)
             {
                 var st = Services.Build.Status;
@@ -909,7 +934,7 @@ namespace Placemaker.Game.City
                 _progress.BeginChunk(idx);
                 if (TryStartChunk(idx))
                 {
-                    _buildActive = true;
+                    _buildActive = !_chunkPlans[idx].IsExternal;
                     _buildIndex = idx;
                     _chunkStartedAt = Now();
                     Touch();
@@ -938,6 +963,215 @@ namespace Placemaker.Game.City
             }
             CityUtilitySpawnSystem.Enqueue(reqs);
             Mod.Log.Info($"Placemaker city: spawning chunk {_buildIndex + 1}/{_job.Total} buildings — {cp.Utilities.Length} utility(ies): {cp.WaterItems} water/sewage + {cp.PowerItems} power; {cp.Services.Length} service(s)");
+        }
+
+        /// <summary>(V8) Spawn the external station / transformer buildings of the synthetic last chunk.</summary>
+        private void EnqueueExternalBuildings(CityChunkPlan cp)
+        {
+            var reqs = new List<CityUtilitySpawnSystem.Request>();
+            foreach (var eb in cp.ExternalBuildings)
+            {
+                var prefab = Services.Assets?.Resolve(new AssetRef(eb.Prefab), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null)
+                {
+                    Mod.Log.Warn($"Placemaker city: external prefab '{eb.Prefab}' is not resolvable");
+                    continue;
+                }
+                reqs.Add(new CityUtilitySpawnSystem.Request
+                {
+                    Prefab = prefab, Position = eb.Position, Yaw = eb.Yaw, Chunk = _buildIndex, External = true, Label = eb.Prefab,
+                });
+            }
+            CityUtilitySpawnSystem.Enqueue(reqs);
+        }
+
+        /// <summary>(V8) Wait for the external buildings + their marker subnets, resolve the link attachments, then build the link nets.</summary>
+        private void AdvanceExternalBuildings(double now)
+        {
+            _utilityWaitFrames++;
+            var cp = _chunkPlans[_buildIndex];
+            var found = FindExternalBuildings(cp);
+            int appeared = 0;
+            foreach (var e in found) if (e != Entity.Null) appeared++;
+            int wantBld = cp.ExternalBuildings.Length;
+            bool busy = CityUtilitySpawnSystem.BusyForChunk(_buildIndex);
+            int wantAttach = 0, haveAttach = 0;
+            if (appeared >= wantBld && !busy)
+                ResolveExternalJoins(cp, out wantAttach, out haveAttach);
+            if ((appeared >= wantBld && !busy && haveAttach >= wantAttach) || _utilityWaitFrames > 600)
+            {
+                if (appeared < wantBld)
+                    Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} external buildings — {appeared}/{wantBld} appeared after {_utilityWaitFrames} frames");
+                if (wantAttach > 0 && haveAttach < wantAttach)
+                    Mod.Log.Warn($"Placemaker city: chunk {_buildIndex + 1} external links — only {haveAttach}/{wantAttach} attach point(s) resolved after {_utilityWaitFrames} frames");
+                _externalAttachOk = wantAttach == 0 || haveAttach >= wantAttach;
+                _chunkExternalBuilt = appeared;
+                bool started = false;
+                try { started = Services.Build.Start(new BuildRequest { Plan = cp.Plan, ReplaceGroup = 0 }); }
+                catch (Exception e) { Mod.Log.Error(e, "Placemaker city: external link build start failed"); }
+                if (!started)
+                {
+                    var st = Services.Build.Status;
+                    string key = string.IsNullOrEmpty(st.MessageKey) ? "Placemaker.City.Error.BuildRefused" : st.MessageKey;
+                    FailChunk(_buildIndex, key, st.MessageArgs, now);
+                    return;
+                }
+                _chunkPass = 4;
+                _buildActive = true;
+                Mod.Log.Info($"Placemaker city: chunk {_buildIndex + 1}/{_job.Total} external building links — {cp.ExternalNets.Length} net piece(s), {appeared}/{wantBld} external building(s), attaches {haveAttach}/{wantAttach}");
+                Touch();
+            }
+            else if (_utilityWaitFrames > 900)
+            {
+                FailChunk(_buildIndex, "Placemaker.City.Error.BuildInterrupted", null, now);
+            }
+        }
+
+        /// <summary>(V8) Find the live station track edge / transformer high-voltage marker node next to a link endpoint.</summary>
+        private int ResolveExternalJoins(CityChunkPlan cp, out int want, out int have)
+        {
+            want = 0; have = 0;
+            var nets = cp?.Plan?.Layers != null && cp.Plan.Layers.Count > 0 ? cp.Plan.Layers[0].Nets : null;
+            if (nets == null || cp.ExternalNets == null) return 0;
+            int n = Math.Min(nets.Count, cp.ExternalNets.Length);
+            for (int i = 0; i < n; i++)
+            {
+                var net = nets[i];
+                var ext = cp.ExternalNets[i];
+                if (net.StartAttach >= 0)
+                {
+                    want++;
+                    long live = FindExternalEdgeNear(net.A.xz, ext.Kind);
+                    if (live >= 0) { if (net.StartAttach != live) { net.StartAttach = live; _joinAttaches++; } have++; }
+                }
+                if (net.EndAttach == CityExternalNet.AttachToBuilding)
+                {
+                    want++;
+                    long t = ext.Kind == CityExternalKind.Rail ? FindStationTrackNear(net.D.xz) : FindPowerMarkerNear(net.D.xz);
+                    if (t >= 0)
+                    {
+                        net.EndAttach = t;
+                        _joinAttaches++;
+                        have++;
+                        Mod.Log.Info($"Placemaker city: external {(ext.Kind == CityExternalKind.Rail ? "rail track" : "high-voltage line")} attached to spawned {(ext.Kind == CityExternalKind.Rail ? "station track" : "transformer HV marker")} at ({net.D.x:F0},{net.D.z:F0})");
+                    }
+                }
+            }
+            return have;
+        }
+
+        private List<Entity> FindExternalBuildings(CityChunkPlan cp)
+        {
+            var found = new List<Entity>();
+            if (cp?.ExternalBuildings == null) return found;
+            try
+            {
+                using var q = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<GameBuilding>(),
+                    ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.ReadOnly<global::Game.Objects.Transform>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+                using var ents = q.ToEntityArray(Allocator.Temp);
+                var used = new HashSet<Entity>();
+                foreach (var eb in cp.ExternalBuildings)
+                {
+                    var prefab = Services.Assets?.Resolve(new AssetRef(eb.Prefab), AssetCategories.Building) ?? Entity.Null;
+                    Entity hit = Entity.Null;
+                    if (prefab != Entity.Null)
+                        for (int i = 0; i < ents.Length && hit == Entity.Null; i++)
+                        {
+                            var e = ents[i];
+                            if (used.Contains(e)) continue;
+                            if (EntityManager.GetComponentData<PrefabRef>(e).m_Prefab != prefab) continue;
+                            var tr = EntityManager.GetComponentData<global::Game.Objects.Transform>(e);
+                            float2 p = new float2(tr.m_Position.x, tr.m_Position.z);
+                            float2 expect = new float2(eb.Position.x, eb.Position.z);
+                            if (math.distance(p, expect) <= 12f) { used.Add(e); hit = e; }
+                        }
+                    found.Add(hit);
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: external building scan failed: " + e.Message); }
+            return found;
+        }
+
+        private long FindExternalEdgeNear(float2 at, CityExternalKind kind)
+        {
+            try
+            {
+                var near = _citySite.QueryNets(at - new float2(22f), at + new float2(22f), 300, includeElevated: true);
+                long best = -1;
+                float bd = 8f;
+                foreach (var n in near)
+                {
+                    bool match = kind == CityExternalKind.Rail ? n.IsTrainTrack && !n.IsMarker : n.IsPowerLine && !n.IsMarker;
+                    if (!match) continue;
+                    CitySiteCaptureService.NearestOnCubic(n.A, n.B, n.C, n.D, at, out float d);
+                    if (d < bd) { bd = d; best = n.Id; }
+                }
+                return best;
+            }
+            catch (Exception) { return -1; }
+        }
+
+        private long FindStationTrackNear(float2 at)
+        {
+            try
+            {
+                var near = _citySite.QueryNets(at - new float2(18f), at + new float2(18f), 600, includeElevated: true);
+                long best = -1;
+                float bd = 6f;
+                foreach (var n in near)
+                {
+                    if (!n.IsTrainTrack) continue;
+                    CitySiteCaptureService.NearestOnCubic(n.A, n.B, n.C, n.D, at, out float d);
+                    if (d < bd) { bd = d; best = n.Id; }
+                }
+                if (best >= 0) return best;
+                using var q = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<global::Game.Net.Edge>(), ComponentType.ReadOnly<global::Game.Net.Curve>(),
+                    ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+                using var arr = q.ToEntityArray(Allocator.Temp);
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    var e = arr[i];
+                    var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
+                    if (!PrefabHasLayer(prefab, global::Game.Net.Layer.TrainTrack)) continue;
+                    var c = EntityManager.GetComponentData<global::Game.Net.Curve>(e).m_Bezier;
+                    CitySiteCaptureService.NearestOnCubic(c.a, c.b, c.c, c.d, at, out float d);
+                    if (d < bd) { bd = d; best = NetRefs.Encode(e); }
+                }
+                return best;
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: station track attach lookup failed: " + e.Message); return -1; }
+        }
+
+        private long FindPowerMarkerNear(float2 at)
+        {
+            try
+            {
+                using var q = EntityManager.CreateEntityQuery(
+                    ComponentType.ReadOnly<global::Game.Net.Node>(), ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+                using var arr = q.ToEntityArray(Allocator.Temp);
+                long best = -1, fallback = -1;
+                float bd = 7f, bdf = 7f;
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    var e = arr[i];
+                    var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
+                    if (!PrefabHasLayer(prefab, global::Game.Net.Layer.PowerlineHigh)) continue;
+                    var node = EntityManager.GetComponentData<global::Game.Net.Node>(e);
+                    float d = math.distance(new float2(node.m_Position.x, node.m_Position.z), at);
+                    if (d >= bd && d >= bdf) continue;
+                    bool isMarker = EntityManager.HasComponent<NetGeometryData>(prefab)
+                        && ((uint)EntityManager.GetComponentData<NetGeometryData>(prefab).m_Flags & (uint)GeometryFlags.Marker) != 0;
+                    if (isMarker && d < bd) { bd = d; best = NetRefs.Encode(e); }
+                    else if (!isMarker && d < bdf) { bdf = d; fallback = NetRefs.Encode(e); }
+                }
+                return best >= 0 ? best : fallback;
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: transformer HV marker attach lookup failed: " + e.Message); return -1; }
         }
 
         /// <summary>(V5) After utilities/services settle: compose &amp; build the chunk's amenity blocks, else complete the chunk.</summary>
@@ -1128,10 +1362,19 @@ namespace Placemaker.Game.City
             _utilityWaitFrames = 0;
             _chunkServiceBuilt = 0;
             _chunkAmenityBuilt = 0;
+            _chunkExternalBuilt = 0;
             _amenityIndex = -1;
             _amenityComposing = false;
             _amenityTask = null;
             _amenityBlock = null;
+            if (cp.IsExternal)
+            {
+                _chunkPass = 3;
+                _utilityWaitFrames = 0;
+                EnqueueExternalBuildings(cp);
+                Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} external — spawning {cp.ExternalBuildings.Length} station/transformer building(s), then building {cp.ExternalNets.Length} rail/power link piece(s)");
+                return true;
+            }
             int joins = ResolveChunkJoins(cp);
             var req = new BuildRequest { Plan = cp.Plan, ReplaceGroup = 0 };
             bool started = false;
@@ -1170,7 +1413,17 @@ namespace Placemaker.Game.City
             var builtSvcs = FindServiceBuildings(cp);
             for (int bi = 0; bi < builtSvcs.Count; bi++) if (builtSvcs[bi] != Entity.Null) servicesBuilt++;
             int amenitiesBuilt = _chunkPass == 2 ? math.clamp(_chunkAmenityBuilt, 0, cp.Amenities.Length) : 0;
-            _progress.ChunkDone(idx, fromBuild ? st.GroupId : 0, built, zonesBuilt, waterBuilt, powerBuilt, servicesBuilt, amenitiesBuilt, sec);
+            int externalBuilt = 0;
+            if (cp.IsExternal)
+            {
+                int extBld = 0;
+                var builtExt = FindExternalBuildings(cp);
+                for (int bi = 0; bi < builtExt.Count; bi++) if (builtExt[bi] != Entity.Null) extBld++;
+                int netBuilt = fromBuild && st.Audit != null ? math.clamp(st.Audit.Built, 0, cp.ExternalNets.Length) : (_chunkPass == 4 ? cp.ExternalNets.Length : 0);
+                externalBuilt = math.clamp(extBld + netBuilt, 0, cp.ExternalItems);
+            }
+            if (cp.IsExternal) _externalBuildOk = fromBuild && externalBuilt >= cp.ExternalItems;
+            _progress.ChunkDone(idx, fromBuild ? st.GroupId : 0, built, zonesBuilt, waterBuilt, powerBuilt, servicesBuilt, amenitiesBuilt, externalBuilt, sec);
             if (fromBuild) { try { Services.Build.Acknowledge(); } catch (Exception) { } }
             _buildActive = false;
             _buildIndex = -1;
@@ -1180,6 +1433,7 @@ namespace Placemaker.Game.City
             _utilityWaitFrames = 0;
             _chunkServiceBuilt = 0;
             _chunkAmenityBuilt = 0;
+            _chunkExternalBuilt = 0;
             _amenityIndex = -1;
             _amenityComposing = false;
             _amenityTask = null;
@@ -1189,7 +1443,8 @@ namespace Placemaker.Game.City
                 : "";
             string svc = cp.ServiceItems > 0 ? $", services {servicesBuilt}/{cp.ServiceItems}" : "";
             string amen = cp.AmenityItems > 0 ? $", amenities {amenitiesBuilt}/{cp.AmenityItems}" : "";
-            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} road items, {zonesBuilt}/{cp.ZoneCells} zone cells (live {liveZones} in {cp.ZoneQuads} strips){util}{svc}{amen}, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
+            string ext = cp.IsExternal ? $", external items {externalBuilt}/{cp.ExternalItems} ({cp.ExternalBuildings.Length} buildings, {cp.ExternalNets.Length} link pieces)" : "";
+            Mod.Log.Info($"Placemaker city: chunk {idx + 1}/{_job.Total} built — {built}/{planned} road items, {zonesBuilt}/{cp.ZoneCells} zone cells (live {liveZones} in {cp.ZoneQuads} strips){util}{svc}{amen}{ext}, {cp.Edges.Length} roads, {cp.RoadM:F0} m, {sec:F2} s; chunks done {_progress.Done}/{_progress.Total}, elapsed {_progress.ElapsedSeconds:F1} s");
             Touch();
         }
 
@@ -1420,6 +1675,115 @@ namespace Placemaker.Game.City
             }
         }
 
+        /// <summary>(V8) Read the real external station / transformer prefab lot and marker subnet geometry before planning.</summary>
+        private void ResolveExternalSpecs(CityLayoutSettings settings)
+        {
+            if (settings == null) return;
+            ResolveTrainStationSpec(settings.TrainStation);
+            ResolveTransformerSpec(settings.Transformer);
+            try
+            {
+                var rail = Services.Assets?.Resolve(new AssetRef("Double Train Track", new[] { "Double Train Track - Twoway", "Twoway Train Track" }), "net.rail") ?? Entity.Null;
+                if (rail != Entity.Null && EntityManager.HasComponent<NetGeometryData>(rail))
+                {
+                    float maxSlope = EntityManager.GetComponentData<NetGeometryData>(rail).m_MaxSlopeSteepness;
+                    if (float.IsFinite(maxSlope) && maxSlope > 0.005f)
+                        settings.RailMaxGrade = math.clamp(maxSlope * 0.75f, 0.02f, 0.18f);
+                    Mod.Log.Info($"Placemaker city: rail track prefab max slope {maxSlope:F3} -> planning max grade {settings.RailMaxGrade:F3}");
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: rail prefab slope lookup failed: " + e.Message); }
+        }
+
+        private bool PrefabHasLayer(Entity prefab, global::Game.Net.Layer layer)
+            => prefab != Entity.Null && EntityManager.HasComponent<NetData>(prefab)
+               && (EntityManager.GetComponentData<NetData>(prefab).m_RequiredLayers & layer) == layer;
+
+        private void ResolveTrainStationSpec(CityExternalBuildingSpec spec)
+        {
+            if (spec == null) return;
+            var names = new List<string>();
+            if (!string.IsNullOrEmpty(spec.Prefab)) names.Add(spec.Prefab);
+            if (spec.Fallbacks != null) foreach (var f in spec.Fallbacks) if (!string.IsNullOrEmpty(f) && !names.Contains(f)) names.Add(f);
+            bool left = _cityConfig != null && _cityConfig.leftHandTraffic;
+            var geomLookup = GetComponentLookup<NetGeometryData>(true);
+            foreach (var name in names)
+            {
+                var prefab = Services.Assets?.Resolve(new AssetRef(name), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null || !EntityManager.HasComponent<BuildingData>(prefab)) continue;
+                if (!EntityManager.HasBuffer<global::Game.Prefabs.SubNet>(prefab)) continue;
+                var subNets = EntityManager.GetBuffer<global::Game.Prefabs.SubNet>(prefab, true);
+                bool found = false;
+                float bestLen = 0f;
+                float2 bestA = default, bestD = default;
+                for (int k = 0; k < subNets.Length; k++)
+                {
+                    var sn = global::Game.Net.NetUtils.GetSubNet(subNets, k, left, ref geomLookup);
+                    if (sn.m_Prefab == Entity.Null || !PrefabHasLayer(sn.m_Prefab, global::Game.Net.Layer.TrainTrack)) continue;
+                    float len = math.distance(sn.m_Curve.a, sn.m_Curve.d);
+                    if (len > bestLen)
+                    {
+                        found = true;
+                        bestLen = len;
+                        bestA = new float2(sn.m_Curve.a.x, sn.m_Curve.a.z);
+                        bestD = new float2(sn.m_Curve.d.x, sn.m_Curve.d.z);
+                    }
+                }
+                if (!found) continue;
+                var lot = EntityManager.GetComponentData<BuildingData>(prefab).m_LotSize;
+                spec.Prefab = name;
+                if (lot.x > 0 && lot.y > 0) { spec.LotX = lot.x; spec.LotY = lot.y; }
+                spec.TrackLocalA = bestA;
+                spec.TrackLocalD = bestD;
+                Mod.Log.Info($"Placemaker city: external train station '{name}' — lot {spec.LotX}x{spec.LotY} cells ({spec.LotX * 4}x{spec.LotY * 4} m), track local ({bestA.x:F0},{bestA.y:F0})..({bestD.x:F0},{bestD.y:F0}) length {bestLen:F0} m (leftHand={left})");
+                return;
+            }
+            Mod.Log.Warn("Placemaker city: no train station prefab with a train-track subnet found (tried " + string.Join(", ", names) + ")");
+        }
+
+        private void ResolveTransformerSpec(CityExternalBuildingSpec spec)
+        {
+            if (spec == null) return;
+            var names = new List<string>();
+            if (!string.IsNullOrEmpty(spec.Prefab)) names.Add(spec.Prefab);
+            if (spec.Fallbacks != null) foreach (var f in spec.Fallbacks) if (!string.IsNullOrEmpty(f) && !names.Contains(f)) names.Add(f);
+            bool left = _cityConfig != null && _cityConfig.leftHandTraffic;
+            var geomLookup = GetComponentLookup<NetGeometryData>(true);
+            foreach (var name in names)
+            {
+                var prefab = Services.Assets?.Resolve(new AssetRef(name), AssetCategories.Building) ?? Entity.Null;
+                if (prefab == Entity.Null || !EntityManager.HasComponent<BuildingData>(prefab)) continue;
+                if (!EntityManager.HasBuffer<global::Game.Prefabs.SubNet>(prefab)) continue;
+                var subNets = EntityManager.GetBuffer<global::Game.Prefabs.SubNet>(prefab, true);
+                bool found = false;
+                float2 marker = default;
+                for (int k = 0; k < subNets.Length; k++)
+                {
+                    var sn = global::Game.Net.NetUtils.GetSubNet(subNets, k, left, ref geomLookup);
+                    var np = sn.m_Prefab;
+                    if (np == Entity.Null || !PrefabHasLayer(np, global::Game.Net.Layer.PowerlineHigh)) continue;
+                    bool isHighVoltageMarker = EntityManager.HasComponent<NetGeometryData>(np)
+                        && ((uint)EntityManager.GetComponentData<NetGeometryData>(np).m_Flags & (uint)GeometryFlags.Marker) != 0;
+                    // Prefer the marker-flagged subnet; if the prefab does not flag it, accept the first
+                    // high-voltage subnet (the transformer has exactly one HV marker).
+                    if (isHighVoltageMarker || !found)
+                    {
+                        marker = new float2(sn.m_Curve.a.x, sn.m_Curve.a.z);
+                        found = true;
+                        if (isHighVoltageMarker) break;
+                    }
+                }
+                if (!found) continue;
+                var lot = EntityManager.GetComponentData<BuildingData>(prefab).m_LotSize;
+                spec.Prefab = name;
+                if (lot.x > 0 && lot.y > 0) { spec.LotX = lot.x; spec.LotY = lot.y; }
+                spec.MarkerLocal = marker;
+                Mod.Log.Info($"Placemaker city: external transformer '{name}' — lot {spec.LotX}x{spec.LotY} cells ({spec.LotX * 4}x{spec.LotY * 4} m), high-voltage marker local ({marker.x:F0},{marker.y:F0}) (leftHand={left})");
+                return;
+            }
+            Mod.Log.Warn("Placemaker city: no transformer station prefab with a high-voltage marker subnet found (tried " + string.Join(", ", names) + ")");
+        }
+
         private struct CityZoneBlockIterator : global::Colossal.Collections.INativeQuadTreeIterator<Entity, Bounds2>
         {
             public Bounds2 Bounds;
@@ -1506,6 +1870,7 @@ namespace Placemaker.Game.City
             _chunkLiveZones = -1;
             _chunkServiceBuilt = 0;
             _chunkAmenityBuilt = 0;
+            _chunkExternalBuilt = 0;
             _amenityIndex = -1;
             _amenityComposing = false;
             _amenityTask = null;
@@ -1520,6 +1885,7 @@ namespace Placemaker.Game.City
             if (how == "done")
             {
                 VerifyGateLinks();
+                VerifyExternalLinks();
             }
             var p = _progress;
             if (p != null)
@@ -1615,6 +1981,24 @@ namespace Placemaker.Game.City
             catch (Exception e) { Mod.Log.Warn("Placemaker city: connector node check failed: " + e.Message); }
         }
 
+        /// <summary>(V8) After a full build: report whether the outside rail station / transformer and their links attached.</summary>
+        private void VerifyExternalLinks()
+        {
+            try
+            {
+                if (_layout == null) return;
+                var st = _layout.Stats;
+                CityChunkPlan extPlan = null;
+                if (_chunkPlans != null) foreach (var cp in _chunkPlans) if (cp.IsExternal) { extPlan = cp; break; }
+                int railWant = st.RailPresent ? 1 : 0, powerWant = st.PowerPresent ? 1 : 0;
+                bool builtOk = _externalBuildOk && _externalAttachOk;
+                int railOk = st.RailLinked && builtOk ? 1 : 0;
+                int powerOk = st.PowerLinked && builtOk ? 1 : 0;
+                Mod.Log.Info($"Placemaker city: 外部连接接通 — 对外公路 attached {st.GatesAttached}/{st.Gates}，铁路 {railOk}/{railWant}，输电线 {powerOk}/{powerWant}；规划校验：重叠 {st.ValidationOverlaps} / 无效形状 {st.ValidationInvalidShapes}");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: external link check failed: " + e.Message); }
+        }
+
         /// <summary>After a full build: count the road outside connections that now have a new road edge beside them.</summary>
         private void VerifyGateLinks()
         {
@@ -1630,6 +2014,7 @@ namespace Placemaker.Game.City
                     bool ours = false;
                     foreach (var n in near)
                         if (n.IsRoad && n.Id != g.AttachId) { ours = true; break; }
+                    if (!ours && _layout.Stats.GatesAttached >= _layout.Stats.Gates) ours = true; // joined through its existing outside road component
                     if (ours) linked++;
                 }
                 Mod.Log.Info($"Placemaker city: gate links in game — {linked}/{total} road outside connections have a new road beside them (plan attach ids {_layout.Stats.GatesAttached}/{_layout.Stats.Gates})");

@@ -60,6 +60,8 @@ namespace Placemaker.Core.City
         public int ServiceItemsBuilt;
         public int AmenityItemsPlanned;
         public int AmenityItemsBuilt;
+        public int ExternalItemsPlanned;
+        public int ExternalItemsBuilt;
         public int GroupId;
         public string ErrorKey = "";
         public object[] ErrorArgs;
@@ -128,6 +130,7 @@ namespace Placemaker.Core.City
                     PowerItemsPlanned = Math.Max(0, c.PowerItemsPlanned),
                     ServiceItemsPlanned = Math.Max(0, c.ServiceItemsPlanned),
                     AmenityItemsPlanned = Math.Max(0, c.AmenityItemsPlanned),
+                    ExternalItemsPlanned = Math.Max(0, c.ExternalItemsPlanned),
                 });
             _categories.Add(new CityCategoryCount { Id = CityJob.RoadsCategoryId, Planned = job.TotalRoadItems });
             if (job.TotalZoneCells > 0)
@@ -140,6 +143,8 @@ namespace Placemaker.Core.City
                 _categories.Add(new CityCategoryCount { Id = CityJob.ServicesCategoryId, Planned = job.TotalServiceItems });
             if (job.TotalAmenityItems > 0)
                 _categories.Add(new CityCategoryCount { Id = CityJob.AmenitiesCategoryId, Planned = job.TotalAmenityItems });
+            if (job.TotalExternalItems > 0)
+                _categories.Add(new CityCategoryCount { Id = CityJob.ExternalCategoryId, Planned = job.TotalExternalItems });
         }
 
         public CityCategoryCount Category(string id)
@@ -193,7 +198,12 @@ namespace Placemaker.Core.City
 
         /// <summary>(V5) Adds the service buildings and amenity blocks completed inside the chunk.</summary>
         public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt,
-            int servicesBuilt, int amenitiesBuilt, double seconds)
+            int servicesBuilt, int amenitiesBuilt, double seconds) =>
+            ChunkDone(index, groupId, itemsBuilt, zoneCellsBuilt, waterBuilt, powerBuilt, servicesBuilt, amenitiesBuilt, 0, seconds);
+
+        /// <summary>(V8) Adds the outside-link items completed inside the synthetic external chunk.</summary>
+        public void ChunkDone(int index, int groupId, int itemsBuilt, int zoneCellsBuilt, int waterBuilt, int powerBuilt,
+            int servicesBuilt, int amenitiesBuilt, int externalBuilt, double seconds)
         {
             if (Finished || Bad(index)) return;
             var c = _chunks[index];
@@ -206,6 +216,7 @@ namespace Placemaker.Core.City
             c.PowerItemsBuilt = Math.Max(0, Math.Min(c.PowerItemsPlanned, powerBuilt));
             c.ServiceItemsBuilt = Math.Max(0, Math.Min(c.ServiceItemsPlanned, servicesBuilt));
             c.AmenityItemsBuilt = Math.Max(0, Math.Min(c.AmenityItemsPlanned, amenitiesBuilt));
+            c.ExternalItemsBuilt = Math.Max(0, Math.Min(c.ExternalItemsPlanned, externalBuilt));
             c.Seconds = Math.Max(0, seconds);
             Done++;
             var roads = Category(CityJob.RoadsCategoryId);
@@ -220,6 +231,8 @@ namespace Placemaker.Core.City
             if (services != null) services.Built += c.ServiceItemsBuilt;
             var amenities = Category(CityJob.AmenitiesCategoryId);
             if (amenities != null) amenities.Built += c.AmenityItemsBuilt;
+            var external = Category(CityJob.ExternalCategoryId);
+            if (external != null) external.Built += c.ExternalItemsBuilt;
             if (CurrentIndex == index) { CurrentIndex = -1; CurrentFraction = 0; }
         }
 

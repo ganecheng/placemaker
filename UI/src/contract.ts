@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 30;
+export const PROTOCOL = 31;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -509,6 +509,7 @@ export interface CityOptionsView {
   seed: number;              // 0 = default; other values vary reserved/industrial blocks and amenity recipes
   services: boolean;         // city services on/off
   parks: boolean;            // parks service + amenity blocks (squares / parks / parking) on/off
+  edgeMarginM: number;       // (V8) edge margin in metres; 0 = the selected scope's default (whole map 500 / region 100 / 2x2 80 / tile 30)
 }
 
 export interface CityScopeView {
@@ -583,6 +584,22 @@ export interface CityPlanView {
   services?: boolean;
   parks?: boolean;
   theme?: string;            // (V7) city theme name at planning time
+  edgeMarginM?: number;      // (V8) resolved edge margin (m)
+  skippedMargin?: number;    // (V8) grid cells skipped by the edge margin
+  railPresent?: boolean;     // (V8) map has an outside train connection
+  railLinked?: boolean;      // (V8) station + connecting track planned
+  railLinkM?: number;        // (V8) connecting rail length (m)
+  railStationX?: number;     // (V8) station site centre
+  railStationY?: number;
+  powerPresent?: boolean;    // (V8) map has an outside power connection
+  powerLinked?: boolean;     // (V8) transformer + high-voltage line planned
+  powerLinkM?: number;       // (V8) connecting power line length (m)
+  powerStationX?: number;    // (V8) transformer site centre
+  powerStationY?: number;
+  externalBuildings?: number; // (V8) station / transformer buildings planned
+  externalNets?: number;     // (V8) rail / power net pieces planned
+  validationOverlaps?: number;
+  validationInvalidShapes?: number;
 }
 
 export interface CityZoneMixView {
@@ -613,6 +630,8 @@ export interface CityChunkView {
   serviceItemsBuilt?: number;
   amenityItemsPlanned?: number; // (V5) amenity blocks composed & built in this chunk
   amenityItemsBuilt?: number;
+  externalItemsPlanned?: number; // (V8) station / transformer + rail / power pieces of the external chunk
+  externalItemsBuilt?: number;
   groupId?: number;
   seconds?: number;
   error?: LocText;
@@ -622,7 +641,7 @@ export interface CityCurrentView {
   index: number;
   id: string;
   progress: number;          // 0..1 inside the current chunk
-  task?: "roads" | "buildings" | "amenities"; // (V7) current sub-step of the chunk
+  task?: "roads" | "buildings" | "amenities" | "external"; // (V7/V8) current sub-step of the chunk
 }
 
 export interface CityFailureView {
@@ -755,6 +774,7 @@ export const Triggers = {
   citySeed: "citySeed",                     // (seed: number) — V7
   cityServices: "cityServices",             // (on: boolean) — V7
   cityParks: "cityParks",                   // (on: boolean) — V7
+  cityEdgeMargin: "cityEdgeMargin",         // (metres: number) — V8; 0 = scope default
   cityPlan: "cityPlan",                     // () — plan the selected scope (latest request wins; allowed while planning)
   cityPlanCancel: "cityPlanCancel",         // () — cancel the running plan
   cityStart: "cityStart",                   // () — build the reviewed plan (chunks, paused game)

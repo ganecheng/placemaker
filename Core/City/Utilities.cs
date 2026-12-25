@@ -211,9 +211,15 @@ namespace Placemaker.Core.City
                 else if (e.GridKind == 1 && e.GridJ >= 0 && e.GridJ < n1 && e.GridI >= 0 && e.GridI < n && hChunk[e.GridJ * n + e.GridI] < 0) { hChunk[e.GridJ * n + e.GridI] = e.Chunk; hEdge[e.GridJ * n + e.GridI] = k; }
             }
 
+            var roadBlocked = External.BlockedBlocksByNonGridRoads(layout);
+            var blockRoads = External.RoadsNearBlocks(layout);
+            var nonGridRoads = new List<CityRoadEdge>();
+            foreach (var e in layout.Roads) if (e.GridKind < 0) nonGridRoads.Add(e);
             var reserved = new List<CityBlock>();
+            var claimed = layout.External?.ClaimedBlocks;
             foreach (var b in blocks)
-                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved) reserved.Add(b);
+                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved && (claimed == null || !claimed.Contains(b.Index))
+                    && (b.Index >= roadBlocked.Length || !roadBlocked[b.Index])) reserved.Add(b);
 
             int maxWaterCap = math.max(settings.UtilityWater.Capacity, settings.UtilityWaterSurface.Capacity);
 
@@ -227,6 +233,7 @@ namespace Placemaker.Core.City
             {
                 foreach (var pl in placed)
                     if (rx0 < pl.Max.x + gap && rx1 > pl.Min.x - gap && rz0 < pl.Max.y + gap && rz1 > pl.Min.y - gap) return true;
+                if (layout.External != null && layout.External.Blocked(new float2(rx0, rz0), new float2(rx1, rz1), gap)) return true;
                 return false;
             }
 
@@ -265,6 +272,7 @@ namespace Placemaker.Core.City
                 foreach (var b in search)
                 {
                     if (done) break;
+                    if (b.Index >= 0 && b.Index < roadBlocked.Length && roadBlocked[b.Index]) continue;
                     float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
                     int cL = b.Col < n ? vChunk[b.Col * n + b.Row] : -1;
                     int cR = vChunk[(b.Col + 1) * n + b.Row];
@@ -317,6 +325,8 @@ namespace Placemaker.Core.City
                             }
                             if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
                             if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+                            if (b.Index >= 0 && b.Index < blockRoads.Length
+                                && External.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                             // the game samples the groundwater at the building transform (the lot's back edge centre)
                             float gw = spec.Kind == CityUtilityKind.Water && !spec.Shoreline ? site.GroundwaterAt(new float2(px, pz)) : 0f;
                             if (spec.Kind == CityUtilityKind.Water && !spec.Shoreline && gw < gwMin) continue;
@@ -363,6 +373,7 @@ namespace Placemaker.Core.City
             {
                 if (spec == null || spec.Capacity <= 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
+                float2 innerMin = layout.BuildMin, innerMax = layout.BuildMax;
                 CityUtilityBuilding best = null;
                 float bestScore = float.MinValue;
                 bool done = false;
@@ -408,6 +419,7 @@ namespace Placemaker.Core.City
                                         rx1 = frontX; rx0 = frontX - D; px = rx0; pz = at;
                                     }
                                     float rz0 = az0, rz1 = az1;
+                                    if (rx0 < innerMin.x || rz0 < innerMin.y || rx1 > innerMax.x || rz1 > innerMax.y) continue;
                                     if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
 
                                     bool ok = true;
@@ -422,6 +434,7 @@ namespace Placemaker.Core.City
                                         backSum += d;
                                     }
                                     if (!ok) continue;
+                                    if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                                     float depth = backSum / 9f;
                                     float yaw = sd == 0 ? -math.PI * 0.5f : math.PI * 0.5f;
                                     int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
@@ -485,6 +498,7 @@ namespace Placemaker.Core.City
                                         rz1 = frontZ; rz0 = frontZ - D; px = at; pz = rz0;
                                     }
                                     float rx0 = ax0, rx1 = ax1;
+                                    if (rx0 < innerMin.x || rz0 < innerMin.y || rx1 > innerMax.x || rz1 > innerMax.y) continue;
                                     if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
 
                                     bool ok = true;
@@ -499,6 +513,7 @@ namespace Placemaker.Core.City
                                         backSum += d;
                                     }
                                     if (!ok) continue;
+                                    if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                                     float depth = backSum / 9f;
                                     float yaw = sd == 0 ? math.PI : 0f;
                                     int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
@@ -570,7 +585,9 @@ namespace Placemaker.Core.City
                                 float hx = math.abs(tan.x) * W * 0.5f + math.abs(outward.x) * D * 0.5f;
                                 float hz = math.abs(tan.y) * W * 0.5f + math.abs(outward.y) * D * 0.5f;
                                 float rx0 = ctr.x - hx, rx1 = ctr.x + hx, rz0 = ctr.y - hz, rz1 = ctr.y + hz;
+                                if (rx0 < innerMin.x || rz0 < innerMin.y || rx1 > innerMax.x || rz1 > innerMax.y) continue;
                                 if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
+                                if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                                 float depth = backSum / 9f;
                                 int yld = isPump ? ShoreYield(spec, back.x, back.y, yaw, depth) : spec.Capacity;
                                 float score = isPump ? yld : 0f;

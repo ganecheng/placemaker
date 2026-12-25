@@ -137,6 +137,27 @@ namespace Placemaker.Tests
         }
 
         [Fact]
+        public void SmoothGradePinsNodesToLiveGroundButKeepsAnElevatedStart()
+        {
+            System.Func<float2, float> ground = p => 10f + 0.02f * p.x;
+            // planned elevated start (an existing rail on an embankment), flat at 30 m
+            var c = Cubic.Straight(new float3(0, 30, 0), new float3(160, 30, 0));
+            var r = CourseFitting.FitSmoothGrade(c, ground, 80f, preserveStartY: true);
+            Assert.Equal(2, r.Count);
+            Assert.Equal(30f, r[0].A.y, 3);                               // attach height kept
+            Assert.Equal(ground(r[0].D.xz), r[0].D.y, 2);                 // next node meets the live ground
+            Assert.Equal(r[0].D.y, r[1].A.y, 3);                          // pieces join exactly
+            Assert.Equal(ground(r[1].D.xz), r[1].D.y, 2);
+            Assert.Equal(math.lerp(r[0].A.y, r[0].D.y, 1f / 3f), r[0].B.y, 3);
+            Assert.Equal(math.lerp(r[0].A.y, r[0].D.y, 2f / 3f), r[0].C.y, 3);
+            Assert.Equal(math.lerp(r[1].A.y, r[1].D.y, 1f / 3f), r[1].B.y, 3);
+
+            var grounded = CourseFitting.FitSmoothGrade(c, ground, 80f);
+            Assert.Equal(ground(new float2(0, 0)), grounded[0].A.y, 2);
+            Assert.Equal(ground(grounded[1].D.xz), grounded[1].D.y, 2);
+        }
+
+        [Fact]
         public void NonFiniteInputYieldsNothing()
         {
             var c = new Cubic(new float3(float.NaN, 0, 0), 0, 0, new float3(1, 0, 0));
