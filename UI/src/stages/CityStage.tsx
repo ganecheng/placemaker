@@ -221,7 +221,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
                     <div className={s.note}>{t("Placemaker.UI.City.HelpOptions", "3 · Options: density controls how much of each town is high density; city style changes town size / how many parks are kept (Match theme follows the city's theme: European -> compact); seed varies reserved / industrial blocks and the park / square mix; services and parks can be switched off for a roads-and-zones-only city.")}</div>
                     <div className={s.note}>{t("Placemaker.UI.City.HelpBuild", "4 · Build: the sandbox is switched on (all unlocked, unlimited money, all map tiles) and the game pauses. Chunks build one by one — roads and zoning, then utility / service buildings, then parks and squares. Progress shows every chunk and category; a failed chunk is isolated and listed; Cancel keeps the chunks already built and restores the game speed.")}</div>
                     <div className={s.note}>{t("Placemaker.UI.City.HelpGrow", "5 · Grow: after the build the game runs again and the vanilla simulation grows the city. Services and utilities need workers, so give the city time and keep water / power / sewage in mind.")}</div>
-                    <div className={s.note}>{t("Placemaker.UI.City.HelpLimits", "Edge margin, outside rail and outside power: V8 keeps normal roads, blocks and buildings away from the map / scope border; only dedicated links reach the outside road, train and high-voltage connections. A planning check reports overlaps / invalid shapes (0 / 0 required). Known limits: on steep maps a connector road, shoreline outlet or outside link may not merge into the city network; parks and squares can cause a short frame pause. The city preview and the built result are both reported honestly.")}</div>
+                    <div className={s.note}>{t("Placemaker.UI.City.HelpLimits", "Highway underpasses, edge margin, outside rail and outside power: V9 sends ordinary roads under the highway (ramp — tunnel — ramp, the tunnel still carries water, sewage and low-voltage power) while the highway stays continuous with no at-grade crossing; V8 keeps normal roads, blocks and buildings away from the map / scope border, with only dedicated links reaching the outside road, train and high-voltage connections. A planning check reports overlaps / invalid shapes (0 / 0 required). Known limits: V9 has no highway ramps / interchanges and no water bridges, so water-separated fragments that only joined through at-grade highway junctions may be pruned; on steep maps a connector road, shoreline outlet or outside link may not merge into the city network; parks and squares can cause a short frame pause. The city preview and the built result are both reported honestly.")}</div>
                 </>
             ) : null}
         </div>
@@ -753,7 +753,7 @@ export const CityStage = ({ city }: { city: CityState }) => {
 
             {stage === "idle" ? (
                 <>
-                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V8 edge margin, outside rail / power and overview")}</div>
+                    <div className={s.title}>{t("Placemaker.UI.City.SetupTitle", "City builder · V9 highway underpasses, edge margin and outside links")}</div>
                     <div className={s.text}>
                         {t(
                             "Placemaker.UI.City.SetupIntro",
