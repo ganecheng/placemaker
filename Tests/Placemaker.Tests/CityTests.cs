@@ -242,17 +242,26 @@ namespace Placemaker.Tests
             Assert.Equal(0, st.SkippedObstacle);
             Assert.Equal(0, st.SkippedHighway);
             Assert.True(st.SkippedRural > 0);
-            // each gate attach id sits on exactly one highway end
+            // (V9) each gate attach id sits on exactly one highway end; gate access roads also attach to the gate
+            // (the highway makes no at-grade junction with the grid, so the grid reaches the gates by its own roads)
             var attaches = layout.Roads.SelectMany(e => new[] { e.StartAttach, e.EndAttach }).Where(a => a >= 0).ToList();
-            foreach (long id in new long[] { 101, 102, 103, 104 }) Assert.Equal(1, attaches.Count(a => a == id));
+            foreach (long id in new long[] { 101, 102, 103, 104 })
+            {
+                Assert.Equal(1, layout.Roads.Count(e => e.Class == CityRoadClass.Highway && (e.StartAttach == id || e.EndAttach == id)));
+                Assert.True(attaches.Count(a => a == id) >= 1, "gate " + id + " attach");
+            }
             Assert.All(layout.Chunks, c => Assert.True(c.EdgeCount > 0));
+            Assert.True(st.Tunnels > 0, "V9 underpasses " + st.Tunnels);
+            Assert.Equal(0, st.TunnelUnmet);
 
             var plans = CityChunkPlans.Build(layout);
             Assert.Equal(36, plans.Count);
-            Assert.Equal(layout.Roads.Count, plans.Sum(p => p.Items));
+            int extraTunnelNets = layout.Roads.Where(e => e.TunnelProfile != null).Sum(e => e.TunnelProfile.Length - 1);
+            Assert.True(extraTunnelNets > 0, "tunnel pieces " + extraTunnelNets);
+            Assert.Equal(layout.Roads.Count + extraTunnelNets, plans.Sum(p => p.Items));
             var job = CityJob.FromLayout(layout, plans);
             Assert.Equal(36, job.Total);
-            Assert.Equal(layout.Roads.Count, job.TotalRoadItems);
+            Assert.Equal(layout.Roads.Count + extraTunnelNets, job.TotalRoadItems);
             Assert.True(job.TotalZoneCells > 0, "whole-map zoning cells");
             Assert.Equal(0, job.TotalWaterItems);      // dry map: no groundwater, no shoreline
             Assert.True(job.TotalPowerItems > 0, "whole-map power plants");
@@ -316,7 +325,11 @@ namespace Placemaker.Tests
                 Assert.NotNull(eager[i].Plan);
                 Assert.Null(lazy[i].Plan);
                 Assert.Equal(eager[i].Items, lazy[i].Items);
-                Assert.Equal(eager[i].Items, lazy[i].EdgeIndices.Length);   // one net item per road edge
+                // (V9) one net item per road edge, plus one per extra underpass piece
+                int expectedNets = 0;
+                foreach (var e in eager[i].Edges) expectedNets += e.TunnelProfile != null ? e.TunnelProfile.Length : 1;
+                Assert.Equal(expectedNets, lazy[i].Items);
+                Assert.Equal(expectedNets, eager[i].Plan.Layers[0].Nets.Count);
                 Assert.Equal(eager[i].ZoneCells, lazy[i].ZoneCells);
                 Assert.Equal(eager[i].ZoneQuads, lazy[i].ZoneQuads);
                 Assert.Equal(eager[i].EdgeIndices, lazy[i].EdgeIndices);

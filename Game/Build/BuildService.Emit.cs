@@ -148,13 +148,18 @@ namespace Placemaker.Game.Build
                 settings.MaxLength = _catalog.MaxEdgeLength(prefab);
                 // Bridges/piers/boardwalks keep their planned deck: short pieces, each node with its own
                 // elevation and forced elevated (CourseFitting.FitElevated explains why not one course).
-                bool elevated = !net.FollowTerrain;
+                // (V9) Tunnel pieces keep their planned below-ground profile and are left for the game to
+                // classify (Elevation component) instead of being forced elevated.
+                bool tunnel = net.Tunnel;
+                bool elevated = !net.FollowTerrain && !tunnel;
                 bool smoothGrade = net.Category == "net.rail";
                 var pieces = elevated
                     ? CourseFitting.FitElevated(new Cubic(net.A, net.B, net.C, net.D), settings.MaxLength > 1f ? math.min(ElevatedPieceLength, settings.MaxLength) : ElevatedPieceLength)
-                    : smoothGrade
-                        ? CourseFitting.FitSmoothGrade(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings.MaxLength, net.StartAttach >= 0, net.EndAttach >= 0)
-                        : CourseFitting.Fit(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings);
+                    : tunnel
+                        ? CourseFitting.FitPlannedProfile(new Cubic(net.A, net.B, net.C, net.D), settings.MaxLength)
+                        : smoothGrade
+                            ? CourseFitting.FitSmoothGrade(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings.MaxLength, net.StartAttach >= 0, net.EndAttach >= 0)
+                            : CourseFitting.Fit(new Cubic(net.A, net.B, net.C, net.D), GroundHeight, settings);
                 long key = PlanWork.Key(w);
                 bool any = false;
                 for (int p = 0; p < pieces.Count; p++)
@@ -162,7 +167,7 @@ namespace Placemaker.Game.Build
                     var c = pieces[p];
                     if (c.Length() < CourseFitting.MinCourseLength) continue;
                     // (core) Pit diagnosis: a course that sags or humps more than 1 m away from the plan at its middle.
-                    if (!elevated && _sagNotes < 12)
+                    if (!elevated && !tunnel && _sagNotes < 12)
                     {
                         var mid = c.Position(0.5f);
                         float planned = Composer.Bezier(net.A, net.B, net.C, net.D, ClosestT(net, mid.xz)).y;
@@ -176,6 +181,7 @@ namespace Placemaker.Game.Build
                     var start = MakeCoursePos(c.A, c.Tangent(0), 0f, CoursePosFlags.IsFirst, p == 0 ? net.StartAttach : -1, prefab);
                     var end = MakeCoursePos(c.D, -c.Tangent(1), 1f, CoursePosFlags.IsLast, p == pieces.Count - 1 ? net.EndAttach : -1, prefab);
                     if (elevated) Elevate(ref start, ref end, c, p > 0, p < pieces.Count - 1);
+                    else if (tunnel) Depress(ref start, ref end, c);
                     // Attached ends snap onto the existing net: rebuild the curve to the snapped points.
                     var curve = new Bezier4x3(c.A, c.B, c.C, c.D);
                     if (!start.m_Position.Equals(c.A) || !end.m_Position.Equals(c.D))
@@ -317,6 +323,19 @@ namespace Placemaker.Game.Build
                 start.m_Flags |= CoursePosFlags.ForceElevatedEdge;
                 end.m_Flags |= CoursePosFlags.ForceElevatedEdge;
             }
+        }
+
+        /// <summary>
+        /// (V9) Tunnel / underpass pieces: the planned height below the live terrain on both course ends.
+        /// CourseSplitSystem clamps a course's sampled heights inside the elevations its positions carry
+        /// (CourseHeightData bounds); leaving them at zero makes the game re-derive the profile from the
+        /// terrain and dive at its maximum slope near the end instead of following the planned ramp.
+        /// </summary>
+        private void Depress(ref CoursePos start, ref CoursePos end, Cubic c)
+        {
+            float ea = c.A.y - Height(c.A.xz), ed = c.D.y - Height(c.D.xz);
+            start.m_Elevation = new float2(math.min(0f, ea));
+            end.m_Elevation = new float2(math.min(0f, ed));
         }
 
         /// <summary>Attachments are stale after save/load (entity ids change); verify by geometry too.</summary>

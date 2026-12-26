@@ -49,6 +49,7 @@ namespace Placemaker.Core.City
     public static class CityChunkPlans
     {
         public const string CategoryId = "roads";
+        private static readonly string[] TunnelUpgrades = { "Tunnel" };
 
         public static AreaShape Shape(CityLayout layout, float2 min, float2 max)
         {
@@ -242,15 +243,39 @@ namespace Placemaker.Core.City
                 for (int k = 0; k < edges.Count; k++)
                 {
                     var e = edges[k];
-                    area.Nets.Add(new PlannedNet
+                    var role = e.Class == CityRoadClass.Highway || e.Class == CityRoadClass.Arterial ? NetRole.Avenue : NetRole.Street;
+                    if (e.TunnelProfile == null || e.TunnelProfile.Length == 0)
                     {
-                        A = e.A, B = e.B, C = e.C, D = e.D,
-                        Role = e.Class == CityRoadClass.Highway || e.Class == CityRoadClass.Arterial ? NetRole.Avenue : NetRole.Street,
-                        Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
-                        FollowTerrain = true,
-                        StartAttach = e.StartAttach,
-                        EndAttach = e.EndAttach,
-                    });
+                        area.Nets.Add(new PlannedNet
+                        {
+                            A = e.A, B = e.B, C = e.C, D = e.D,
+                            Role = role,
+                            Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
+                            FollowTerrain = true,
+                            StartAttach = e.StartAttach,
+                            EndAttach = e.EndAttach,
+                        });
+                        continue;
+                    }
+                    // (V9) underpass: ground / ramp down / deep tunnel / ramp up / ground pieces of the same road edge
+                    var prof = e.TunnelProfile;
+                    for (int p = 0; p < prof.Length; p++)
+                    {
+                        var pc = prof[p];
+                        float3 a = math.lerp(e.A, e.D, pc.T0), d = math.lerp(e.A, e.D, pc.T1);
+                        if (pc.Tunnel) { a.y = pc.Y0; d.y = pc.Y1; }
+                        area.Nets.Add(new PlannedNet
+                        {
+                            A = a, B = math.lerp(a, d, 1f / 3f), C = math.lerp(a, d, 2f / 3f), D = d,
+                            Role = role,
+                            Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
+                            FollowTerrain = !pc.Tunnel,
+                            Tunnel = pc.Tunnel,
+                            Upgrades = pc.Tunnel ? TunnelUpgrades : Array.Empty<string>(),
+                            StartAttach = p == 0 ? e.StartAttach : -1,
+                            EndAttach = p == prof.Length - 1 ? e.EndAttach : -1,
+                        });
+                    }
                 }
             if (quads != null)
                 foreach (var q in quads)

@@ -189,6 +189,19 @@ namespace Placemaker.Core.Build
             return result;
         }
 
+        /// <summary>
+        /// (V9) Underpass / tunnel pieces: split to the prefab's edge length and keep the planned vertical
+        /// profile exactly (the curve already lies below the ground; no terrain pinning, no elevated flags).
+        /// </summary>
+        public static List<Cubic> FitPlannedProfile(Cubic curve, float maxPiece)
+        {
+            var result = new List<Cubic>();
+            if (!IsFinite(curve)) return result;
+            if (!(maxPiece > 1f)) { result.Add(curve); return result; }
+            SplitByLength(curve, maxPiece, null, false, result);
+            return result;
+        }
+
         /// <summary>Largest vertical gap between the curve and the terrain, sampled at 15 interior points.</summary>
         public static float TerrainDeviation(Cubic c, Func<float2, float> heightAt, out float worstT)
         {

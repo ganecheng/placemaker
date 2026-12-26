@@ -477,7 +477,7 @@ namespace Placemaker.Game.City
                         Mod.Log.Warn($"Placemaker city: no resolvable zone prefab for '{id}'");
                     }
                 }
-                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), edge margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, towns {st.Towns} / connectors {st.Connectors}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway} / rural {st.SkippedRural}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
+                Mod.Log.Info($"Placemaker city: plan ready — {layout.Scope.KindId()} {layout.Scope.SizeMeters:F0} m at ({layout.Scope.Center.x:F0},{layout.Scope.Center.y:F0}): {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), edge margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}), {_planChunks} chunks, {items} road items, zoning {st.ZoningCells} cells in {st.ZoningQuads} strips, {st.Junctions} junctions, gates attached {st.GatesAttached}/{st.Gates}, connected={st.Connected}, underpasses {st.Tunnels} ({st.TunnelLengthM:F0} m, unmet {st.TunnelUnmet}), towns {st.Towns} / connectors {st.Connectors}, dropped components {st.ComponentsDropped} / edges {st.IsolatedEdgesDropped}, skipped cells margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle} / isolated {st.SkippedIsolated} / highway {st.SkippedHighway} / rural {st.SkippedRural}, site {_siteMs:F0} ms, plan {r.Ms:F1} ms" + (missing > 0 ? $" — WARNING: {missing} prefab group(s) missing" : ""));
                 if (layout.Towns.Count > 0)
                 {
                     var tparts = new List<string>();
@@ -523,6 +523,8 @@ namespace Placemaker.Game.City
                         Mod.Log.Info($"Placemaker city: 外部输电线说明 — {layout.External.Power.Note}");
                 }
                 Mod.Log.Info($"Placemaker city: 规划校验：重叠 {st.ValidationOverlaps} / 无效形状 {st.ValidationInvalidShapes}" + (string.IsNullOrEmpty(st.ValidationNote) ? "" : $"（{st.ValidationNote}）"));
+                if (st.Tunnels > 0 || st.TunnelUnmet > 0)
+                    Mod.Log.Info($"Placemaker city: 下穿隧道 × {st.Tunnels} 处（总长 {st.TunnelLengthM:F0} m，无法下穿 {st.TunnelUnmet} 处），A* 连通路 {st.ConnectorAstar}");
                 Mod.Log.Info($"Placemaker city: services planned — fire {st.ServiceFire} / police {st.ServicePolice} / health {st.ServiceHealth} / education {st.ServiceEducation} / garbage {st.ServiceGarbage} / deathcare {st.ServiceDeathcare} / park {st.ServicePark}, unmet {st.ServiceUnmet}: {st.ServiceNote}");
                 if (st.ServiceUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.ServiceUnmet} service building(s) could not be sited on the reserved blocks (see services planned)");
                 if (layout.Services != null && layout.Services.Amenities.Count > 0)
@@ -1693,6 +1695,21 @@ namespace Placemaker.Game.City
                 }
             }
             catch (Exception e) { Mod.Log.Warn("Placemaker city: rail prefab slope lookup failed: " + e.Message); }
+            // (V9) real highway carriageway width: the underpass corridor strips are sized from it
+            try
+            {
+                var hw = Services.Assets?.Resolve(new AssetRef(settings.Highway.Asset, settings.Highway.Fallbacks), "net.road") ?? Entity.Null;
+                if (hw != Entity.Null && EntityManager.HasComponent<NetGeometryData>(hw))
+                {
+                    float width = EntityManager.GetComponentData<NetGeometryData>(hw).m_DefaultWidth;
+                    if (float.IsFinite(width) && width > 1f)
+                    {
+                        settings.HighwayPrefabWidth = width;
+                        Mod.Log.Info($"Placemaker city: highway prefab '{settings.Highway.Asset}' width {width:F1} m (underpass corridor)");
+                    }
+                }
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: highway prefab width lookup failed: " + e.Message); }
         }
 
         private bool PrefabHasLayer(Entity prefab, global::Game.Net.Layer layer)
@@ -1886,6 +1903,7 @@ namespace Placemaker.Game.City
             {
                 VerifyGateLinks();
                 VerifyExternalLinks();
+                VerifyUnderpasses();
             }
             var p = _progress;
             if (p != null)
@@ -1904,6 +1922,94 @@ namespace Placemaker.Game.City
             _cancelPending = false;
             _mode = Mode.Planned;
             Touch();
+        }
+
+        /// <summary>(V9) After a full build: verify that the planned underpass tunnel pieces exist in the game with the
+        /// Tunnel composition, below the ground, and that their road prefabs carry water / sewage and power.</summary>
+        private void VerifyUnderpasses()
+        {
+            try
+            {
+                if (_layout == null) return;
+                var roads = new List<CityRoadEdge>();
+                foreach (var e in _layout.Roads) if (e.TunnelProfile != null) roads.Add(e);
+                if (roads.Count == 0) { Mod.Log.Info("Placemaker city: underpass check — no city road crosses the highway corridor"); return; }
+                var edgeData = new List<(float2 Mid, float2 Dir, bool Tunnel, bool Below, bool Pipe, bool Elec)>();
+                using (var eq = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Net.Edge>(), ComponentType.ReadOnly<global::Game.Net.Curve>(),
+                           ComponentType.ReadOnly<global::Game.Prefabs.PrefabRef>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>()))
+                using (var arr = eq.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        try
+                        {
+                            var curve = EntityManager.GetComponentData<global::Game.Net.Curve>(arr[i]).m_Bezier;
+                            float3 mid = global::Colossal.Mathematics.MathUtils.Position(curve, 0.5f);
+                            float2 dir = curve.d.xz - curve.a.xz;
+                            if (math.lengthsq(dir) < 1e-4f) continue;
+                            bool tunnel = false;
+                            if (EntityManager.HasComponent<global::Game.Net.Composition>(arr[i]))
+                            {
+                                var comp = EntityManager.GetComponentData<global::Game.Net.Composition>(arr[i]);
+                                if (comp.m_Edge != Entity.Null && EntityManager.HasComponent<global::Game.Prefabs.NetCompositionData>(comp.m_Edge))
+                                {
+                                    var cd = EntityManager.GetComponentData<global::Game.Prefabs.NetCompositionData>(comp.m_Edge);
+                                    tunnel = ((uint)cd.m_Flags.m_General & 0x20000u) != 0;
+                                }
+                            }
+                            bool below = false;
+                            if (EntityManager.HasComponent<global::Game.Net.Elevation>(arr[i]))
+                            {
+                                var el = EntityManager.GetComponentData<global::Game.Net.Elevation>(arr[i]).m_Elevation;
+                                below = el.x <= -0.5f || el.y <= -0.5f;
+                            }
+                            edgeData.Add((new float2(mid.x, mid.z), math.normalizesafe(dir), tunnel, below,
+                                EntityManager.HasComponent<global::Game.Net.WaterPipeConnection>(arr[i]),
+                                EntityManager.HasComponent<global::Game.Net.ElectricityConnection>(arr[i])));
+                        }
+                        catch (Exception) { }
+                    }
+                }
+                int roadsOk = 0, pieces = 0, piecesFound = 0, deep = 0, deepFound = 0, pipeOk = 0, elecOk = 0, belowOk = 0;
+                foreach (var e in roads)
+                {
+                    var prof = e.TunnelProfile;
+                    float2 axz = e.A.xz, dxz = e.D.xz;
+                    float len = math.max(1f, e.LengthM);
+                    float2 dirE = math.normalizesafe(dxz - axz);
+                    bool all = true;
+                    for (int p = 0; p < prof.Length; p++)
+                    {
+                        if (!prof[p].Tunnel) continue;
+                        pieces++;
+                        if (prof[p].Deep) deep++;
+                        float2 mid = math.lerp(axz, dxz, (prof[p].T0 + prof[p].T1) * 0.5f);
+                        float reach = math.max(18f, (prof[p].T1 - prof[p].T0) * len * 0.5f + 6f);
+                        bool found = false, foundDeep = false, foundPipe = false, foundElec = false, foundBelow = false;
+                        for (int k = 0; k < edgeData.Count; k++)
+                        {
+                            var d = edgeData[k];
+                            if (!d.Tunnel) continue;
+                            if (math.distance(d.Mid, mid) > reach) continue;
+                            if (math.abs(math.dot(d.Dir, dirE)) < 0.7f) continue;
+                            found = true;
+                            foundBelow |= d.Below; foundPipe |= d.Pipe; foundElec |= d.Elec;
+                            if (prof[p].Deep && d.Below) foundDeep = true;
+                            if (foundPipe && foundElec && (!prof[p].Deep || foundDeep)) break;
+                        }
+                        if (found) piecesFound++;
+                        if (prof[p].Deep && foundDeep) deepFound++;
+                        if (found && foundBelow) belowOk++;
+                        if (found && foundPipe) pipeOk++;
+                        if (found && foundElec) elecOk++;
+                        if (!found) all = false;
+                    }
+                    if (all) roadsOk++;
+                }
+                Mod.Log.Info($"Placemaker city: underpass check — {roadsOk}/{roads.Count} underpasses built, tunnel pieces {piecesFound}/{pieces} with Tunnel composition ({deepFound}/{deep} deep sections below ground), pipes {pipeOk}/{pieces}, power {elecOk}/{pieces}");
+                if (roadsOk < roads.Count) Mod.Log.Warn($"Placemaker city: underpass check — {roads.Count - roadsOk} planned underpass(es) not found in the built world");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: underpass check failed: " + e.Message); }
         }
 
         /// <summary>(V7) Whole map: check that the connector roads meet the grid at one shared road node (pipe + power network).</summary>

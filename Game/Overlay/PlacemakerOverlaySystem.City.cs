@@ -3,7 +3,8 @@
 // Blocks are drawn as a faint fill coloured by their land-use family (V3: green homes, blue shops,
 // purple offices, teal mixed, yellow industry, grey reserved), rebuilt only when the plan changes;
 // each planned road is one line coloured by class and width: highway orange, arterial blue,
-// collector green, local grey. Drawn only while the city page shows a reviewed plan.
+// collector green, local grey; (V9) the tunnel ramp / tunnel sections of a highway underpass are
+// drawn as violet dashes. Drawn only while the city page shows a reviewed plan.
 
 using System.Collections.Generic;
 using Colossal.Mathematics;
@@ -81,6 +82,24 @@ namespace Placemaker.Game.Overlay
                         c = new Color(0.53f, 0.9f, 0.64f, 0.9f); width = w * 1.25f; break;
                     default:
                         c = new Color(0.74f, 0.8f, 0.86f, 0.75f); width = w * 0.8f; break;
+                }
+                // (V9) underpass pieces: ground pieces keep the road colour; the tunnel ramp / tunnel / ramp pieces
+                // are drawn as violet dashes so a preview shows where the road dives under the highway.
+                var prof = e.TunnelProfile;
+                if (prof != null && prof.Length > 0)
+                {
+                    Color tc = new Color(0.76f, 0.56f, 1f, 0.95f);
+                    foreach (var pc in prof)
+                    {
+                        float3 a = math.lerp(e.A, e.D, pc.T0), d = math.lerp(e.A, e.D, pc.T1);
+                        if (!pc.Tunnel) { buffer.DrawLine(c, new Line3.Segment(a, d), width); continue; }
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float f0 = (k + 0.15f) / 3f, f1 = (k + 0.70f) / 3f;
+                            buffer.DrawLine(tc, new Line3.Segment(math.lerp(a, d, f0), math.lerp(a, d, f1)), width * 0.9f);
+                        }
+                    }
+                    continue;
                 }
                 buffer.DrawLine(c, new Line3.Segment(e.A, e.D), width);
             }

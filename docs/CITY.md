@@ -802,6 +802,117 @@ B 取消、C/D 待建，速度恢复 4。界面与状态 JSON 的中文文本、
   1/1。原因是游戏 `Double Train Track` 节点几何比 12 m 名义宽度更宽，短支线接头邻近既有节点时会触发
   临时重叠提示；V8 不改游戏验证，只如实记为本限制。
 
+### V9 —— 跨高速道路下穿（实现记录，2026-12-26）
+
+**引擎事实（实测写入 `docs/CITY-RESEARCH.md` 第 8 节，这里只列结论）**
+
+- 游戏没有独立的道路隧道预制体：道路预制体的 `PlaceableNetData.m_UndergroundPrefab` 全是 `null`，也没有
+  `LoweredIsTunnel` 标志；隧道是同一预制体 + `CompositionFlags.General.Tunnel` 组成（composition）网格。
+- 自然判定下 `General.Tunnel` 需要边两端相对高程 ≤ -8 m 且中点 ≤ -12 m（`m_ElevationLimit = 4`，最大坡度
+  0.20）。在发射定义上附 `Upgraded { m_Flags = General.Tunnel }`（`PlannedNet.Tunnel` 经
+  `Upgrades = ["Tunnel"]` 写入）后，坡道与深段在任何高程都选到含 Tunnel 的组成；地面段保持普通组成，
+  交界节点由游戏自动生成洞门（草皮土坡 + 混凝土门脸）。地面段若也强制 Tunnel，路面会从地表消失，故不采用。
+- 实测组成净空：普通道路 `HeightRange = -1.8..+5.0 m`，隧道组成 `-2.0..+6.0 m`。高速在 0 m 地面穿过
+  隧道上方时，隧道中线至少 7.8 m 深（取 `TunnelCover = 8.5 m`）；高速若压在 `Lowered` 坡道上会被游戏自动
+  抬成 +8 m 桥（不再「保持原样」），所以整条高速走廊必须落在 Tunnel 组成的深段下。
+- 高程采样必须写入 `CoursePos.m_Elevation`（负值）：否则 `CourseHeightData` 会从地形重算曲线内部高度，
+  坡道会先贴地再在末端以最大坡度猛降并触发 net sag。`BuildService.Emit` 的 `Depress` 写
+  `min(0, 计划 y - 地形)` 后曲线严格按设计线性下降。
+- 隧道组成边仍带 `WaterPipeConnection` / `ElectricityConnection`（来自道路预制体），供水、污水、低压电
+  随下穿段连续；强制 Tunnel 的坡道/隧道段都保留管线。
+
+**实现要点**
+
+- `Core/City/CityUnderpass.cs`：`CityTunnelPiece`（T0/T1、Tunnel、Deep、Y0/Y1）、`CityEdgeTerrain`（沿边
+  1 m 地形采样）、`CityUnderpass.TryBuild`：把交叉车道沿被穿道路的走廊区间（`HighwayPrefabWidth/2 +
+  Clearance` 按 `sin` 放大）合并成覆盖区间；深段 `yDeep = 区间最低地形 - TunnelCover`；两侧坡道用
+  不动点跳步求最短合法坡道（坡度 ≤ `TunnelMaxGrade`，且坡道中段不冒出地面）；校验洞口到路口留距
+  `TunnelJunctionLead`、洞口间距 `TunnelPortalSpacing`、洞口到洞口长度 ≤ `TunnelMaxLength`，不满足时
+  返回原因（冲突先换位置，无解退回 V8 走廊切口并计入 `TunnelUnmet`，绝不静默重叠）。常量在
+  `CityLayoutSettings`：`TunnelMaxGrade = 0.19`、`TunnelCover = 8.5`、`TunnelPortalSpacing = 30`、
+  `TunnelMaxLength = 200`、`TunnelJunctionLead = 6`、`HighwayPrefabWidth`（游戏从高速预制体
+  `NetGeometryData.m_DefaultWidth` 取，默认 20 m）、`TunnelRouteCell = 16`、`ConnectorAstarMax = 8`、
+  `ConnectorAstarMinM = 1200`。带单元测试。
+- `CityLayout.Plan` 第 3 步（V9）：高速不再在交叉处切分/并线，也不再对非主干道做走廊切口；每个交叉的
+  网格边收集全部车道穿越并调用 `TryBuild`，结果挂到 `BaseEdge.TunnelProfile → FinalEdge → CityRoadEdge`。
+  统计只在**保留的**路网上算 `Tunnels / TunnelLengthM / TunnelUnmet`（避免把被连通性剪掉的碎片算进去）。
+- 高速路线（`RouteHighwaySafe`）：16 m 细网格 8 邻域 A*，对每个穿过的**已有网格边**按
+  `TryBuild` 的当地地形以 2 m 步长预计算"可行穿越窗口"（按 0.45/0.7/0.95 三档 sin 下界缓存），中心线只在
+  窗口内穿越；距网格节点保持 `half + offset + 6 m` 净距（±10 m 两条车道的穿越线才不会分属相邻网格边）；
+  安全贪心简化（每次合并都重验窗口）；失败退回 V8 路线并写说明。这样高速保持连续且与普通道路没有平面交叉。
+- 连通性（V9）：新增按 `AttachId` 的虚拟节点合并同接点的边（高速链、门口接驳路、既有路分量共用对外口）；
+  仅由高速组成、挂在对外口上的连通分量也保留（`Connected` 只考核街区街道网，`GatesAttached` 汇总所有保留
+  分量）；所有对外口都尝试 V7 接驳路（此前被高速占用的口现在也接）。高速不再并网后，新增第三轮 A* 集散路
+  （`ConnectorAstarMax = 8`，仅留白内、旱地 + 避开既有物体、不跨高速，先用 64 m 粗网格连通块过滤掉隔水
+  碎片），把卫星城镇和远处网格重新接回主网（Coast 由此从 133 街区回到 191，V8 为 194）。
+- 发射与施工：`PlannedNet.Tunnel`（`Core/Contracts.cs`）；`CourseFitting.FitPlannedProfile` 按最大边长切分
+  并保留计划纵断面；`BuildService.Emit` 对隧道段跳过 `FitElevated`/`Elevate`，调用 `Depress` 写两端负高程，
+  跳过 net sag 诊断；`Upgrades = ["Tunnel"]` 经既有 `ParseUpgrades` 生成 `Upgraded`。`CityChunkPlans.Build`
+  把一条下穿边展开为 地面 / 坡道 / 深段 / 坡道 / 地面 多个 `PlannedNet`（Tunnel 段 `FollowTerrain=false`、
+  `Upgrades=["Tunnel"]`）；`Items` 与 `TotalRoadItems` 计入新增件数（CityTests 已更新）。
+- 规划校验（`CityPlanValidator`）：下穿边逐段检查顺序/范围、有限高程、坡度 ≤ `TunnelMaxGrade + 0.02`、
+  隧道段不出地面（采样点 y ≤ 地形 - 0.15）、`Deep` 段净空 ≥ `TunnelCover - 0.1`、洞口留距、洞口间距与
+  最大长度；违规计入 `ValidationInvalidShapes` 并在 `ValidationNote` 写明。14/14 图 `规划校验：重叠 0 /
+  无效形状 0`。V9 期间靠它抓到并修掉：A* 集散路跑到留白外（网格域没限制 / 路线单元中心越界）、
+  集散路起终点选到留白接驳节点、穿过既有物体。
+- 建成核对（`CityDirectorSystem.VerifyUnderpasses`）：整图建设完成后按计划隧道段中点检查世界里是否存在
+  Tunnel 组成、位于地下、带 `WaterPipeConnection` / `ElectricityConnection` 的建成边，日志输出
+  `underpass check — N/N underpasses built, tunnel pieces P/P with Tunnel composition (D/D deep sections
+  below ground), pipes P/P, power P/P`。规划完成后另有 `下穿隧道 × N 处（总长 …，无法下穿 …），A* 连通路 …`。
+- UI / 预览 / 协议：协议 32；方案摘要新增 `city-sum-underpass` 行（`tunnels / tunnelLengthM / tunnelUnmet`，
+  无跨越时显示"没有普通道路跨越高速"）；预览把坡道/隧道段画成紫色虚线、地面段保持原色并更新预览说明；
+  `en-US.ui.json` / `zh-HANS.ui.json` 同步 4 个新键；`SuiteSteps.City.cs` 读取新字段；
+  `suite/scenarios/city-maps.json` 描述更新为 V8/V9。
+- 测试（`Tests/Placemaker.Tests/CityV9Tests.cs` + 更新 `CityTests.cs`）：常量正值/净空 ≥7.8、平地 185 m
+  边中点的完整纵断面（顺序、坡度、Tunnel/Deep、洞口间距/长度、净空）、近路口/短边/下坡地形/斜交拒绝、
+  整图（平面）上每条保留普通网格路×高速边交叉都有下穿且交叉落在 `Deep` 段内、区块计划为每个隧道段发射
+  `Tunnel=true + Upgrades=["Tunnel"]` 的 PlannedNet 且 Items 正确、坏纵断面被规划校验计为无效形状；
+  与城市相关测试 44 项全部通过。
+
+**14 张内置地图最终验证（`city-maps`，每图 plan → 100% build → 30 s grow）**
+
+| 地图 | 高速 km | 道路 km | 街区 | 对外公路 | 下穿（隧道 m） | 建成核对 | 区块 | 规划 ms |
+|---|---|---|---|---|---|---|---|---|
+| Archipelago | 0.0 | 118.8 | 66 | 4/4 | 0 | 无跨越 | 18/18 | 7.9 s |
+| Barrier Island | 0.0 | 170.9 | 108 | 6/6 | 0 | 无跨越 | 13/13 | 4.4 s |
+| Coast | 36.1 | 336.5 | 191 | 5/5 | 35（5260） | 35/35、105/105、100% 管线 | 24/24 | 8.4 s |
+| Corral Riches | 40.4 | 712.1 | 279 | 4/4 | 37（4976） | 37/37、111/111、100% 管线 | 32/32 | 13.9 s |
+| Delta | 27.1 | 68.0 | 24 | 4/5 | 0 | 无跨越 | 15/15 | 12.7 s |
+| Fjords | 0.0 | 129.2 | 77 | 2/4 | 0 | 无跨越 | 20/20 | 4.8 s |
+| Highlands | 0.0 | 165.8 | 72 | 6/6 | 0 | 无跨越 | 21/21 | 9.3 s |
+| Lakeland | 0.0 | 52.4 | 45 | 4/6 | 0 | 无跨越 | 9/9 | 5.5 s |
+| Mountain Village | 34.1 | 171.7 | 79 | 4/4 | 21（2978） | 21/21、63/63、100% 管线 | 18/18 | 10.2 s |
+| Plains | 33.3 | 107.5 | 71 | 4/4 | 0 | 无跨越 | 13/13 | 11.1 s |
+| River Valley | 33.6 | 128.8 | 84 | 4/4 | 0 | 无跨越 | 17/17 | 9.4 s |
+| San Francisco | 0.0 | 278.9 | 185 | 4/4 | 0 | 无跨越 | 24/24 | 6.2 s |
+| Sunshine Peninsula | 0.0 | 444.4 | 249 | 2/2 | 0 | 无跨越 | 29/29 | 4.3 s |
+| Tampere | 34.0 | 190.0 | 109 | 8/8 | 0 | 无跨越 | 12/12 | 9.6 s |
+
+- 14/14 图：`规划校验：重叠 0 / 无效形状 0`、0 步骤错误、0 Placemaker 错误、0 异常、0 失败段；
+  合计 93 处下穿（279 个隧道段）全部建成且组成、深度、管线核对通过。Corral Riches 近景验证
+  `20261226-234908-city-v9corral`（36/36 建成、108/108 段、8 张截图：顶视 / 45° / 低视 / 建成 / grow 后），
+  顶视与 45° 可见高速在地面连续跨过下穿道路，坡道/洞门为混凝土挡墙与草坡。
+- 没有下穿的地图分两类：没有高速路线（群岛或多水地图，V8 路线也无旱路可走，如 Archipelago / Barrier
+  Island / Fjords / Highlands / Lakeland / San Francisco / Sunshine Peninsula）；有高速但安全路线绕开了
+  保留的街区网格（Delta / Plains / River Valley / Tampere），因此不存在被高速切断的普通道路——`TunnelUnmet`
+  全为 0，没有走廊切口。
+
+**V9 已知限制（按共同底线如实记录）**
+
+- V9 不做高速匝道/立交（规划明确排除）：高速保持连续且只与对外公路口相接，不再与普通道路做平面交叉；
+  市区车辆通过 V7 门口接驳路进出对外路网（Delta 对外 4/5、Fjords 2/4、Lakeland 4/6 与 V8 相同，因对侧
+  对外口与主路网隔水且 V9 不做跨水大桥）。
+- V8 里由高速平面交叉并入主网、但彼此隔水的孤立网格碎片，V9 连通性剪枝会丢弃（例如 Tampere 109 街区
+  对 V8 227、River Valley 84 对 150；Coast 通过 8 条 A* 集散路恢复到 191 对 V8 194）。这是取消高速平面
+  交叉的直接后果，V9 不跨水架桥、不硬塞重叠连接。
+- 16 m 细网格 + 窗口预计算使整图规划时间上升（最终一轮 4–14 s，最慢 Corral Riches 13.9 s）；A* 集散路
+  最坏多尝试 8 次（每次 224 格 A*），已用 64 m 旱地/障碍连通块过滤隔水碎片避免空试。
+- 高速安全路线在地形很紧的地图上可能找不到（Highlands 上一轮成功建 34.1 km 高速、20 处下穿，最终一轮
+  安全路线和 V8 路线都无旱路，退化为无高速，对外 6/6 由接驳路保证）；属于 V8 同款的如实退化，不硬穿
+  水面或既有建筑。
+- 门口接驳路（`MarginLink`，专用对外接驳）可能紧贴对外口附近的高速端，属于专用接驳段，不计入普通道路
+  下穿；Core 校验按端点 30 m 豁免，最终 14 图 `重叠 0 / 无效形状 0`。
+
 ## 5. V0 结论（已定，详见 `docs/CITY-RESEARCH.md`）
 
 - 沙盒路径：新游戏用三个 override；已有存档的运行时切换也已实测可用（`unlockAll` + 启用
@@ -843,7 +954,7 @@ B 取消、C/D 待建，速度恢复 4。界面与状态 JSON 的中文文本、
 | V6   | 完成 | 未提交（工作区） | 20261224-221128-city-map（整图 19 段 / 6 镇 / 44 连接路 / 1 659 路 / 43 062 格 / 56 服务 0 未满足 / 公用 unmet 1；规划 2.36 s；建成 28.3 s 0 失败；spawner 最差 5.3 ms；city wait 最差 425 ms、平均 13.1 ms；内存 managed 峰值 628 MB）、20261224-221538-city-v5（v5tile / v5two 回归 0 错误，100% 服务覆盖）、20261224-221914-city-map-grow（180 s grow：2 469 建筑 / 639 居民 / 0 废弃 / 0 危房 / 搬走 0）、**20261224-222555-city-full**（整图 1 800 s 长 grow：0 错误；建成 19/19 段 28.2 s；grow 96→2 494 建筑、3 677 居民、0 废弃 / 危房、搬入 2 034 / 搬走 166、就业 1 342、地价 44.0、服务效率 0.56–0.77；最差帧 450 ms 在公共空间、平均 12.9 ms、内存 managed 峰值 671.5 MB、reserved 2368 MB；14 图） | 多中心 3×3 镇位（6 镇）+ 集散连接路（44 条，含陡坡第二遍）+ 密度分级 + 乡野跳过；分块流式物化（lazy chunk plans）；服务按街区需求覆盖 + 容量补建（100% 覆盖）；流式抓地（922 ms / 91 帧 / 最差 9.9 ms）；帧预算原子发射器（常见 1.5–5.7 ms，499 子对象帧 9.3 ms）；失败列表协议 29；`suite/scenarios/city-full.json`；测试 48 项通过（分块 / eager-lazy / 连接路 / 覆盖 / 失败列表 / 取消 / 进度）。遗留：地形图跨高速连接路在游戏管网未合并（543 户无水）、南镇无排污口（1 153 户断污，unmet 1 如实报）、公共空间 0.45 s 帧峰值 → V7 |
 | V7   | 完成（待确认） | 未提交（工作区） | 全部 14 张内置地图 `city-maps` 验证（最终构建 `390f5c49`，14 run 共 98 图，均 0 错误 / 0 异常 / 0 失败段：Archipelago 33 街区/3 镇、Barrier Island 191 街区、Coast 144 街区、Corral Riches 254 街区、Delta 66 街区、Fjords 89 街区、Highlands 31 街区、Lakeland 59 街区、Mountain Village 73 街区、Plains 128 街区、River Valley 40 街区、San Francisco 158 街区、Sunshine Peninsula 233 街区、Tampere 231 街区；30 s grow 全 0 废弃；`20261225-015224`…`20261225-022254`）；`20261225-022946-city-options`（低密/花园/种子 7 → 2 公共空间；改高密/紧凑/种子 9/服务与公园关闭清方案并重建，概览正常，0 错误 4 图）；city-v5（`20261225-023308-city-v5`，v5tile + v5two，10 图，0 错误 / 0 异常 / 0 步骤错误，建成 0 失败） | 选项（密度/风格/种子/服务/公园，主题自动显式紧凑）与帮助卡；进度子阶段/失败列表/取消/完成概览；中英 518 键；出海口 L 形道路、整图自由道路末段建造、门口按中线分组 + 普通接入路、服务跨连通路网、公用设施兜底、空段过滤、坡度放宽；抓地 64 列分片与子对象 96/帧批量；协议 30；`city-maps.json` / `city-options.json`；测试 51 项通过；文档 ARCHITECTURE / CITY / suite README / MOD-PAGE。已知限制：River Valley / Tampere / Plains / Coast 仍有少量服务区缺泵或排污口（unmet 如实报）与孤立管网断水；极陡/多水地图镇数少；公园配方约 0.2–0.5 s 帧峰；用户亲自试玩确认待做 |
 | V8   | 实现完成（待用户确认） | 未提交（工作区） | 全部 14 张内置地图 `city-maps` 最终一轮（`.forensics/suite/runs/20261226-023307-city-maps` … `20261226-030521-city-maps`）全部 0 步骤错误 / 0 Placemaker 错误 / 0 异常 / 0 失败段，每图 7 张截图并 grow 30 s：全图留白 500 m（跳过 807 格），14/14 图「规划校验：重叠 0 / 无效形状 0」；对外公路 11/14 图 100%（Archipelago 4/4、Barrier 6/6、Coast 5/5、Corral 4/4、Highlands 6/6、Mountain Village 4/4、Plains 4/4、River Valley 4/4、San Francisco 4/4、Sunshine 2/2、Tampere 8/8；Delta 4/5、Fjords 2/4、Lakeland 4/6 因对侧对外口与主路网隔水，V8 不做跨水大桥，如实跳过）；铁路 13 张有外部铁路地图中 9 张 1/1（Archipelago 874 m、Corral 25 m、Fjords 65 m、Lakeland 30 m、Mountain Village 21 m、Plains 22 m、River Valley 49 m、Sunshine 18 m、Tampere 21 m），Barrier Island / Delta / Highlands / San Francisco 0/1 如实写说明；输电线 13/14 图 1/1（Delta 0/1）；Coast 无外部铁路 0/0；UI 摘要显示留白/留白跳过格/铁路/输电线/规划校验，选项新增 `edgeMargin`；协议 31；中英文 Lang；City/Services/Utilities/LandUse/BuildCourse/UI/Lang 相关测试 77 项通过；`city-options` 0 步骤错误（自定义留白 40 m、0=默认 30 m 均生效） | 边缘留白（默认 30/80/100/500 m，可调 0=范围默认）、全部对外公路接入（直连/既有路分量/多源 A*）、外部铁路（站场+212 m 轨道，逆向/正向 A*）、外部输电线（变电站+高压线）、规划校验基线与 14 图验证；游戏内调查并修掉站场轨道并行压既有铁路、临水排污口/出海口/连通路越留白、坡地站场轨道高度差（SteepSlope）、16 m 过短铁路支线（OverlapExisting/InvalidShape，要求 ≥17 m 并吸附既有轨道节点）、门口接驳路接点重叠、高压线端点节点吸附导致临时实体超时；引擎事实与已知限制见 V8 实现记录 |
-| V9   | 未开始 | — | — | 跨高速道路下穿（隧道 / 立体交叉） |
+| V9   | 实现完成（待用户确认） | 未提交（工作区） | 全部 14 张内置地图 `city-maps` 最终一轮（`20261226-230709-city-maps` … `20261226-234056-city-maps`，Coast 用带留白修复的 `20261226-234526-city-maps` 复跑）：14/14 图「规划校验：重叠 0 / 无效形状 0」、0 步骤错误 / 0 Placemaker 错误 / 0 异常 / 0 失败段；93 处下穿全部建成（Coast 35、Corral Riches 37、Mountain Village 21；279/279 个隧道段带 Tunnel 组成、深段低于地面、带水/污水/低压电）；Corral 近景验证 `20261226-234908-city-v9corral`（36/36 建成、108/108 段、8 张图）；其余地图要么没有高速（群岛/湖/无东西向对外口），要么高速绕开保留网格（Delta 68.0 km / 24 街区 / 对外 4/5、Plains 107.5 / 71 / 4/4、River Valley 128.8 / 84 / 4/4、Tampere 190.0 / 109 / 8/8），无未满足下穿 | 跨高速下穿：取消高速与普通道路的平面交叉与走廊切口，普通道路在交叉处地面→坡道→隧道→坡道→地面（`CityUnderpass.TryBuild`，坡度 / 净空 / 洞口间距 / 隧道长度常量化并有测试）；高速保持连续；强制 Tunnel 组成 + `CoursePos` 负高程（`PlannedNet.Tunnel`、`Upgrades=["Tunnel"]`、`Depress`）；高速路线在 16 m 细网格 A* 上只走网格边可行穿越窗口；取消平面交叉后保留接对外口的独立高速链并按需用 A* 集散路把网格重新连通；下穿数量/长度/未满足写入方案摘要、日志与协议 32，预览用紫色虚线画出坡道/隧道；引擎事实与设计见 V9 实现记录与 `docs/CITY-RESEARCH.md` 第 8 节 |
 | V10  | 未开始 | — | — | 河流上下游：取水上游、排污下游 |
 | V11  | 未开始 | — | — | 用地配比、社区预设与自定义保存 |
 | V12  | 未开始 | — | — | 学校 / 消防 / 警察设施配比 |
@@ -916,6 +1027,9 @@ B 取消、C/D 待建，速度恢复 4。界面与状态 JSON 的中文文本、
 ### V9 —— 跨高速道路下穿（隧道 / 立体交叉）
 
 **目标**：普通道路遇到高速公路时从地下穿过（下穿隧道），不再被高速走廊切断，路网和管网保持连续。
+
+**状态（2026-12-26）**：已实现并通过全部 14 张内置地图验证（协议 32）；实现要点、14 图数据与已知限制见
+本文件第 4 节「V9 实现记录」，引擎调查事实见 `docs/CITY-RESEARCH.md` 第 8 节。
 
 **要做**
 

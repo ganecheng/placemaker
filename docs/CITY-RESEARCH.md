@@ -311,3 +311,46 @@ mapTilePurchaseSystem.UnlockMapTiles();
 3. 水电容量与高压/变压器的完整链路（带水体、带负荷）——V4。
 4. 主建筑 vs 扩展件的过滤判据（`BuildingExtensionPrefab` / `ServiceUpgrade`）——V4/V5 定。
 5. 整图分区与建设时的实体数/内存/耗时——V2、V3、V6 实测。
+
+## 8. V9 下穿隧道（道路隧道组成与高程，游戏内实测）
+
+V9 的「普通道路从高速下方穿过」依赖游戏对道路 `CompositionFlags` 的判定与 `Upgraded` 覆盖；实验跑道
+（平坦地块上的 `Small Road`：地面 → 坡道 → 深段 → 坡道 → 地面，随后让高速路从上方横穿）确认了以下事实：
+
+- **没有独立的隧道道路预制体**：64 个 `RoadData` 道路预制体的 `PlaceableNetData.m_UndergroundPrefab` 全是
+  `null`，`NetGeometryData.m_Flags` 也没有 `LoweredIsTunnel`；道路隧道是同一预制体 + 隧道组成（composition）
+  网格。所有道路的 `m_ElevationLimit = 4 m`、`m_MaxSlopeSteepness = 0.20`（Alley / Gravel 为 0.30）。
+- **自然判定**：`CompositionSelectSystem` 用 `NetCompositionHelpers.GetElevationFlags` 从边中点与两端节点
+  的 `Elevation`（相对地形）判组成。没有 `LoweredIsTunnel` 时，`General.Tunnel` 要求两端都 ≤ -2L（-8 m）
+  且中点有一侧 ≤ -3L（-12 m）；否则只要某处 ≤ -L（-4 m）就是 `Lowered`。`CourseSplitSystem` 会按
+  `GetElevationType` 的 ±2 / ±4 / ±12 m 阈值自动切边；实测 9.3% 坡道从地面下到 -16 m 时，游戏在约 -3.3 m、
+  -7.5 m、-13.9 m 处切边，深段得到 `General.Tunnel`。
+- **强制隧道组成**：在发射定义上附 `Upgraded { m_Flags = CompositionFlags.General.Tunnel }`（`PlannedNet.Tunnel`
+  经 `Upgrades = ["Tunnel"]` 写入）后，坡道与深段无论高程都选到含 Tunnel 的组成（坡道同时带 `Side.Lowered`
+  标志，形成 Tunnel+Lowered 的动态组成），地面段仍是普通道路；在两种组成的交界节点上，游戏自动生成
+  `HighTransition` / `LowTransition` 隧道洞门（草皮土坡 + 混凝土门脸）并让坡道从洞门入地。实测在地面高程
+  强制 Tunnel 会让道路表面「消失」（只剩洞口），所以只有坡道与深段强制 Tunnel，地面段保持普通组成。
+- **组成净空**：实测 `NetCompositionData.m_HeightRange`：普通道路 -1.8..+5.0 m，隧道组成 -2.0..+6.0 m。
+  高速在 0 m（路面）下方穿过时，隧道中线至少要在 7.8 m 深；深 10 m 时高速横穿无任何验证错误、保持原样；
+  若高速压在 `Lowered` 坡道上（非 Tunnel），游戏会把高速自动抬成 +8 m 的桥（`Elevated`），不符合
+  「高速保持原样」。因此 V9 的 `TunnelCover = 8.5 m`（最小 1.2 m 净空），且整条高速走廊必须落在
+  Tunnel 组成的深段下。
+- **高程采样必须写入 `CoursePos.m_Elevation`**：`CourseSplitSystem.CourseHeightData` 用两端
+  `CoursePos.m_Elevation` 求 `bounds.max`；若为 0，则曲线内部高度从地形重算，坡道会先贴地再在末端以最大
+  坡度猛降（还有 2 m 级「net sag」）。`BuildService.Emit` 的 `Depress` 把两端设为 `min(0, 计划 y - 地形)` 后，
+  采样曲线严格按设计线性下降，`net sag` 消失。
+- **管线**：隧道组成边仍带 `WaterPipeConnection` / `ElectricityConnection`（来自道路预制体），实测 105/105
+  个隧道段都有供水、污水和低压电；泥水/污水管网随道路连续穿过下穿段。
+- **坡度/洞口**：强制 Tunnel 后洞口在地面节点（坡道起点），洞门结构与平面过渡由组成的
+  `HighTransition` / `LowTransition` 生成；`TunnelMaxGrade = 0.19`（游戏上限 0.20，留采样余量）、
+  `TunnelJunctionLead = 6 m` 让洞门不压到路口。`CompositionSelectSystem` 的竖向高程只影响组成选择，
+  故深段需求由 `TunnelCover` 与坡度常量共同决定。
+- **高速横穿的路线约束**：因为坡道+深段需要约 150–170 m 的纵向长度（185 m 网格的 ±10~15 m 中心窗口内
+  才放得下），V9 在规划阶段用 16 m 细网格 A* 让高速中心线只在每个网格边的「可行穿越窗口」内穿越
+  （窗口按 `CityUnderpass.TryBuild` 对当地地形逐 2 m 扫描），同时避开网格节点半径 `half + offset + 6 m`
+  （±10 m 双幅车道的两条穿越线才不会分属相邻网格边）。
+
+验证：Corral Riches 整图 35 处下穿全部建成（`underpass check — 35/35 underpasses built, tunnel pieces
+105/105 with Tunnel composition (35/35 deep sections below ground), pipes 105/105, power 105/105`），
+规划校验 重叠 0 / 无效形状 0，全图建设 0 失败段，grow 后车辆在洞口坡道行驶；截图见
+`.forensics/suite/runs/20261226-213312-city-v9corral/shots/`（top / 45° / low / grown）。

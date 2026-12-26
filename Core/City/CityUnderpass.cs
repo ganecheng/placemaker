@@ -1,0 +1,213 @@
+// Placemaker — City mode, V9: underpasses where a city road crosses the highway corridor (GPL-3.0).
+//
+// An underpass is a vertical profile along one straight grid road edge (A -> B):
+//   ground (normal road) -> ramp down (tunnel) -> deep tunnel under the highway -> ramp up (tunnel) -> ground
+// The tunnel pieces are emitted with the game's Tunnel composition flag (PlannedNet.Tunnel) so they pass
+// under the highway at grade without touching it; the ground and deep depths are planned here.
+//
+// All dimensions are settings constants (CityLayoutSettings) and asserted by unit tests.
+
+using System;
+using System.Collections.Generic;
+using Unity.Mathematics;
+
+namespace Placemaker.Core.City
+{
+    /// <summary>(V9) One piece of a road's vertical underpass profile along its straight edge.</summary>
+    public sealed class CityTunnelPiece
+    {
+        /// <summary>Stations along the edge A -> B as fractions 0..1.</summary>
+        public float T0, T1;
+        /// <summary>True = tunnel composition (ramp or deep section, given PlannedNet.Tunnel); false = normal ground road.</summary>
+        public bool Tunnel;
+        /// <summary>True on the covered section under the highway corridor (full TunnelCover depth).</summary>
+        public bool Deep;
+        /// <summary>World heights of the piece ends (used when Tunnel; ground pieces follow the terrain).</summary>
+        public float Y0, Y1;
+    }
+
+    /// <summary>(V9) Ground heights along one straight road edge, sampled every metre.</summary>
+    public sealed class CityEdgeTerrain
+    {
+        public float Length;
+        public float[] H;
+
+        public static CityEdgeTerrain Build(float2 a, float2 b, Func<float2, float> height)
+        {
+            float len = math.distance(a, b);
+            int n = math.max(2, (int)math.ceil(len) + 1);
+            var t = new CityEdgeTerrain { Length = len, H = new float[n] };
+            for (int i = 0; i < n; i++)
+            {
+                float s = len * i / (n - 1);
+                t.H[i] = height(math.lerp(a, b, len > 0.01f ? s / len : 0f));
+            }
+            return t;
+        }
+
+        public float At(float s)
+        {
+            if (H == null || H.Length == 0) return 0f;
+            s = math.clamp(s, 0f, Length);
+            float f = Length > 0.01f ? s / Length * (H.Length - 1) : 0f;
+            int i = (int)f;
+            if (i >= H.Length - 1) return H[H.Length - 1];
+            return math.lerp(H[i], H[i + 1], f - i);
+        }
+    }
+
+    public static class CityUnderpass
+    {
+        public const float Eps = 0.01f;
+
+        /// <summary>(V9) Required highway corridor along an edge, in stations from A and the sine of the crossing angle.</summary>
+        public struct Crossing
+        {
+            public float S, Sin;
+            public Crossing(float s, float sin) { S = s; Sin = sin; }
+        }
+
+        /// <summary>
+        /// (V9) Build the underpass profile of a road edge for the given highway crossings (carriageway crossings,
+        /// stations in metres from A). Returns false (with a reason) when no compliant profile fits:
+        /// the edge is too short, the terrain is too steep or the tunnel would be too long.
+        /// </summary>
+        public static bool TryBuild(float roadWidth, CityEdgeTerrain terrain, IReadOnlyList<Crossing> crossings, CityLayoutSettings st,
+            out CityTunnelPiece[] pieces, out string why, out float coverMin)
+        {
+            pieces = null;
+            why = "";
+            coverMin = 0f;
+            if (terrain == null || crossings == null || crossings.Count == 0 || terrain.Length < 2f) { why = "no edge"; return false; }
+            float len = terrain.Length;
+            float grade = math.max(0.01f, st.TunnelMaxGrade);
+            float cover = math.max(0f, st.TunnelCover);
+            float lead = math.max(0f, st.TunnelJunctionLead);
+            float stripHalf = math.max(0.5f, st.HighwayPrefabWidth * 0.5f + st.Clearance);
+
+            // corridor intervals: each carriageway crossing covers its width (+ clearance) along the edge
+            var raw = new List<double2>(crossings.Count);
+            foreach (var c in crossings)
+            {
+                float sin = math.clamp(c.Sin, 0.2f, 1f);
+                float half = stripHalf / sin;
+                float a0 = c.S - half, a1 = c.S + half;
+                if (a1 <= 0f || a0 >= len) continue;
+                raw.Add(new double2(math.max(0f, a0), math.min(len, a1)));
+            }
+            if (raw.Count == 0) { why = "crossing outside edge"; return false; }
+            raw.Sort((x, y) => x.x.CompareTo(y.x));
+            var merged = new List<(float A, float B)>();
+            foreach (var iv in raw)
+            {
+                if (merged.Count > 0 && iv.x <= merged[merged.Count - 1].B + 1f)
+                {
+                    var last = merged[merged.Count - 1];
+                    merged[merged.Count - 1] = (last.A, math.max(last.B, (float)iv.y));
+                }
+                else merged.Add(((float)iv.x, (float)iv.y));
+            }
+
+            var list = new List<CityTunnelPiece>();
+            float cursor = 0f;
+            float totalTunnel = 0f;
+            float totalCover = float.MaxValue;
+            bool anyTunnel = false;
+            int corridors = 0;
+            foreach (var iv in merged)
+            {
+                float a0 = iv.A, a1 = iv.B;
+                if (a1 - a0 < 1f) { why = "corridor too narrow"; return false; }
+                float minT = float.MaxValue;
+                for (float s = a0; s <= a1 + 0.25f; s += 2f) minT = math.min(minT, terrain.At(math.min(s, a1)));
+                minT = math.min(minT, math.min(terrain.At(a0), terrain.At(a1)));
+                float yDeep = minT - cover;
+
+                float sL = FindRamp(terrain, a0, yDeep, grade, lead, roadWidth, forward: false);
+                if (float.IsNaN(sL)) { why = $"no left ramp at {a0:F0} m"; return false; }
+                float sR = FindRamp(terrain, a1, yDeep, grade, lead, roadWidth, forward: true);
+                if (float.IsNaN(sR)) { why = $"no right ramp at {a1:F0} m"; return false; }
+                if (sL < cursor + 0.5f) { why = "profiles overlap"; return false; }
+                float tunnelLen = sR - sL;
+                if (tunnelLen < st.TunnelPortalSpacing) { why = $"portals too close ({tunnelLen:F0} m)"; return false; }
+                totalTunnel += tunnelLen;
+
+                if (sL - cursor > 0.5f) list.Add(new CityTunnelPiece { T0 = cursor / len, T1 = sL / len, Tunnel = false });
+                list.Add(new CityTunnelPiece { T0 = sL / len, T1 = a0 / len, Tunnel = true, Y0 = terrain.At(sL), Y1 = yDeep });
+                list.Add(new CityTunnelPiece { T0 = a0 / len, T1 = a1 / len, Tunnel = true, Deep = true, Y0 = yDeep, Y1 = yDeep });
+                list.Add(new CityTunnelPiece { T0 = a1 / len, T1 = sR / len, Tunnel = true, Y0 = yDeep, Y1 = terrain.At(sR) });
+                // minimum cover over the covered highway corridor
+                for (float s = a0; s <= a1 + 0.25f; s += 2f) totalCover = math.min(totalCover, terrain.At(math.min(s, a1)) - yDeep);
+                cursor = sR;
+                corridors++;
+                anyTunnel = true;
+            }
+            if (!anyTunnel) { why = "no corridor"; return false; }
+            if (totalTunnel > st.TunnelMaxLength + Eps) { why = $"tunnel too long ({totalTunnel:F0} m > {st.TunnelMaxLength:F0} m)"; return false; }
+            if (len - cursor > 0.5f) list.Add(new CityTunnelPiece { T0 = cursor / len, T1 = 1f, Tunnel = false });
+            if (list.Count < 2) { why = "empty profile"; return false; }
+            pieces = list.ToArray();
+            coverMin = totalCover;
+            return true;
+        }
+
+        /// <summary>
+        /// Largest possible ramp end station on one side of a covered corridor (aAnchor) down to the deep height.
+        /// Scans away from the corridor until the ramp grade, the ground clearance along the ramp and the
+        /// junction lead all hold. NaN when no ramp fits before the lead limit.
+        /// </summary>
+        private static float FindRamp(CityEdgeTerrain t, float aAnchor, float yDeep, float grade, float lead, float roadWidth, bool forward)
+        {
+            float len = t.Length;
+            float allow = math.max(6f, roadWidth * 0.6f);   // the portal structure covers the first metres
+            float maxRun = forward ? (len - lead) - aAnchor : aAnchor - lead;
+            if (maxRun < 1f) return float.NaN;
+            // Jump straight to the ramp length the slope needs at the terrain under the candidate end; the
+            // fixed point usually settles in 2-3 steps (terrain slope changes the ground height along the ramp).
+            float run = 1f;
+            for (int iter = 0; iter < 200 && run <= maxRun + 0.001f; iter++)
+            {
+                float s = forward ? aAnchor + run : aAnchor - run;
+                float h = t.At(s);
+                if (h >= yDeep)
+                {
+                    float need = (h - yDeep) / grade;
+                    if (need > run + 0.05f)
+                    {
+                        run = math.ceil(need);
+                        continue;
+                    }
+                }
+                if (RampOk(t, s, aAnchor, yDeep, grade, allow, out _)) return s;
+                run += 2f;
+            }
+            return float.NaN;
+        }
+
+        private static bool RampOk(CityEdgeTerrain t, float groundS, float anchorS, float yDeep, float grade, float allow, out float slope)
+        {
+            slope = 0f;
+            float run = math.abs(anchorS - groundS);
+            if (run < 0.5f) return false;
+            float h = t.At(groundS);
+            if (h < yDeep) return false;
+            slope = (h - yDeep) / run;
+            if (slope > grade + 0.002f) return false;
+            float dir = anchorS > groundS ? 1f : -1f;
+            float start = groundS + dir * math.min(allow, run * 0.5f);
+            float end = anchorS - dir * 0.5f;
+            float span = end - start;
+            if (span * dir > 0.5f)
+            {
+                int steps = math.max(2, (int)(math.abs(span) / 2f));
+                for (int i = 0; i <= steps; i++)
+                {
+                    float u = math.lerp(start, end, i / (float)steps);
+                    float y = math.lerp(h, yDeep, (u - groundS) / (anchorS - groundS));
+                    if (y > t.At(u) - 0.1f) return false;   // the tunnel would come out of the ground
+                }
+            }
+            return true;
+        }
+    }
+}

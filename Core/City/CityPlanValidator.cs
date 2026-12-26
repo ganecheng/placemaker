@@ -140,6 +140,91 @@ namespace Placemaker.Core.City
                     }
                 }
             }
+            // ── (V9) underpass profiles: geometry, ramp grades, cover, portal leads and length limits ──
+            var cfg = layout.Settings ?? CityLayoutSettings.For(layout.Scope.Kind);
+            foreach (var e in roads)
+            {
+                var prof = e.TunnelProfile;
+                if (prof == null) continue;
+                float L = e.LengthM;
+                bool ok = prof.Length >= 3 && !prof[0].Tunnel && !prof[prof.Length - 1].Tunnel;
+                float prev = 0f, tunnelLen = 0f;
+                bool anyDeep = false;
+                int tunnelCount = 0;
+                for (int k = 0; k < prof.Length && ok; k++)
+                {
+                    var pc = prof[k];
+                    if (!float.IsFinite(pc.T0) || !float.IsFinite(pc.T1) || pc.T0 < -1e-3f || pc.T1 > 1f + 1e-3f
+                        || pc.T1 <= pc.T0 + 1e-4f || pc.T0 < prev - 1e-3f)
+                    {
+                        ok = false;
+                        invalid++;
+                        Note($"underpass road {e.Index} has unordered / empty profile pieces");
+                        break;
+                    }
+                    prev = pc.T1;
+                    if (!pc.Tunnel) continue;
+                    tunnelCount++;
+                    if (!float.IsFinite(pc.Y0) || !float.IsFinite(pc.Y1))
+                    {
+                        ok = false;
+                        invalid++;
+                        Note($"underpass road {e.Index} has a non-finite tunnel height");
+                        break;
+                    }
+                    float len = Math.Max(0.01f, (pc.T1 - pc.T0) * L);
+                    tunnelLen += len;
+                    float slope = Math.Abs(pc.Y1 - pc.Y0) / len;
+                    if (slope > cfg.TunnelMaxGrade + 0.02f)
+                    {
+                        ok = false;
+                        invalid++;
+                        Note($"underpass road {e.Index} ramp grade {slope:F2} exceeds {cfg.TunnelMaxGrade:F2}");
+                        break;
+                    }
+                    float2 p0 = math.lerp(e.A.xz, e.D.xz, pc.T0), p1 = math.lerp(e.A.xz, e.D.xz, pc.T1);
+                    for (int s = 1; s <= 3 && ok; s++)
+                    {
+                        float f = s / 4f;
+                        float2 p = math.lerp(p0, p1, f);
+                        float y = math.lerp(pc.Y0, pc.Y1, f);
+                        if (site != null && y > site.HeightAt(p) - 0.15f)
+                        {
+                            ok = false;
+                            invalid++;
+                            Note($"underpass road {e.Index} tunnel piece comes out of the ground near ({p.x:F0},{p.y:F0})");
+                        }
+                        else if (site != null && pc.Deep && site.HeightAt(p) - y < cfg.TunnelCover - 0.1f)
+                        {
+                            ok = false;
+                            invalid++;
+                            Note($"underpass road {e.Index} cover {site.HeightAt(p) - y:F1} m below {cfg.TunnelCover:F1} m near ({p.x:F0},{p.y:F0})");
+                        }
+                    }
+                    if (pc.Deep) anyDeep = true;
+                }
+                if (!ok) continue;
+                if (tunnelCount < 3 || !anyDeep)
+                {
+                    invalid++;
+                    Note($"underpass road {e.Index} lacks a covered tunnel section");
+                    continue;
+                }
+                float portalStart = 0f, portalEnd = L;
+                for (int k = 0; k < prof.Length; k++) if (prof[k].Tunnel) { portalStart = prof[k].T0 * L; break; }
+                for (int k = prof.Length - 1; k >= 0; k--) if (prof[k].Tunnel) { portalEnd = prof[k].T1 * L; break; }
+                if (portalStart < cfg.TunnelJunctionLead - 0.3f || portalEnd > L - cfg.TunnelJunctionLead + 0.3f)
+                {
+                    invalid++;
+                    Note($"underpass road {e.Index} portal too close to a junction ({portalStart:F0} / {L - portalEnd:F0} m)");
+                }
+                else if (tunnelLen < cfg.TunnelPortalSpacing - 0.1f || tunnelLen > cfg.TunnelMaxLength + 0.1f)
+                {
+                    invalid++;
+                    Note($"underpass road {e.Index} tunnel length {tunnelLen:F0} m outside [{cfg.TunnelPortalSpacing:F0}, {cfg.TunnelMaxLength:F0}] m");
+                }
+            }
+
             // building vs road corridor
             for (int bi = 0; bi < buildings.Count; bi++)
             {

@@ -480,6 +480,19 @@ export const CityStage = ({ city }: { city: CityState }) => {
             </div>
             {p.scopeKind === "map" ? (
                 <>
+                    {typeof p.tunnels === "number" ? (
+                        <div className={s.row}>
+                            <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanUnderpass", "Highway underpasses")}</span>
+                            <span className={classNames(s.rowValue, (p.tunnelUnmet ?? 0) === 0 ? s.good : s.bad)} data-testid="city-sum-underpass">
+                                {(p.tunnels ?? 0) > 0
+                                    ? t("Placemaker.UI.City.UnderpassValue", "{0} underpass(es) · {1} m", [num(p.tunnels ?? 0), num(p.tunnelLengthM ?? 0)])
+                                    : t("Placemaker.UI.City.UnderpassNone", "no road crosses the highway")}
+                                {(p.tunnelUnmet ?? 0) > 0
+                                    ? " · " + t("Placemaker.UI.City.UnderpassUnmet", "{0} could not be built", [num(p.tunnelUnmet ?? 0)])
+                                    : ""}
+                            </span>
+                        </div>
+                    ) : null}
                     <div className={s.row}>
                         <span className={s.rowLabel}>{t("Placemaker.UI.City.PlanRail", "Outside rail")}</span>
                         {p.railPresent ? (

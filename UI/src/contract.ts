@@ -12,7 +12,7 @@ export const GROUP = "Placemaker";
  * together. The game reloads this UI file from disk but loads the DLL only at start, so right after an
  * update they can disagree: the panel then shows "Restart the game" (absent = a DLL older than s15).
  */
-export const PROTOCOL = 31;
+export const PROTOCOL = 32;
 
 // ─────────────────────────── Values (C# → UI) ───────────────────────────
 
@@ -600,6 +600,9 @@ export interface CityPlanView {
   externalNets?: number;     // (V8) rail / power net pieces planned
   validationOverlaps?: number;
   validationInvalidShapes?: number;
+  tunnels?: number;          // (V9) highway underpasses (ramp / tunnel / ramp) on the kept city roads
+  tunnelLengthM?: number;    // (V9) total tunnel length (m)
+  tunnelUnmet?: number;      // (V9) crossings that could not get an underpass (cut back instead)
 }
 
 export interface CityZoneMixView {

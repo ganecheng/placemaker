@@ -135,13 +135,15 @@ Game/City/
                               attachment and link verification, failure isolation, progress JSON
   CityRegistration.cs         system ordering (CityDirectorSystem before PlacemakerUISystem, spawner in Modification1)
 UI/src/stages/CityStage.tsx   setup (scope + V8 margin option + help), planning, reviewed plan (V8 summary: margin,
-                              skipped margin cells, rail link, power link, planning validation), building, overview
+                              skipped margin cells, rail link, power link, planning validation; V9 adds the
+                              highway underpass row: count, tunnel length, unmet), building, overview
 ```
 
 **Suite**: `suite/scenarios/city.json` (single tile / region cancel / hills), `city-v5.json` (tile + two tiles with
 lake), `city-map.json` (whole map), `city-grow.json` / `city-map-grow.json` / `city-full.json` (long grow),
 `city-options.json` (V8 margin option + V7 options) and `city-maps.json` (whole-map check for every built-in map,
-run with `-Opt "world=map:<map name>"`; V8 reads margin / rail / power / validation fields). `SuiteSteps.City.cs`
+run with `-Opt "world=map:<map name>"`; V8 reads margin / rail / power / validation fields, V9 adds underpass
+count / length / unmet and the post-build `underpass check`). `SuiteSteps.City.cs`
 drives the real UI triggers for scope / plan / options / start / cancel and records frame-time and memory metrics.
 
 ## Visual check (mandatory for layout work)

@@ -665,6 +665,11 @@ namespace Placemaker.Core
         /// <summary>Elevation behaviour: true = follow terrain exactly (split where needed).</summary>
         public bool FollowTerrain = true;
         /// <summary>
+        /// (V9) Tunnel / underpass piece: keep the planned curve heights (below the ground) and let the
+        /// game derive the tunnel elevation from them. Mutually exclusive with a bridge deck (FollowTerrain = false).
+        /// </summary>
+        public bool Tunnel;
+        /// <summary>
         /// (g5) Asset category for automatic resolution, or null/"" = the role's default (RoleCategories.ForNet),
         /// e.g. "net.bike" / "net.trail" for park path tiers. An empty category falls back via CategoryFallbacks.
         /// </summary>

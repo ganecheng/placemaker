@@ -342,9 +342,10 @@ map 500, region 100, two tiles 80, tile 30); changing an option clears a reviewe
 
 - `city.json` (tile / region cancel / hills), `city-v5.json` (tile + 2×2 with lake), `city-grow.json`,
   `city-map.json`, `city-map-grow.json`, `city-full.json` (whole map 1 800 s grow), `city-options.json` (V8 edge
-  margin option + V7 options and overview), `city-maps.json` (whole-map V8 check used for every built-in map:
+  margin option + V7 options and overview), `city-maps.json` (whole-map V8/V9 check used for every built-in map:
   margin cells skipped, every road gate, outside rail station / spur, outside transformer / high-voltage spur,
-  `规划校验：重叠 0 / 无效形状 0`, built 100%, summary fields, preview / built / grown pictures).
+  `规划校验：重叠 0 / 无效形状 0`, built 100%, summary fields, preview / built / grown pictures; V9 also records
+  the underpass count / tunnel length / unmet and the post-build `underpass check`).
 
 ```powershell
 # one built-in map (map names are the display names in Cities2_Data/Content/Game/Maps)
