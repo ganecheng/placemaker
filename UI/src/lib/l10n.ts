@@ -1,11 +1,12 @@
 // Localisation: every visible string goes through translate(key, fallback).
-// English fallbacks live next to the call (t("Placemaker.UI.X", "English")) and are extracted into
-// Lang/en-US.ui.json by tools/extract-lang.js, so the game's locale files and the code never drift.
-// Keys owned by layers ("Placemaker.Park.*") fall back to a humanised last segment so a missing
-// locale entry still reads well ("PathWidth" → "Path width") instead of showing a raw key.
+// English fallbacks live next to the call (translated keys use the Placemaker.UI prefix) and are
+// extracted into Lang/en-US.ui.json by tools/extract-lang.js, so the game's locale files and the
+// code never drift. Keys without a locale entry fall back to a humanised last segment so a missing
+// entry still reads well ("PathWidth" → "Path width") instead of showing a raw key.
 import { useCallback, useMemo } from "react";
 import { useLocalization } from "cs2/l10n";
-import { LocText } from "../contract";
+
+type Loc = { key?: string; args?: ReadonlyArray<string | number> } | null | undefined;
 
 export type TFunc = (key: string, fallback?: string, args?: ReadonlyArray<string | number>) => string;
 
@@ -52,6 +53,6 @@ export function useT() {
         },
         [translate],
     );
-    const tl = useCallback((loc: LocText | undefined | null, fallback?: string) => (loc && loc.key ? t(loc.key, fallback, loc.args) : fallback ?? ""), [t]);
+    const tl = useCallback((loc: Loc, fallback?: string) => (loc && loc.key ? t(loc.key, fallback, loc.args) : fallback ?? ""), [t]);
     return useMemo(() => ({ t, tl }), [t, tl]);
 }

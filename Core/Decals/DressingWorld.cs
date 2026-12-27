@@ -88,7 +88,7 @@ namespace Placemaker.Core.Decals
                 var tf = new List<PlannedTerraform>();
                 foreach (var l in plan.Layers) if (l?.Terraform != null) tf.AddRange(l.Terraform);
                 var ground = TerrainField.FromTerraform(tf, site.HeightAt) ?? site.HeightAt;
-                try { _wet = Layers.Types.Beach.Shoreline.WetTest(site, Root.Min - 40f, Root.Max + 40f, ground); } catch (Exception) { _wet = null; }
+                _wet = null;
             }
         }
 

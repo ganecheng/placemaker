@@ -41,8 +41,6 @@ namespace Placemaker.Core.City
                 foreach (var b in layout.Utilities.Buildings) buildings.Add((b.Min, b.Max, "utility " + b.Prefab));
             if (layout.Services?.Buildings != null)
                 foreach (var b in layout.Services.Buildings) buildings.Add((b.Min, b.Max, "service " + b.Prefab));
-            if (layout.External?.Buildings != null)
-                foreach (var b in layout.External.Buildings) buildings.Add((b.Min, b.Max, "external " + b.Prefab));
 
             for (int i = 0; i < buildings.Count; i++)
             {
@@ -141,7 +139,7 @@ namespace Placemaker.Core.City
                 }
             }
             // ── (V9) underpass profiles: geometry, ramp grades, cover, portal leads and length limits ──
-            var cfg = layout.Settings ?? CityLayoutSettings.For(layout.Scope.Kind);
+            var cfg = layout.Settings ?? CityLayoutSettings.ForDesign(new CityDesign());
             foreach (var e in roads)
             {
                 var prof = e.TunnelProfile;
@@ -243,148 +241,6 @@ namespace Placemaker.Core.City
             }
 
             // ── external buildings: track / HV marker also inside the margin and valid ──────────
-            var ext = layout.External;
-            if (ext != null)
-            {
-                foreach (var b in ext.Buildings)
-                {
-                    if (!Finite(b.TrackA) || !Finite(b.TrackB) || !Finite(b.MarkerPoint) || !Finite(b.Position.xz))
-                    {
-                        invalid++;
-                        Note($"external {b.Prefab} non-finite geometry");
-                        continue;
-                    }
-                    if (b.Kind == CityExternalBuildingKind.TrainStation)
-                    {
-                        if (!Inside(b.TrackA) || !Inside(b.TrackB))
-                        {
-                            invalid++;
-                            Note($"station track outside margin at ({b.TrackA.x:F0},{b.TrackA.y:F0})..({b.TrackB.x:F0},{b.TrackB.y:F0})");
-                        }
-                    }
-                    else if (!Inside(b.MarkerPoint))
-                    {
-                        invalid++;
-                        Note($"transformer HV marker outside margin at ({b.MarkerPoint.x:F0},{b.MarkerPoint.y:F0})");
-                    }
-                    // the station track / transformer marker must also be clear of existing site nets and objects
-                    if (site != null)
-                    {
-                        if (b.Kind == CityExternalBuildingKind.TrainStation)
-                        {
-                            float th = layout.Settings?.TrainStation != null
-                                ? math.max(3f, layout.Settings.TrainStation.TrackHalfWidth) : 6f;
-                            float len = math.distance(b.TrackA, b.TrackB);
-                            int steps = math.max(2, (int)math.ceil(len / 5f));
-                            for (int k = 0; k <= steps; k++)
-                            {
-                                float2 p = math.lerp(b.TrackA, b.TrackB, k / (float)steps);
-                                if (site.Occupied(p, math.max(2f, th - 1f)))
-                                {
-                                    overlaps++;
-                                    Note($"station track overlaps existing object near ({p.x:F0},{p.y:F0})");
-                                    break;
-                                }
-                            }
-                        }
-                        else if (site.Occupied(b.MarkerPoint, 1f))
-                        {
-                            overlaps++;
-                            Note($"transformer HV marker overlaps existing object at ({b.MarkerPoint.x:F0},{b.MarkerPoint.y:F0})");
-                        }
-                    }
-                }
-
-                // external nets: shape, bounds, overlap with roads / buildings / other external nets
-                var nets = ext.Nets ?? new List<CityExternalNet>();
-                foreach (var n in nets)
-                {
-                    float2 a = n.A.xz, d = n.D.xz;
-                    float len = math.distance(a, d);
-                    if (!float.IsFinite(n.A.x) || !float.IsFinite(n.A.y) || !float.IsFinite(n.A.z)
-                        || !float.IsFinite(n.D.x) || !float.IsFinite(n.D.y) || !float.IsFinite(n.D.z)
-                        || len < 0.2f || !float.IsFinite(n.LengthM))
-                    {
-                        invalid++;
-                        Note($"external {n.Kind} net piece degenerate near ({a.x:F0},{a.y:F0})");
-                        continue;
-                    }
-                    if (site != null && (a.x < site.Min.x - 80f || a.y < site.Min.y - 80f || a.x > site.Max.x + 80f || a.y > site.Max.y + 80f))
-                    {
-                        invalid++;
-                        Note($"external {n.Kind} net outside map near ({a.x:F0},{a.y:F0})");
-                    }
-                    foreach (var e in roads)
-                    {
-                        float sum = math.max(n.HalfWidth, 1f) + math.max(e.Width * 0.5f, 2f);
-                        float dist = Out.SegmentSegmentDistance(a, d, e.A.xz, e.D.xz);
-                        if (dist < sum - 0.25f)
-                        {
-                            overlaps++;
-                            Note($"external {n.Kind} link overlaps road {e.Index} near ({a.x:F0},{a.y:F0})");
-                            break;
-                        }
-                    }
-                    foreach (var b in buildings)
-                    {
-                        if (Out.SegmentRectDistance(a, d, b.Min, b.Max) < math.max(n.HalfWidth, 1f) - 0.15f)
-                        {
-                            overlaps++;
-                            Note($"external {n.Kind} link overlaps {b.Label} near ({a.x:F0},{a.y:F0})");
-                            break;
-                        }
-                    }
-                }
-                for (int i = 0; i < nets.Count; i++)
-                    for (int j = i + 1; j < nets.Count; j++)
-                    {
-                        if (nets[i].Kind == nets[j].Kind) continue;
-                        float sum = math.max(nets[i].HalfWidth, 1f) + math.max(nets[j].HalfWidth, 1f);
-                        if (Out.SegmentSegmentDistance(nets[i].A.xz, nets[i].D.xz, nets[j].A.xz, nets[j].D.xz) < sum - 0.25f)
-                        {
-                            overlaps++;
-                            Note($"external rail / power links cross near ({nets[i].A.x:F0},{nets[i].A.y:F0})");
-                        }
-                    }
-                // existing site objects near the link, excluding the connection stubs at both ends
-                if (site != null && nets.Count > 0)
-                {
-                    foreach (CityExternalKind k in new[] { CityExternalKind.Rail, CityExternalKind.Power })
-                    {
-                        CityExternalNet first = null, last = null;
-                        foreach (var n in nets)
-                        {
-                            if (n.Kind != k) continue;
-                            if (first == null) first = n;
-                            last = n;
-                        }
-                        if (first == null) continue;
-                        float2 p0 = first.A.xz, p1 = last.D.xz;
-                        float linkWidth = k == CityExternalKind.Rail ? (ext.Rail?.Width ?? 0f) : (ext.Power?.Width ?? 0f);
-                        float linkSkip = k == CityExternalKind.Rail ? (ext.Rail?.StartSkip ?? 0f) : (ext.Power?.StartSkip ?? 0f);
-                        float startSkip = linkSkip > 0f ? linkSkip : math.clamp(linkWidth * 0.5f + 10f, 16f, 90f);
-                        foreach (var n in nets)
-                        {
-                            if (n.Kind != k) continue;
-                            float2 a = n.A.xz, d = n.D.xz;
-                            int steps = math.max(1, (int)math.ceil(math.distance(a, d) / 10f));
-                            bool hit = false;
-                            for (int s = 1; s < steps && !hit; s++)
-                            {
-                                float2 p = math.lerp(a, d, s / (float)steps);
-                                if (math.distance(p, p0) < startSkip || math.distance(p, p1) < 9f) continue;
-                                if (site.Occupied(p, 2f)) hit = true;
-                            }
-                            if (hit)
-                            {
-                                overlaps++;
-                                Note($"external {k} link crosses an existing object near ({a.x:F0},{a.y:F0})");
-                            }
-                        }
-                    }
-                }
-            }
-
             stats.ValidationOverlaps = overlaps;
             stats.ValidationInvalidShapes = invalid;
             stats.ValidationNote = notes.Count > 0 ? string.Join("; ", notes) : "";

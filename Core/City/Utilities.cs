@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using Placemaker.Core.Layers.Common;
 using Unity.Mathematics;
 
 namespace Placemaker.Core.City
@@ -45,7 +44,7 @@ namespace Placemaker.Core.City
         public int Index;
         public CityUtilityKind Kind;
         public string Prefab = "";
-        public string CategoryId => Kind == CityUtilityKind.Power ? CityJob.PowerCategoryId : CityJob.WaterCategoryId;
+        public string CategoryId => Kind == CityUtilityKind.Power ? "power" : Kind == CityUtilityKind.Sewage ? "sewage" : "water";
         /// <summary>Transform origin (lot back edge centre; see file header).</summary>
         public float3 Position;
         public float Yaw;
@@ -93,24 +92,7 @@ namespace Placemaker.Core.City
         private const float FrontDry = 0.18f;    // game: a water sample 0.2 m+ deep makes the front "in water"
 
         /// <summary>Residents / jobs one planned zone cell stands for (rough planning units; calibrated with the game).</summary>
-        public static (float residents, float jobs) PerCell(string kind)
-        {
-            switch (kind)
-            {
-                case ZoneKinds.ResidentialLow: return (1.0f, 0f);
-                case ZoneKinds.ResidentialRow: return (1.5f, 0f);
-                case ZoneKinds.ResidentialMedium: return (2.0f, 0f);
-                case ZoneKinds.ResidentialHigh: return (3.0f, 0f);
-                case ZoneKinds.LowRent: return (1.0f, 0f);
-                case ZoneKinds.Mixed: return (1.0f, 0.5f);
-                case ZoneKinds.CommercialLow: return (0f, 1.0f);
-                case ZoneKinds.CommercialHigh: return (0f, 2.0f);
-                case ZoneKinds.OfficeLow: return (0f, 1.0f);
-                case ZoneKinds.OfficeHigh: return (0f, 2.0f);
-                case ZoneKinds.Industrial: return (0f, 1.5f);
-                default: return (0f, 0f);
-            }
-        }
+        public static (float residents, float jobs) PerCell(string element, string zoneId) => CityZones.PerCell(element, zoneId);
 
         public static void Apply(CityLayout layout)
         {
@@ -170,7 +152,7 @@ namespace Placemaker.Core.City
                 if (q.Cells <= 0) continue;
                 int ci = q.Edge >= 0 && q.Edge < compOfEdge.Length ? compOfEdge[q.Edge] : -1;
                 if (ci < 0) continue;
-                var (qr, qj) = PerCell(q.Kind);
+                var (qr, qj) = CityZones.PerCell(q.Element, q.ZoneId);
                 cWater[ci] += q.Cells * (qr * settings.UtilityWaterPerResident + qj * settings.UtilityWaterPerJob);
                 cPower[ci] += q.Cells * (qr * settings.UtilityPowerPerResident + qj * settings.UtilityPowerPerJob);
             }
@@ -211,14 +193,13 @@ namespace Placemaker.Core.City
                 else if (e.GridKind == 1 && e.GridJ >= 0 && e.GridJ < n1 && e.GridI >= 0 && e.GridI < n && hChunk[e.GridJ * n + e.GridI] < 0) { hChunk[e.GridJ * n + e.GridI] = e.Chunk; hEdge[e.GridJ * n + e.GridI] = k; }
             }
 
-            var roadBlocked = External.BlockedBlocksByNonGridRoads(layout);
-            var blockRoads = External.RoadsNearBlocks(layout);
+            var roadBlocked = CityObstacles.BlockedBlocksByNonGridRoads(layout);
+            var blockRoads = CityObstacles.RoadsNearBlocks(layout);
             var nonGridRoads = new List<CityRoadEdge>();
             foreach (var e in layout.Roads) if (e.GridKind < 0) nonGridRoads.Add(e);
             var reserved = new List<CityBlock>();
-            var claimed = layout.External?.ClaimedBlocks;
             foreach (var b in blocks)
-                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved && (claimed == null || !claimed.Contains(b.Index))
+                if (layout.LandUse.IsReserved(b.Index)
                     && (b.Index >= roadBlocked.Length || !roadBlocked[b.Index])) reserved.Add(b);
 
             int maxWaterCap = math.max(settings.UtilityWater.Capacity, settings.UtilityWaterSurface.Capacity);
@@ -233,7 +214,6 @@ namespace Placemaker.Core.City
             {
                 foreach (var pl in placed)
                     if (rx0 < pl.Max.x + gap && rx1 > pl.Min.x - gap && rz0 < pl.Max.y + gap && rz1 > pl.Min.y - gap) return true;
-                if (layout.External != null && layout.External.Blocked(new float2(rx0, rz0), new float2(rx1, rz1), gap)) return true;
                 return false;
             }
 
@@ -326,7 +306,7 @@ namespace Placemaker.Core.City
                             if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
                             if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
                             if (b.Index >= 0 && b.Index < blockRoads.Length
-                                && External.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
+                                && CityObstacles.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                             // the game samples the groundwater at the building transform (the lot's back edge centre)
                             float gw = spec.Kind == CityUtilityKind.Water && !spec.Shoreline ? site.GroundwaterAt(new float2(px, pz)) : 0f;
                             if (spec.Kind == CityUtilityKind.Water && !spec.Shoreline && gw < gwMin) continue;
@@ -369,11 +349,18 @@ namespace Placemaker.Core.City
             // 2b. a shoreline lot: the water side of a kept grid road of service region `comp` whose other side has no block.
             //     Front edge dry (the road side), back edge in water; the front sits up to
             //     UtilityShoreOffsetMax from the road edge (the game finds the road within 8.4 m).
-            CityUtilityBuilding TryPlaceShore(CityUtilitySpec spec, bool isPump, int comp)
+            CityUtilityBuilding TryPlaceShore(CityUtilitySpec spec, bool isPump, int comp, bool relaxed = false)
             {
                 if (spec == null || spec.Capacity <= 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
                 float2 innerMin = layout.BuildMin, innerMax = layout.BuildMax;
+                // Relaxed pass (surface pumps only, when no strict shoreline fits): match the game's own 0.2 m
+                // shoreline rule with a narrower row/shallower wet check and let ShoreYield size the real output.
+                float shoreMin = relaxed ? 0.20f : minShore;
+                float dryMax = relaxed ? 0.19f : FrontDry;
+                int checks = relaxed ? 5 : 9;
+                float t0 = relaxed ? 0.10f : 0.05f;
+                float tSpan = relaxed ? 0.80f : 0.90f;
                 CityUtilityBuilding best = null;
                 float bestScore = float.MinValue;
                 bool done = false;
@@ -386,16 +373,16 @@ namespace Placemaker.Core.City
                     {
                         int chunk = vChunk[i * n + j];
                         if (chunk < 0) continue;
-                        int segEdge = vEdge[i * n + j];
+                                                int segEdge = vEdge[i * n + j];
                         if (segEdge < 0 || compOfEdge[segEdge] != comp) continue;
-                        float z0 = gMin.y + j * S2.y, z1 = z0 + S2.y;
+                                                float z0 = gMin.y + j * S2.y, z1 = z0 + S2.y;
                         for (int sd = 0; sd < 2 && !done; sd++)
                         {
                             int col = sd == 0 ? i : i - 1;
                             if (col < 0 || col >= n || blockAt[j * n + col] >= 0) continue;
-                            float lo = z0 + margin, hi = z1 - margin;
+                                                        float lo = z0 + margin, hi = z1 - margin;
                             if (hi - lo < W) continue;
-                            float mid = (lo + hi) * 0.5f;
+                                                        float mid = (lo + hi) * 0.5f;
                             int steps = (int)math.floor((hi - lo - W) * 0.5f / LotCell);
                             for (int k = 0; k <= steps && !done; k++)
                             {
@@ -434,7 +421,7 @@ namespace Placemaker.Core.City
                                         backSum += d;
                                     }
                                     if (!ok) continue;
-                                    if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
+                                    if (CityObstacles.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                                     float depth = backSum / 9f;
                                     float yaw = sd == 0 ? -math.PI * 0.5f : math.PI * 0.5f;
                                     int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
@@ -503,18 +490,22 @@ namespace Placemaker.Core.City
 
                                     bool ok = true;
                                     float backSum = 0f;
-                                    for (int s = 0; s < 9 && ok; s++)
+                                    for (int s = 0; s < checks && ok; s++)
                                     {
-                                        float t = 0.05f + 0.9f * s / 8f;
+                                                                                float t = t0 + tSpan * s / (checks - 1);
                                         float x = math.lerp(ax0 + 0.05f, ax1 - 0.05f, t);
-                                        if (site.WaterAt(new float2(x, frontZ)) >= FrontDry) { ok = false; break; }
+                                        if (site.WaterAt(new float2(x, frontZ)) >= dryMax) { ok = false; break; }
                                         float d = site.WaterAt(new float2(x, sd == 0 ? rz1 : rz0));
-                                        if (d < minShore) { ok = false; break; }
+                                        if (isPump)
+                                        {
+                                            if (relaxed ? (s == checks / 2 && d < 0.12f) : d < shoreMin) { ok = false; break; }
+                                        }
+                                        else if (d < 0.05f) { ok = false; break; }
                                         backSum += d;
                                     }
-                                    if (!ok) continue;
-                                    if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
-                                    float depth = backSum / 9f;
+                                    if (!ok || (isPump && relaxed && backSum / checks < 0.08f)) continue;
+                                    if (CityObstacles.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) { continue; }
+                                    float depth = backSum / checks;
                                     float yaw = sd == 0 ? math.PI : 0f;
                                     int yld = isPump ? ShoreYield(spec, px, pz, yaw, depth) : spec.Capacity;
                                     float score = isPump ? yld : 0f;
@@ -542,8 +533,8 @@ namespace Placemaker.Core.City
                 {
                     if (done) break;
                     if (e.Class == CityRoadClass.Highway || e.GridKind >= 0) continue;
-                    if (e.Index < 0 || e.Index >= compOfEdge.Length || compOfEdge[e.Index] != comp) continue;
-                    float2 dir = new float2(e.D.x - e.A.x, e.D.z - e.A.z);
+                                    if (e.Index < 0 || e.Index >= compOfEdge.Length || compOfEdge[e.Index] != comp) continue;
+                                        float2 dir = new float2(e.D.x - e.A.x, e.D.z - e.A.z);
                     float len = math.length(dir);
                     if (len < 8f) continue;
                     float2 tan = dir / len;
@@ -552,7 +543,7 @@ namespace Placemaker.Core.City
                     float lo = margin + W * 0.5f;
                     float hi = len - margin - W * 0.5f;
                     if (hi <= lo) continue;
-                    for (int side = 0; side < 2 && !done; side++)
+                                        for (int side = 0; side < 2 && !done; side++)
                     {
                         float sgn = side == 0 ? 1f : -1f;
                         float2 outward = nrm * sgn;
@@ -567,28 +558,32 @@ namespace Placemaker.Core.City
                                 float2 front = rp + outward * (hw + delta);
                                 bool ok = true;
                                 float backSum = 0f;
-                                for (int s = 0; s < 9 && ok; s++)
+                                for (int s = 0; s < checks && ok; s++)
                                 {
-                                    float t = 0.05f + 0.9f * s / 8f;
+                                                                        float t = t0 + tSpan * s / (checks - 1);
                                     float off = math.lerp(-(W * 0.5f - 0.05f), W * 0.5f - 0.05f, t);
                                     float2 fp = front + tan * off;
-                                    if (site.WaterAt(fp) >= FrontDry) { ok = false; break; }
+                                    if (site.WaterAt(fp) >= dryMax) { ok = false; break; }
                                     float d2 = site.WaterAt(fp + outward * D);
                                     // surface pumps need real depth; a sewage outlet only has to sit at the water's
                                     // edge (its pipe is its marker subnet) — shallow lakes are fine
-                                    if (d2 < (isPump ? minShore : 0.05f)) { ok = false; break; }
+                                    if (isPump)
+                                    {
+                                        if (relaxed ? (s == checks / 2 && d2 < 0.12f) : d2 < shoreMin) { ok = false; break; }
+                                    }
+                                    else if (d2 < 0.05f) { ok = false; break; }
                                     backSum += d2;
                                 }
-                                if (!ok) continue;
+                                if (!ok || (isPump && relaxed && backSum / checks < 0.08f)) continue;
                                 float2 back = front + outward * D;
                                 float2 ctr = (front + back) * 0.5f;
                                 float hx = math.abs(tan.x) * W * 0.5f + math.abs(outward.x) * D * 0.5f;
                                 float hz = math.abs(tan.y) * W * 0.5f + math.abs(outward.y) * D * 0.5f;
                                 float rx0 = ctr.x - hx, rx1 = ctr.x + hx, rz0 = ctr.y - hz, rz1 = ctr.y + hz;
                                 if (rx0 < innerMin.x || rz0 < innerMin.y || rx1 > innerMax.x || rz1 > innerMax.y) continue;
-                                if (Overlaps(rx0, rz0, rx1, rz1, margin)) continue;
-                                if (External.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
-                                float depth = backSum / 9f;
+                                if (Overlaps(rx0, rz0, rx1, rz1, margin)) { continue; }
+                                if (CityObstacles.OverlapsRoad(layout.Roads, new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) { continue; }
+                                float depth = backSum / checks;
                                 int yld = isPump ? ShoreYield(spec, back.x, back.y, yaw, depth) : spec.Capacity;
                                 float score = isPump ? yld : 0f;
                                 if (best != null && score <= bestScore + 1e-5f) continue;
@@ -607,26 +602,28 @@ namespace Placemaker.Core.City
                     }
                 }
 
-                if (best != null)
-                {
-                    placed.Add(best);
-                }
+                if (best != null) placed.Add(best);
                 return best;
             }
 
             // 3. facilities per service region: power plants first (biggest lots), then water (groundwater or shore),
             //    then sewage (shore). Each region is its own pipe / low-voltage network in the game, so a region's
             //    facilities must sit on its own roads; a region without a shoreline cannot host a sewage outlet.
+            //    Design levels reserve extra capacity: level 2 = 25 %, level 3 = 50 % headroom over demand.
+            var design = settings.Design ?? new CityDesign();
+            float waterMargin = CityDesign.UtilityMargin(design.Water);
+            float powerMargin = CityDesign.UtilityMargin(design.Power);
             float totalPowerCap = 0f, totalWaterCap = 0f, totalSewCap = 0f;
             int powerMissing = 0, waterMissing = 0, sewageMissing = 0;
             int powerNeedAll = 0, waterNeedAll = 0, sewageNeedAll = 0;
             for (int comp = 0; comp < compCount; comp++)
             {
                 var reg = regions[comp];
-                float wDem = cWater[comp], pDem = cPower[comp];
-                reg.WaterDemand = wDem;
-                reg.PowerDemand = pDem;
-                if (wDem <= 0f && pDem <= 0f) continue;
+                float wRaw = cWater[comp], pRaw = cPower[comp];
+                float wDem = wRaw * waterMargin, pDem = pRaw * powerMargin;
+                reg.WaterDemand = wRaw;
+                reg.PowerDemand = pRaw;
+                if (wRaw <= 0f && pRaw <= 0f) continue;
                 int pNeed = settings.UtilityPower.Capacity > 0 ? math.max(1, (int)Math.Ceiling(pDem / settings.UtilityPower.Capacity)) : 0;
                 int wNeed = maxWaterCap > 0 ? math.max(1, (int)Math.Ceiling(wDem / maxWaterCap)) : 0;
                 int sNeed = settings.UtilitySewage.Capacity > 0 ? math.max(1, (int)Math.Ceiling(wDem / settings.UtilitySewage.Capacity)) : 0;
@@ -656,6 +653,7 @@ namespace Placemaker.Core.City
                         // a groundwater pump on any free block of the region is preferred (normal grid road).
                         if (b == null) b = TryPlaceBlock(settings.UtilityWater, true, comp, layout.Blocks);
                         if (b == null) b = TryPlaceShore(settings.UtilityWaterSurface, true, comp);   // surface pump at a shoreline
+                        if (b == null) b = TryPlaceShore(settings.UtilityWaterSurface, true, comp, true);
                         if (b == null) break;
                         cap += b.Yield;
                         count++;

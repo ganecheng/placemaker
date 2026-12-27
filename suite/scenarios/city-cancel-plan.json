@@ -1,0 +1,17 @@
+{
+  "set": "city-cancel-plan",
+  "description": "Cancel the whole-map preview while it is being planned: returns to Design with no plan and no error.",
+  "scenarios": [
+    {
+      "id": "city-plan-cancel",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72 },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "plancancel", "timeout": 300 },
+        { "do": "city", "action": "read" }
+      ]
+    }
+  ]
+}

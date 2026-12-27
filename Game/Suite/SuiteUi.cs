@@ -132,7 +132,7 @@ namespace Placemaker.Game.Suite
             {
                 var ui = World.GetExistingSystemManaged<global::Placemaker.Game.UI.PlacemakerUISystem>();
                 if (ui == null) { error = "PlacemakerUISystem missing"; return null; }
-                var f = FieldOf("_" + binding);
+                var f = FieldOf(binding == "city" ? "_cityValue" : "_" + binding);
                 if (f == null) { error = "no binding field _" + binding; return null; }
                 var vb = f.GetValue(ui) as ValueBinding<string>;
                 if (vb == null) { error = "binding _" + binding + " is not a ValueBinding<string>"; return null; }

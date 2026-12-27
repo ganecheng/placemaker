@@ -13,7 +13,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using Colossal;
 using Game.SceneFlow;
-using Placemaker.Core.Tool;
+using Placemaker.Core.Common;
 using Placemaker.Game.Settings;
 
 namespace Placemaker.Game.Localization

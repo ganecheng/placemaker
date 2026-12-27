@@ -49,7 +49,7 @@ namespace Placemaker.Tests
         [Fact]
         public void UnderpassConstantsLeaveRoomForTheTunnelMesh()
         {
-            var st = CityLayoutSettings.For(CityScopeKind.WholeMap);
+            var st = CityLayoutSettings.ForDesign(new CityDesign());
             Assert.InRange(st.TunnelMaxGrade, 0.05f, 0.2f);         // the road prefab clamps at 0.20
             Assert.True(st.TunnelCover >= 8.2f, "cover " + st.TunnelCover); // tunnel mesh 6.0 + highway underside -1.8 = 7.8
             Assert.True(st.TunnelPortalSpacing > 0f && st.TunnelPortalSpacing < st.TunnelMaxLength);
@@ -60,7 +60,7 @@ namespace Placemaker.Tests
         [Fact]
         public void UnderpassProfileOnAFlatEdgeIsOrderedAndRespectsTheConstants()
         {
-            var st = CityLayoutSettings.For(CityScopeKind.WholeMap);
+            var st = CityLayoutSettings.ForDesign(new CityDesign());
             const float len = 185.2f;
             var terrain = FlatEdge(len);
             var cr = TwoCarriageways(len * 0.5f, 1f);
@@ -92,7 +92,7 @@ namespace Placemaker.Tests
         [Fact]
         public void UnderpassProfileRefusesNearJunctionShortEdgeAndSteepTerrain()
         {
-            var st = CityLayoutSettings.For(CityScopeKind.WholeMap);
+            var st = CityLayoutSettings.ForDesign(new CityDesign());
             const float len = 185.2f;
             var flat = FlatEdge(len);
             // near the junction: the ramp cannot reach the ground before the edge end
@@ -123,7 +123,7 @@ namespace Placemaker.Tests
         public void WholeMapHighwayIsCrossedByUnderpassesOnly()
         {
             var site = FlatWholeMap();
-            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), CityLayoutSettings.ForDesign(new CityDesign()));
             var st = layout.Stats;
             Assert.True(st.Tunnels > 0, $"tunnels {st.Tunnels} unmet {st.TunnelUnmet} note {layout.HighwayNote}");
             Assert.Equal(0, st.TunnelUnmet);
@@ -180,22 +180,24 @@ namespace Placemaker.Tests
         public void ChunkPlanEmitsTunnelPiecesWithTheTunnelUpgrade()
         {
             var site = FlatWholeMap();
-            var layout = CityLayout.Plan(site, CityScope.WholeMap());
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), CityLayoutSettings.ForDesign(new CityDesign()));
             var plans = CityChunkPlans.Build(layout);
             var profileEdges = layout.Roads.Where(e => e.TunnelProfile != null).ToList();
             Assert.NotEmpty(profileEdges);
-            int tunnelNets = 0, nonTunnelUnderpass = 0;
+            int tunnelNets = 0;
             foreach (var cp in plans)
             {
-                Assert.Equal(cp.Plan.Layers[0].Nets.Count, cp.Items);
-                foreach (var n in cp.Plan.Layers[0].Nets)
+                if (cp.RoadItems <= 0) continue;
+                var plan = CityChunkPlans.EnsureRoads(layout, cp);
+                Assert.NotNull(plan);
+                var nets = plan.Layers[0].Nets;
+                Assert.Equal(nets.Count, cp.RoadItems);
+                foreach (var n in nets)
                 {
-                    if (n.Tunnel)
-                    {
-                        tunnelNets++;
-                        Assert.False(n.FollowTerrain);
-                        Assert.Contains("Tunnel", n.Upgrades ?? Array.Empty<string>());
-                    }
+                    if (!n.Tunnel) continue;
+                    tunnelNets++;
+                    Assert.False(n.FollowTerrain);
+                    Assert.Contains("Tunnel", n.Upgrades ?? Array.Empty<string>());
                 }
             }
             int expected = profileEdges.Sum(e => e.TunnelProfile.Count(p => p.Tunnel));

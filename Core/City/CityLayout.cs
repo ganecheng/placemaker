@@ -120,7 +120,7 @@ namespace Placemaker.Core.City
         public int SkippedMargin;
         public double SkippedAreaM2;
         public double CellSizeM;
-        // V3 land use: planned zone cells per ZoneKinds id, zoning quads (marquee strips), blocks kept unzoned for parks/services.
+        // V3 land use: planned zone cells per design element id, zoning quads (marquee strips), blocks kept unzoned for services.
         public Dictionary<string, int> ZoneKindCells = new Dictionary<string, int>(StringComparer.Ordinal);
         public int ZoningCells;
         public int ZoningQuads;
@@ -135,8 +135,6 @@ namespace Placemaker.Core.City
         /// <summary>(V7) shoreline access ("outfall") local roads built from town components to nearby water.</summary>
         public int UtilityOutfalls;
         public string UtilityNote = "";
-        // V5: external road links of small scopes, city service buildings, amenity blocks handed to recipes.
-        public int ExternalLinks;
         public int ServiceFire, ServicePolice, ServiceHealth, ServiceEducation, ServiceGarbage, ServiceDeathcare, ServicePark;
         public int ServiceUnmet;
         /// <summary>Planned population / jobs the service demand is sized for.</summary>
@@ -145,11 +143,6 @@ namespace Placemaker.Core.City
         public string ServiceNote = "";
         // V6: multi-centre towns, stitching roads between road-network components, cells outside every town.
         public int Towns, Connectors, ComponentsKept, SkippedRural;
-        // V8: external rail / power links and the shared planning-stage validation baseline.
-        public bool RailPresent, RailLinked, PowerPresent, PowerLinked;
-        public float RailLinkM, PowerLinkM;
-        public float RailStationX, RailStationY, PowerStationX, PowerStationY;
-        public int ExternalBuildings, ExternalNets;
         public int ValidationOverlaps, ValidationInvalidShapes;
         public string ValidationNote = "";
         // V9: underpasses (tunnel profiles) where roads cross the highway corridor.
@@ -177,11 +170,6 @@ namespace Placemaker.Core.City
         /// (all roads except dedicated outside links, blocks, zoning, services, utilities and external buildings).
         /// Combined with <see cref="Inset"/> (the larger wins); 0 = no extra margin beyond Inset.</summary>
         public float EdgeMarginM = 0f;
-        /// <summary>(V8) maximum rail grade used when planning the outside rail spur (set from the track prefab in the game).</summary>
-        public float RailMaxGrade = 0.04f;
-        /// <summary>(V8) External station &amp; transformer prefab geometry (replaced with the real prefab values by the game before planning).</summary>
-        public CityExternalBuildingSpec TrainStation = CityExternalBuildingSpec.DefaultTrainStation();
-        public CityExternalBuildingSpec Transformer = CityExternalBuildingSpec.DefaultTransformer();
         // V4 utilities (prefab lots / capacities are the game defaults; the game replaces them with the real prefab values before planning)
         public CityUtilitySpec UtilityWater = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "GroundwaterPumpingStation01", LotX = 6, LotY = 6, Capacity = 75000 };
         public CityUtilitySpec UtilityWaterSurface = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "WaterPumpingStation01", LotX = 4, LotY = 6, Capacity = 100000, Shoreline = true };
@@ -239,15 +227,7 @@ namespace Placemaker.Core.City
 
         public int ArtStep => ArterialEvery > 0 ? CollectorEvery * ArterialEvery : 0;
 
-        // V5 (docs/CITY.md): small scopes connect their grid to existing roads near the scope edge (an access road
-        // from a perimeter node to the nearest point on an existing road within this reach; 0 = no external links).
-        public int ExternalLinksMax = 2;
-        public float ExternalReach = 120f;
-        /// <summary>(V5) Reserved blocks per chunk handed to existing recipes (amenities); 0 = none.</summary>
-        public int AmenitiesPerChunk = 1;
-        /// <summary>(V5) Shipped recipe ids cycled over the amenity blocks (parks, plazas, parking, shops).</summary>
-        public string[] AmenityRecipes = { "park", "plaza", "parking", "highStreet" };
-        /// <summary>(V5) City service buildings (capacities / ranges / lot sizes come from the real prefabs before planning).</summary>
+        /// <summary>City service buildings (capacities / ranges / lot sizes come from the real prefabs before planning).</summary>
         public CityServiceSpec[] Services = CityServiceSpec.Defaults();
         // V6 (whole map): multi-centre / satellite towns. Only town squares (Chebyshev radius around a centre cell)
         // carry local streets, blocks, zoning, services and amenities; the arterial / collector backbone connects
@@ -268,31 +248,51 @@ namespace Placemaker.Core.City
         public float ConnectorAstarMinM = 1200f;
         /// <summary>Distance used as the service range of facilities whose prefab has no coverage radius (garbage, deathcare).</summary>
         public float ServiceFallbackRange = 2500f;
-        // V7 options (applied by CityOptionRules.Apply before planning; defaults = V6 behaviour)
-        public CityDensity Density = CityDensity.Balanced;
-        public CityStyle Style = CityStyle.Balanced;
         public uint Seed = 0;
-        public bool EnableServices = true;
-        public bool EnableParks = true;
         public float CoreThreshold = 0.75f;
         public float InnerThreshold = 0.45f;
         public float SatelliteInnerThreshold = 0.80f;
-        /// <summary>Reserved blocks: every ReserveMod-th non-industrial block (default 4 = 1/4; Garden 3).</summary>
+        /// <summary>Reserved blocks: every ReserveMod-th block (default 4 = 1/4).</summary>
         public int ReserveMod = 4;
+        /// <summary>The whole-city design this plan is generated from.</summary>
+        public CityDesign Design = new CityDesign();
 
-        public static CityLayoutSettings For(CityScopeKind kind)
+        /// <summary>Whole-map layout settings for a city design (road density, seed, border margin, town density).</summary>
+        public static CityLayoutSettings ForDesign(CityDesign design)
         {
-            switch (kind)
+            design = (design?.Clone() ?? new CityDesign()).Sanitize();
+            int roads = design.Roads;
+            var s = new CityLayoutSettings
             {
-                case CityScopeKind.WholeMap:
-                    return new CityLayoutSettings { LocalCells = 72, CollectorEvery = 2, ArterialEvery = 3, Inset = 60f, EdgeMarginM = 500f, ChunkCells = 12, HighwayCells = 96 };
-                case CityScopeKind.Region:
-                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 2, ArterialEvery = 2, Inset = 0f, EdgeMarginM = 100f, ChunkCells = 6 };
-                case CityScopeKind.TwoTiles:
-                    return new CityLayoutSettings { LocalCells = 12, CollectorEvery = 3, ArterialEvery = 2, Inset = 0f, EdgeMarginM = 80f, ChunkCells = 6 };
-                default:
-                    return new CityLayoutSettings { LocalCells = 6, CollectorEvery = 3, ArterialEvery = 0, Inset = 0f, EdgeMarginM = 30f, ChunkCells = 6 };
+                LocalCells = roads <= 1 ? 60 : roads >= 3 ? 84 : 72,
+                CollectorEvery = roads <= 1 ? 3 : 2,
+                ArterialEvery = roads <= 1 ? 4 : roads >= 3 ? 2 : 3,
+                Inset = 60f,
+                EdgeMarginM = design.EdgeMarginM,
+                ChunkCells = 12,
+                HighwayCells = 96,
+                // A 4×4 town grid: real maps are cut by water / steep land, so several town squares merge into
+                // disconnected islands and only the gate-connected mainland survives; 4×4 leaves enough towns
+                // and service frontage on that mainland for every template (a sparse 3×3 grid kept only 3 towns).
+                TownGrid = 4,
+                Seed = (uint)design.Seed,
+                Design = design,
+            };
+            if (design.Density <= 1)
+            {
+                s.CoreThreshold = 0.85f;
+                s.InnerThreshold = 0.55f;
+                s.SatelliteInnerThreshold = 0.88f;
             }
+            else if (design.Density >= 3)
+            {
+                s.CoreThreshold = 0.68f;
+                s.InnerThreshold = 0.36f;
+                s.SatelliteInnerThreshold = 0.72f;
+                s.TownMainRadius = Math.Min(s.ChunkCells / 2, s.TownMainRadius + 1);
+                s.TownSatelliteRadius = Math.Min(s.ChunkCells / 2, s.TownSatelliteRadius + 1);
+            }
+            return s;
         }
 
         public string AssetOf(CityRoadClass c) =>
@@ -335,14 +335,12 @@ namespace Placemaker.Core.City
         /// <summary>(V6) Multi-centre towns of a whole-map plan (empty on single tiles / regions and when TownGrid &lt; 2).</summary>
         public List<CityTown> Towns = new List<CityTown>();
         public CityLayoutStats Stats = new CityLayoutStats();
-        /// <summary>Land use of the blocks and the zoning strips (V3); filled by <see cref="LandUse.Apply"/>.</summary>
+        /// <summary>Land use of the blocks and the zoning strips; filled by <see cref="LandUse.Apply"/>.</summary>
         public CityLandUse LandUse = new CityLandUse();
-        /// <summary>Water, sewage and power buildings (V4); filled by <see cref="Utilities.Apply"/>.</summary>
+        /// <summary>Water, sewage and power buildings; filled by <see cref="Utilities.Apply"/>.</summary>
         public CityUtilities Utilities = new CityUtilities();
-        /// <summary>City service buildings &amp; amenity blocks (V5); filled by <see cref="Services.Apply"/>.</summary>
+        /// <summary>City service buildings; filled by <see cref="Services.Apply"/>.</summary>
         public CityServices Services = new CityServices();
-        /// <summary>(V8) External rail / power link planning (station, transformer, connecting track and power line).</summary>
-        public CityExternals External = new CityExternals();
         /// <summary>Grid origin (cell 0,0 corner) and cell size; cells are indexed Row (z) / Col (x).</summary>
         public float2 GridMin, GridStep;
         public int GridN;
@@ -437,7 +435,7 @@ namespace Placemaker.Core.City
         {
             if (site == null) throw new ArgumentNullException(nameof(site));
             if (scope == null) throw new ArgumentNullException(nameof(scope));
-            settings = settings ?? CityLayoutSettings.For(scope.Kind);
+            settings = settings ?? CityLayoutSettings.ForDesign(new CityDesign());
             var layout = new CityLayout { Site = site, Scope = scope, Settings = settings };
             var stats = layout.Stats;
             var rect = scope.Bounds;
@@ -806,48 +804,6 @@ namespace Placemaker.Core.City
             }
             // (V7) normal-road gate access links (built last, no highway corridor cuts)
             final.AddRange(gateAccess);
-            // ── 4b. small scopes (V5): access roads to existing roads around the grid ──
-            //      A short local road from a perimeter grid node to the nearest point on an existing road within
-            //      ExternalReach, attached to that road at its far end. The game finds the road within 4 m.
-            if (scope.Kind != CityScopeKind.WholeMap && settings.ExternalReach > 0f && site.Nets != null && site.Nets.Count > 0 && chains.Count == 0)
-            {
-                var perim = new List<int>();
-                for (int i = 0; i <= n; i++) { perim.Add(i); perim.Add(n * n1 + i); }
-                for (int j = 1; j < n; j++) { perim.Add(j * n1); perim.Add(j * n1 + n); }
-                var usedNodes = new HashSet<int>();
-                foreach (var e in final)
-                {
-                    if (e.NodeA >= 0) usedNodes.Add(e.NodeA);
-                    if (e.NodeB >= 0) usedNodes.Add(e.NodeB);
-                }
-                var bestByNet = new Dictionary<long, (int Node, float2 NodePos, float2 Hit, float Dist)>();
-                foreach (var pid in perim)
-                {
-                    if (pid < 0 || pid >= n1 * n1 || pid >= nodes.Count || !usedNodes.Contains(pid)) continue;
-                    var p = nodes[pid];
-                    foreach (var net in site.Nets)
-                    {
-                        if (!net.IsRoad) continue;
-                        float2 q = NearestOnCubic(net.A, net.B, net.C, net.D, p, out float d, 24);
-                        if (d > settings.ExternalReach) continue;
-                        if (!bestByNet.TryGetValue(net.Id, out var cur) || d < cur.Dist) bestByNet[net.Id] = (pid, p, q, d);
-                    }
-                }
-                if (bestByNet.Count > 0)
-                {
-                    var links = new List<(long Id, int Node, float2 NodePos, float2 Hit, float Dist)>();
-                    foreach (var kv in bestByNet) links.Add((kv.Key, kv.Value.Node, kv.Value.NodePos, kv.Value.Hit, kv.Value.Dist));
-                    links.Sort((a, b) => a.Dist.CompareTo(b.Dist));
-                    int maxLinks = math.clamp(settings.ExternalLinksMax, 1, 4);
-                    if (links.Count > maxLinks) links.RemoveRange(maxLinks, links.Count - maxLinks);
-                    foreach (var l in links)
-                        final.Add(new FinalEdge
-                        {
-                            A = l.NodePos, B = l.Hit, Class = CityRoadClass.Local, NodeA = l.Node, NodeB = -1,
-                            AttachA = -1, AttachB = l.Id, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(0.5f, l.Dist), MarginLink = true,
-                        });
-                }
-            }
             // ── 4c. (V6) whole-map: stitch the non-highway road components (pipes / power follow roads) with straight
             //        collector connectors where two components come close on passable land. Keeps satellites on one
             //        utility network without joining locals/collectors to the highway corridors.
@@ -1160,7 +1116,7 @@ namespace Placemaker.Core.City
                     dirs[d] = new float2(math.cos(a), math.sin(a));
                 }
                 int outfalls = 0;
-                foreach (int root in townRoots)
+                               foreach (int root in townRoots)
                 {
                     var list = compNodes[root];
                     float bestLen = float.MaxValue;
@@ -1286,22 +1242,36 @@ namespace Placemaker.Core.City
                         var a = nodes[bestNode];
                         // access road to the shore, then a short leg along the shoreline: the lot's water side must be
                         // beside the road (a road ending head-on at the water has dry land on both sides).
+                        // The row of surface pumps / sewage outlets behind the leg needs dry front + water behind;
+                        // try bends 12..24 m inland so a curved bank still gives a long dry leg with water beyond.
                         float2 bend = math.clamp(a + bestDir * Math.Max(2f, bestLen - 12f), gMin, gMax);
                         float2 tangent = new float2(bestDir.y, -bestDir.x);
                         float bestLeg = 0f;
                         float2 bestLegDir = float2.zero;
-                        for (int sgn = -1; sgn <= 1; sgn += 2)
+                        for (int off = 0; off < 4; off++)
                         {
-                            float2 ld = tangent * sgn;
-                            float run = 0f;
-                            for (int k = 1; k <= 8; k++)
+                            float back = 12f + off * 4f;
+                            if (bestLen - back < 2f) continue;
+                            float2 candBend = math.clamp(a + bestDir * (bestLen - back), gMin, gMax);
+                            if (site.WaterAt(candBend) > settings.WaterDepth) continue;
+                            for (int sgn = -1; sgn <= 1; sgn += 2)
                             {
-                                float2 p = bend + ld * (k * 20f);
-                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
-                                if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
-                                run = k * 20f;
+                                float2 ld = tangent * sgn;
+                                float run = 0f;
+                                for (int k = 1; k <= 8; k++)
+                                {
+                                    float2 p = candBend + ld * (k * 20f);
+                                    if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
+                                    if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
+                                    run = k * 20f;
+                                }
+                                if (run > bestLeg)
+                                {
+                                    bestLeg = run;
+                                    bestLegDir = ld;
+                                    bend = candBend;
+                                }
                             }
-                            if (run > bestLeg) { bestLeg = run; bestLegDir = ld; }
                         }
                         int bendNode = AddNode(bend);
                         final.Add(new FinalEdge
@@ -1468,7 +1438,7 @@ namespace Placemaker.Core.City
                     keptLinks += kc.Links;
                 }
             stats.GatesAttached = keptGates.Count;
-            stats.ExternalLinks = keptLinks;
+
             progress?.Invoke(0.86);
             cancel.ThrowIfCancellationRequested();
 
@@ -1711,11 +1681,7 @@ namespace Placemaker.Core.City
             progress?.Invoke(0.94);
             cancel.ThrowIfCancellationRequested();
 
-            // ── 6b. (V8) outside rail / power links: station + transformer inside the margin, dedicated
-            //        connecting track / high-voltage line to the captured external edges (may carve crossings). ──
-            Placemaker.Core.City.External.Apply(layout, cancel);
-
-            // ── 7. land use: zone kinds per block side / depth band and the zoning strips (V3) ──
+            // ── 7. land use: element mixes per block and the zoning strips ──
             Placemaker.Core.City.LandUse.Apply(layout);
 
             // ── 8. utilities: water, sewage and power buildings on reserved blocks (V4) ──
@@ -1724,7 +1690,7 @@ namespace Placemaker.Core.City
             // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──
             Placemaker.Core.City.Services.Apply(layout);
 
-            // ── 10. (V8) planning-stage validation baseline: report overlaps / invalid shapes honestly. ──
+            // ── 10. planning-stage validation baseline: report overlaps / invalid shapes honestly. ──
             Placemaker.Core.City.CityPlanValidator.Run(layout, stats);
 
             progress?.Invoke(1.0);

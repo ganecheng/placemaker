@@ -1,0 +1,49 @@
+{
+  "set": "city-templates",
+  "description": "All seven built-in city templates plan the whole map on the real game map one after another (fresh paused new game): each returns a plan with utilities, all service levels covered and no warnings, without building.",
+  "scenarios": [
+    {
+      "id": "city-templates-all",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        { "do": "camera", "target": "point", "at": [0, 0], "abs": true, "view": "top", "distance": 50000, "fov": 72 },
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "template", "template": "tech-shenzhen" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "industry-suzhou" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "tourism-sanya" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "agri-xinyang" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "transit-zhengzhou" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "water-wuhan" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" },
+        { "do": "city", "action": "back" },
+        { "do": "city", "action": "template", "template": "port-shanghai" },
+        { "do": "city", "action": "preview" },
+        { "do": "city", "action": "previewwait", "timeout": 600 },
+        { "do": "city", "action": "read" }
+      ]
+    }
+  ]
+}

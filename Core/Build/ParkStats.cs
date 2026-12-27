@@ -11,7 +11,7 @@
 
 using System;
 using System.Collections.Generic;
-using Placemaker.Core.Tool;
+using Placemaker.Core.Common;
 
 namespace Placemaker.Core.Build
 {

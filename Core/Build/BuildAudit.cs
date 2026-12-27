@@ -7,7 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using Placemaker.Core.Tool;
+using Placemaker.Core.Common;
 using Unity.Mathematics;
 
 namespace Placemaker.Core.Build

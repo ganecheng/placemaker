@@ -1,10 +1,11 @@
-// Placemaker — City mode: per-chunk build plans for the existing build pipeline (GPL-3.0).
+// Placemaker — per-chunk build plans for the whole-city design (GPL-3.0).
 //
-// A city layout is cut into chunks (superblocks). Each chunk becomes one ComposedPlan with a
-// single "city" AreaPlan of road net courses (Straight cubic per CityRoadEdge, explicit prefab
-// names resolved by the asset catalog). The plan is loose (no owner lot / group: roads are just
-// roads). Chunk plans are pure Core data: they are built on the planning worker thread and then
-// handed to Game/City/CityDirectorSystem, which builds one chunk at a time.
+// A city layout is cut into chunks (superblocks). Each chunk has two independent loose plans:
+//   * Roads  — the road net courses (with underpass tunnel pieces where a road crosses the highway);
+//   * Zoning — the marquee zone quads of its land-use strips, built after all roads exist.
+// Both are plain ComposedPlan data without an owner lot or group. The game layer builds every
+// chunk's road plan first (element "roads") and every chunk's zoning plan later (element "zoning"),
+// so the city grows element by element.
 
 using System;
 using System.Collections.Generic;
@@ -19,31 +20,17 @@ namespace Placemaker.Core.City
         public int Index;
         public int Col, Row;
         public float2 Min, Max, Center;
-        public ComposedPlan Plan;
-        /// <summary>V4: utility buildings (water / sewage / power) of this chunk; null when none. Built in a second pass once the chunk's roads are permanent.</summary>
-        public ComposedPlan UtilityPlan;
         public int[] EdgeIndices = Array.Empty<int>();
         public CityRoadEdge[] Edges = Array.Empty<CityRoadEdge>();
-        public CityUtilityBuilding[] Utilities = Array.Empty<CityUtilityBuilding>();
-        /// <summary>(V5) service buildings of this chunk (spawned as permanent buildings after its utilities).</summary>
-        public CityServiceBuilding[] Services = Array.Empty<CityServiceBuilding>();
-        /// <summary>(V5) amenity blocks of this chunk: composed with the chosen recipe &amp; built after its services.</summary>
-        public CityAmenityBlock[] Amenities = Array.Empty<CityAmenityBlock>();
-        /// <summary>Road net items (PlanWork.Flatten definition count).</summary>
-        public int Items;
-        /// <summary>Planned zone cells (8 m) of this chunk's zoning strips; counted in the job's task total.</summary>
+        /// <summary>Road net work items (one per edge or tunnel piece).</summary>
+        public int RoadItems;
+        /// <summary>Planned 8 m zone cells of this chunk.</summary>
         public int ZoneCells;
         public int ZoneQuads;
-        /// <summary>Utility building items of this chunk: water &amp; sewage ("water" category), power plants ("power").</summary>
-        public int WaterItems, PowerItems;
-        /// <summary>(V5) service building items ("services") and amenity blocks ("amenities") of this chunk.</summary>
-        public int ServiceItems, AmenityItems;
-        /// <summary>(V8) synthetic last chunk for outside rail / power links: external buildings + link net pieces.</summary>
-        public bool IsExternal;
-        public CityExternalBuilding[] ExternalBuildings = Array.Empty<CityExternalBuilding>();
-        public CityExternalNet[] ExternalNets = Array.Empty<CityExternalNet>();
-        public int ExternalItems;
         public float RoadM;
+        /// <summary>Lazy road-only and zoning-only plans; materialised by EnsureRoads / EnsureZoning.</summary>
+        public ComposedPlan Roads;
+        public ComposedPlan Zoning;
     }
 
     public static class CityChunkPlans
@@ -51,19 +38,7 @@ namespace Placemaker.Core.City
         public const string CategoryId = "roads";
         private static readonly string[] TunnelUpgrades = { "Tunnel" };
 
-        public static AreaShape Shape(CityLayout layout, float2 min, float2 max)
-        {
-            var ring = new[]
-            {
-                new float3(min.x, layout.Site.HeightAt(min), min.y),
-                new float3(max.x, layout.Site.HeightAt(new float2(max.x, min.y)), min.y),
-                new float3(max.x, layout.Site.HeightAt(max), max.y),
-                new float3(min.x, layout.Site.HeightAt(new float2(min.x, max.y)), max.y),
-            };
-            return new AreaShape { Ring = ring, Source = AreaSource.Drawn };
-        }
-
-        public static List<CityChunkPlan> Build(CityLayout layout, CancellationToken cancel = default, Action<double> progress = null, bool lazy = false)
+        public static List<CityChunkPlan> Build(CityLayout layout, CancellationToken cancel = default, Action<double> progress = null)
         {
             if (layout == null) throw new ArgumentNullException(nameof(layout));
             var byChunk = new List<CityRoadEdge>[layout.Chunks.Count];
@@ -71,41 +46,28 @@ namespace Placemaker.Core.City
                 if (e.Chunk >= 0 && e.Chunk < byChunk.Length)
                     (byChunk[e.Chunk] ?? (byChunk[e.Chunk] = new List<CityRoadEdge>())).Add(e);
 
-            // Zoning strips grouped by chunk (layout.LandUse.Quads is already ordered: chunk, class, front rows).
             var quadsByChunk = new List<CityZoneQuad>[layout.Chunks.Count];
             if (layout.LandUse?.Quads != null)
                 foreach (var q in layout.LandUse.Quads)
                     if (q.Chunk >= 0 && q.Chunk < quadsByChunk.Length)
                         (quadsByChunk[q.Chunk] ?? (quadsByChunk[q.Chunk] = new List<CityZoneQuad>())).Add(q);
 
-            // V4 utility buildings grouped by the chunk of their frontage road.
-            var utilsByChunk = new List<CityUtilityBuilding>[layout.Chunks.Count];
-            if (layout.Utilities?.Buildings != null)
-                foreach (var ub in layout.Utilities.Buildings)
-                    if (ub.Chunk >= 0 && ub.Chunk < utilsByChunk.Length)
-                        (utilsByChunk[ub.Chunk] ?? (utilsByChunk[ub.Chunk] = new List<CityUtilityBuilding>())).Add(ub);
-
-            // V5 service buildings and amenity blocks grouped by their chunk.
-            var svcByChunk = new List<CityServiceBuilding>[layout.Chunks.Count];
-            if (layout.Services?.Buildings != null)
-                foreach (var sb in layout.Services.Buildings)
-                    if (sb.Chunk >= 0 && sb.Chunk < svcByChunk.Length)
-                        (svcByChunk[sb.Chunk] ?? (svcByChunk[sb.Chunk] = new List<CityServiceBuilding>())).Add(sb);
-            var amenByChunk = new List<CityAmenityBlock>[layout.Chunks.Count];
-            if (layout.Services?.Amenities != null)
-                foreach (var ab in layout.Services.Amenities)
-                    if (ab.Chunk >= 0 && ab.Chunk < amenByChunk.Length)
-                        (amenByChunk[ab.Chunk] ?? (amenByChunk[ab.Chunk] = new List<CityAmenityBlock>())).Add(ab);
-
             var result = new List<CityChunkPlan>(layout.Chunks.Count);
-            var settings = layout.Settings;
             for (int ci = 0; ci < layout.Chunks.Count; ci++)
             {
                 cancel.ThrowIfCancellationRequested();
                 var chunk = layout.Chunks[ci];
                 var edges = byChunk[ci] ?? new List<CityRoadEdge>();
                 var indices = new int[edges.Count];
-                for (int k = 0; k < edges.Count; k++) indices[k] = edges[k].Index;
+                int roadItems = 0;
+                float roadM = 0f;
+                for (int k = 0; k < edges.Count; k++)
+                {
+                    var e = edges[k];
+                    indices[k] = e.Index;
+                    roadItems += e.TunnelProfile != null && e.TunnelProfile.Length > 0 ? e.TunnelProfile.Length : 1;
+                    roadM += e.LengthM;
+                }
                 int zoneCells = 0, zoneQuads = 0;
                 var zq = quadsByChunk[ci];
                 if (zq != null)
@@ -114,131 +76,50 @@ namespace Placemaker.Core.City
                         zoneCells += q.Cells;
                         zoneQuads++;
                     }
-                // Lazy chunk plans (V6 streaming): keep only the tiny metadata here; the ComposedPlan is
-                // materialised by EnsurePlan when this chunk's build starts, so a whole-map plan does not
-                // hold every chunk's plan objects at once. The count is the same: one net item per edge.
-                ComposedPlan plan = null;
-                int items = edges.Count;
-                if (!lazy)
-                {
-                    plan = BuildPlan(layout, edges, zq);
-                    try { items = PlanWork.Flatten(plan, null).DefinitionCount; } catch (Exception) { }
-                }
-                float roadM = 0f;
-                foreach (var e in edges) roadM += e.LengthM;
-
-                // utility buildings: a second plan of plain objects (built after the roads above are permanent)
-                var ubList = utilsByChunk[ci];
-                ComposedPlan utilityPlan = null;
-                int waterItems = 0, powerItems = 0;
-                if (ubList != null && ubList.Count > 0)
-                {
-                    utilityPlan = new ComposedPlan();
-                    var uArea = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-utilities" };
-                    foreach (var ub in ubList)
-                    {
-                        uArea.Objects.Add(new PlannedObject
-                        {
-                            Position = ub.Position,
-                            Yaw = ub.Yaw,
-                            Role = ObjectRole.Utility,
-                            Asset = new AssetRef(ub.Prefab),
-                            Category = AssetCategories.Building,
-                        });
-                        if (ub.Kind == CityUtilityKind.Power) powerItems++; else waterItems++;
-                    }
-                    utilityPlan.Layers.Add(uArea);
-                }
                 result.Add(new CityChunkPlan
                 {
                     Index = ci,
-                    Col = chunk.Col, Row = chunk.Row,
-                    Min = chunk.Min, Max = chunk.Max, Center = chunk.Center,
-                    Plan = plan,
-                    UtilityPlan = utilityPlan,
+                    Col = chunk.Col,
+                    Row = chunk.Row,
+                    Min = chunk.Min,
+                    Max = chunk.Max,
+                    Center = chunk.Center,
                     EdgeIndices = indices,
                     Edges = edges.ToArray(),
-                    Utilities = ubList != null ? ubList.ToArray() : Array.Empty<CityUtilityBuilding>(),
-                    Services = svcByChunk[ci] != null ? svcByChunk[ci].ToArray() : Array.Empty<CityServiceBuilding>(),
-                    Amenities = amenByChunk[ci] != null ? amenByChunk[ci].ToArray() : Array.Empty<CityAmenityBlock>(),
-                    Items = items,
+                    RoadItems = roadItems,
                     ZoneCells = zoneCells,
                     ZoneQuads = zoneQuads,
-                    WaterItems = waterItems,
-                    PowerItems = powerItems,
-                    ServiceItems = svcByChunk[ci] != null ? svcByChunk[ci].Count : 0,
-                    AmenityItems = amenByChunk[ci] != null ? amenByChunk[ci].Count : 0,
                     RoadM = roadM,
                 });
                 progress?.Invoke((ci + 1) / (double)layout.Chunks.Count);
             }
-
-            // (V8) synthetic final chunk: outside station / transformer + the dedicated rail / power link pieces.
-            var ext = layout.External;
-            if (ext != null && (ext.Buildings.Count > 0 || ext.Nets.Count > 0))
-            {
-                cancel.ThrowIfCancellationRequested();
-                var nets = ext.Nets.ToArray();
-                var blds = ext.Buildings.ToArray();
-                float2 mn = new float2(float.MaxValue), mx = new float2(float.MinValue);
-                foreach (var n in nets)
-                {
-                    mn = math.min(mn, math.min(n.A.xz, n.D.xz));
-                    mx = math.max(mx, math.max(n.A.xz, n.D.xz));
-                }
-                foreach (var b in blds)
-                {
-                    mn = math.min(mn, b.Min); mx = math.max(mx, b.Max);
-                    var tp = b.Position.xz; mn = math.min(mn, tp); mx = math.max(mx, tp);
-                }
-                if (mn.x > mx.x) { mn = mx = float2.zero; }
-                float pad = 12f;
-                result.Add(new CityChunkPlan
-                {
-                    Index = result.Count,
-                    Col = -1, Row = -1,
-                    Min = mn - new float2(pad), Max = mx + new float2(pad),
-                    Center = (mn + mx) * 0.5f,
-                    Plan = BuildExternalPlan(nets),
-                    IsExternal = true,
-                    ExternalBuildings = blds,
-                    ExternalNets = nets,
-                    ExternalItems = nets.Length + blds.Length,
-                    EdgeIndices = Array.Empty<int>(),
-                    Edges = Array.Empty<CityRoadEdge>(),
-                });
-            }
             return result;
         }
 
-        private static ComposedPlan BuildExternalPlan(IReadOnlyList<CityExternalNet> nets)
+        public static ComposedPlan EnsureRoads(CityLayout layout, CityChunkPlan cp)
         {
-            var plan = new ComposedPlan();
-            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-external" };
-            if (nets != null)
-                foreach (var n in nets)
-                {
-                    area.Nets.Add(new PlannedNet
-                    {
-                        A = n.A, B = n.B, C = n.C, D = n.D,
-                        Role = NetRole.Street,
-                        Asset = new AssetRef(n.Asset, n.Fallbacks),
-                        Category = n.Category,
-                        FollowTerrain = true,
-                        StartAttach = n.StartAttach,
-                        EndAttach = n.EndAttach,
-                    });
-                }
-            plan.Layers.Add(area);
-            return plan;
+            if (layout == null || cp == null) return cp?.Roads;
+            if (cp.Roads != null) return cp.Roads;
+            cp.Roads = BuildRoadsPlan(layout.Settings, cp.Edges);
+            return cp.Roads;
         }
 
-        /// <summary>Compose one chunk's road + zoning plan from the layout's edges and zoning quads.</summary>
-        private static ComposedPlan BuildPlan(CityLayout layout, IReadOnlyList<CityRoadEdge> edges, IReadOnlyList<CityZoneQuad> quads)
+        public static ComposedPlan EnsureZoning(CityLayout layout, CityChunkPlan cp)
         {
-            var settings = layout.Settings;
+            if (layout == null || cp == null) return cp?.Zoning;
+            if (cp.Zoning != null) return cp.Zoning;
+            var quads = new List<CityZoneQuad>();
+            if (layout.LandUse?.Quads != null)
+                foreach (var q in layout.LandUse.Quads)
+                    if (q.Chunk == cp.Index && q.Cells > 0) quads.Add(q);
+            cp.Zoning = BuildZoningPlan(quads);
+            return cp.Zoning;
+        }
+
+        private static ComposedPlan BuildRoadsPlan(CityLayoutSettings settings, IReadOnlyList<CityRoadEdge> edges)
+        {
             var plan = new ComposedPlan();
-            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city" };
+            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-roads" };
             if (edges != null)
                 for (int k = 0; k < edges.Count; k++)
                 {
@@ -277,25 +158,19 @@ namespace Placemaker.Core.City
                         });
                     }
                 }
+            plan.Layers.Add(area);
+            return plan;
+        }
+
+        private static ComposedPlan BuildZoningPlan(IReadOnlyList<CityZoneQuad> quads)
+        {
+            var plan = new ComposedPlan();
+            var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-zoning" };
             if (quads != null)
                 foreach (var q in quads)
                     area.Zoning.Add(new PlannedZoning { A = q.A, B = q.B, C = q.C, D = q.D, ZoneId = q.ZoneId });
             plan.Layers.Add(area);
             return plan;
-        }
-
-        /// <summary>(V6 streaming) Materialise a lazy chunk plan (no-op when it is already built).</summary>
-        public static ComposedPlan EnsurePlan(CityLayout layout, CityChunkPlan cp)
-        {
-            if (layout == null || cp == null) return cp?.Plan;
-            if (cp.Plan != null) return cp.Plan;
-            if (cp.IsExternal) { cp.Plan = BuildExternalPlan(cp.ExternalNets); return cp.Plan; }
-            var quads = new List<CityZoneQuad>();
-            if (layout.LandUse?.Quads != null)
-                foreach (var q in layout.LandUse.Quads)
-                    if (q.Chunk == cp.Index) quads.Add(q);
-            cp.Plan = BuildPlan(layout, cp.Edges, quads);
-            return cp.Plan;
         }
     }
 }

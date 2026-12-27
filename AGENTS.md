@@ -1,37 +1,31 @@
 # Placemaker: start here
 
-Placemaker is a Cities: Skylines II (1.6.2f1) code mod. The player selects an area, picks a type and a preset (style),
-previews it and builds it: roads, parking lots, parks, shops. It merges ParkingLotTool (KruemelGames), ParkManager
-(tomkpunkt) and Grid Road Generator (Ti4goc), so it is GPL-3.0 and credits all three.
+Placemaker is a Cities: Skylines II (1.6.2f1) code mod. **2026-12-27 重构**：`master` 现在是“整城设计器”
+（设计 → 预览 → 建造）；旧的区域选择 / 配方图层工具保存在 `original` 分支。它以 GPL-3.0 发布并保留对
+ParkingLotTool (KruemelGames)、ParkManager (tomkpunkt)、Grid Road Generator (Ti4goc) 的致谢。
 
-- `Core/`: the pure planner (.NET + Unity.Mathematics only), tested by `Tests/Placemaker.Tests` (xUnit, net9).
-- `Game/`: the ECS game layer (tool, preview, build pipeline in `Game/Build/`).
-- `UI/`: the React panel; `UI/src/contract.ts` is authoritative.
-- `Lang/`: one strings file per area.
-- `Recipes/`: the shipped types.
+- `Core/City/`：纯规划器（.NET + Unity.Mathematics），核心入口 `CityDesign`、`CityTemplates`、`CityZones`、
+  `LandUse`、`Utilities`、`Services`、`CityLayout`、`CityProgress`、`CityUi`；测试在 `Tests/Placemaker.Tests`（xUnit, net9）。
+- `Game/City/`：站点捕获、规划工作线程、按要素顺序建造与进度（`CityDirectorSystem`）；`Game/Build/` 为复用的建造引擎。
+- `Game/UI/`、`Game/Overlay/`：面板绑定（protocol 40）、快捷键设置、整城骨架覆盖层。
+- `UI/src/`：React 面板（`components/CityPanel.tsx`），`contract.ts` 是权威契约。
+- `Lang/`：`zh-HANS.ui.json` 与 `en-US.ui.json`（英文由 `UI/tools/extract-lang.js` 从代码与
+  `UI/src/lang/protocol.en.json` 生成；中文需同步补齐）。
+- `suite/scenarios/`：`city.json`、`city-templates.json`、`city-cancel-plan.json`。
 
-## Direction: tall and perfect, not wide
+## Direction: whole-city design, then build it
 
-The focus, in order, is **Roads, Parking, Parks, Shops & squares**. Make those excellent before anything else.
-
-**The shelf** (`Recipes/shelf/<category>.json`, read by `Core/Tool/Shelf.cs`) decides the Make row: one file per
-category (Roads, Parking, Parks, Beach, Shops & squares, Nature, Farms, Sports; Industry and Transport hidden), its order,
-the type groups it shows (Gardens fold into Parks, the old Water group is Beach, Squares and Events fold into Shops), types
-moved in from another group (`types`), and what it hides: `hiddenTypes` and `hiddenStyles` per type. To cut a type or
-a style, list it there: never delete code. The panel, its search, the game runner's catalog and `Show.ps1` all read it;
-hidden things are flagged and can still be built by id (`Show.ps1 -Type quarry`). A category agent edits only its own
-file.
+当前唯一主线是 `docs/CITY.md` 的三步流程：**设计（模板 + 要素比例/等级）→ 预览（整城骨架与各要素数量）→
+建造（沙盒暂停，按要素顺序建造并显示总数/已建/剩余）**。不要再添加区域工具/配方/图层路线；需要的引擎事实见
+`docs/RESEARCH-NOTES.md`、`docs/RESEARCH-NOTES-ADDENDUM.md`、`docs/CITY-RESEARCH.md`。旧的 `docs/teardown/`、
+`docs/refactor/`、`docs/proposals/` 和 `suite/README.md` 中的区域工具说明只对应 `original` 分支（历史资料）。
 
 ## Read first
 
-- `docs/ARCHITECTURE.md`, `docs/DESIGN.md`: how it is built and how it should feel.
-- `docs/CITY.md`: the whole-city generator roadmap (V0–V7; written in Simplified Chinese; one version at a time).
-- `docs/RESEARCH-NOTES.md`, `docs/RESEARCH-NOTES-ADDENDUM.md`: game engine rules (decompiled). A mandatory checklist.
-- `docs/refactor/GRADES.md`: the user's grades per category and the current refactor brief.
-- `suite/README.md`: the game runner (below).
-- `docs/teardown/`: what went wrong and why. Start with `00-user-feedback-1215.md`, then `07` (shop defects), `08`
-  (street zoning), `09` (switching freezes).
-- `.forensics/suite/scrutiny/STATUS.md` (git-ignored, local): the state of the game runner and its known gaps.
+- `docs/CITY.md`：当前三步整城设计器的实现说明、7 个内置模板、建造顺序与已知限制。
+- `docs/RESEARCH-NOTES.md`、`docs/RESEARCH-NOTES-ADDENDUM.md`：游戏引擎规则（反编译）必读清单。
+- `suite/scenarios/city.json` 等：整城套件场景；`Game/Suite/` 为游戏内测试驱动。
+- `docs/teardown/`：旧实现踩坑历史（V9 下穿/选址等仍可参考）。
 
 ## The game runner: required for every change
 

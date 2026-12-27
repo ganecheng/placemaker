@@ -1,9 +1,8 @@
-// Placemaker — system registration of the game-build workstream (GPL-3.0).
-// Called once from Mod.OnLoad by the lead: BuildRegistration.Register(updateSystem).
+// Placemaker — system registration of the build engine (the whole-city designer builds through
+// BuildService) and the asset catalog the planner resolves prefabs with (GPL-3.0).
 
 using Game;
 using Placemaker.Game.Assets;
-using Placemaker.Game.Economy;
 using Placemaker.Game.Groups;
 
 namespace Placemaker.Game.Build
@@ -14,20 +13,14 @@ namespace Placemaker.Game.Build
         {
             // ── Prefabs ──────────────────────────────────────────────────────────────
             // Runtime prefabs must be added in PrefabUpdate BEFORE PrefabInitializeSystem, or they
-            // miss Initialize/LateInitialize and never get an archetype (RESEARCH-NOTES 1). Both
-            // run unconditionally so saves that reference the clones by name always resolve (rule 3).
+            // miss Initialize/LateInitialize and never get an archetype (RESEARCH-NOTES 1).
             updateSystem.UpdateBefore<SurfaceCloneSystem, global::Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateBefore<DecalOpacitySystem, global::Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
-            updateSystem.UpdateBefore<ParkingCompanionPrefabSystem, global::Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
-            updateSystem.UpdateBefore<ParkCompanionPrefabSystem, global::Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
-            // "Placemaker Area" owner lot (US7): one selectable/bulldozable thing per build.
             updateSystem.UpdateBefore<OwnerAreaPrefabSystem, global::Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
 
-            // ── Catalog & selection UI ─────────────────────────────────────────────────
-            // UIUpdate ticks while the simulation is paused (GameSimulation does not), and
-            // SelectedInfoUISystem drives its sections there.
+            // ── Catalog ──────────────────────────────────────────────────────────────
+            // UIUpdate ticks while the simulation is paused; AssetCatalogSystem resolves prefabs for planning.
             updateSystem.UpdateAt<AssetCatalogSystem>(SystemUpdatePhase.UIUpdate);
-            updateSystem.UpdateAt<PlacemakerGroupSection>(SystemUpdatePhase.UIUpdate);
 
             // ── Build transaction ───────────────────────────────────────────────────────
             // ToolUpdate: tools run here and ToolOutputSystem reads the active tool's applyMode right
@@ -46,17 +39,6 @@ namespace Placemaker.Game.Build
             // ModificationEnd: deleted members of this frame still exist (CleanUp is at frame end), so
             // carrier SubNet links are dropped before anything reads them next frame; runs while paused.
             updateSystem.UpdateAt<GroupRegistrySystem>(SystemUpdatePhase.ModificationEnd);
-
-            // ── Economy (isolated; failures disable it, never the build) ───────────────
-            // Fee/comfort must be written AFTER ParkingLaneDataSystem, which zeroes them for lanes whose
-            // root owner is not a parking building (RESEARCH-NOTES 17).
-            updateSystem.UpdateAfter<ParkingEconomySystem, global::Game.Pathfind.ParkingLaneDataSystem>(SystemUpdatePhase.ModificationEnd);
-            // Companion components must exist before Game.Buildings.InitializeSystem sees the Building.
-            updateSystem.UpdateBefore<ParkingCompanionSystem, global::Game.Buildings.InitializeSystem>(SystemUpdatePhase.Modification2);
-            updateSystem.UpdateBefore<ParkCompanionSystem, global::Game.Buildings.InitializeSystem>(SystemUpdatePhase.Modification2);
-            updateSystem.UpdateAt<ParkCompanionCleanupSystem>(SystemUpdatePhase.PreTool);
-            // Upkeep usage / workers are set before vanilla charges upkeep and hires.
-            updateSystem.UpdateBefore<ParkingCompanionUpkeepSystem, global::Game.Simulation.CityServiceUpkeepSystem>(SystemUpdatePhase.GameSimulation);
         }
     }
 }

@@ -1,0 +1,1205 @@
+@use "../styles/tokens" as *;
+
+// Full-screen layer (appended to "Game"): only the panel catches the mouse, the map stays usable.
+.dock {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+    font-family: var(--fontFamily);
+}
+
+.panel {
+    @include col;
+    position: absolute;
+    top: 64rem;
+    right: 12rem;
+    bottom: 112rem;
+    width: 500rem;
+    pointer-events: auto;
+    border-radius: $radius-l;
+    background-color: rgba(12, 18, 23, 0.9);
+    @include border(1rem, rgba(255, 255, 255, 0.13));
+    box-shadow: 0 10rem 34rem rgba(0, 0, 0, 0.45);
+    color: var(--menuText1Normal);
+    overflow: hidden;
+}
+
+.header {
+    @include row;
+    flex-shrink: 0;
+    height: 46rem;
+    padding-left: 10rem;
+    padding-right: 8rem;
+    background-color: rgba(0, 0, 0, 0.24);
+    border-bottom-width: 1rem;
+    border-bottom-style: solid;
+    border-bottom-color: $c-line;
+}
+
+.logo {
+    width: 26rem;
+    height: 26rem;
+    margin-right: 9rem;
+    border-radius: 6rem;
+    background-color: #1f6fb2;
+    @include row(center);
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.logoMark {
+    width: 12rem;
+    height: 12rem;
+    border-radius: 2rem;
+    background-color: #8fe3ff;
+    transform: rotate(45deg);
+}
+
+.headText {
+    @include col;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.headTitle {
+    font-size: 14rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    @include ellipsis;
+}
+
+.headSub {
+    font-size: 10.5rem;
+    color: $c-text-dim;
+    margin-top: 1rem;
+    @include ellipsis;
+}
+
+.closeBtn {
+    @include button-reset;
+    width: 26rem;
+    height: 26rem;
+    border-radius: $radius;
+    font-size: 18rem;
+    color: $c-text-dim;
+    flex-shrink: 0;
+    transition-property: background-color, color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: $c-surface-hover;
+        color: var(--menuText1Normal);
+    }
+}
+
+.steps {
+    @include row;
+    flex-shrink: 0;
+    padding-left: 10rem;
+    padding-right: 10rem;
+    height: 44rem;
+    border-bottom-width: 1rem;
+    border-bottom-style: solid;
+    border-bottom-color: $c-line;
+    background-color: rgba(255, 255, 255, 0.02);
+}
+
+.stepBtn {
+    @include button-reset;
+    @include row;
+    flex: 1 1 0;
+    height: 34rem;
+    border-radius: $radius;
+    transition-property: background-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: $c-surface;
+    }
+}
+
+.stepCurrent {
+    background-color: rgba(143, 209, 255, 0.14);
+}
+
+.stepReach {
+    opacity: 0.92;
+}
+
+.stepLocked {
+    opacity: 0.5;
+}
+
+.stepNum {
+    width: 20rem;
+    height: 20rem;
+    margin-right: 7rem;
+    border-radius: 10rem;
+    @include row(center);
+    justify-content: center;
+    font-size: 11rem;
+    font-weight: 600;
+    background-color: $c-surface-strong;
+    color: $c-text-dim;
+    flex-shrink: 0;
+}
+
+.stepCurrent .stepNum {
+    background-color: #3d8fd1;
+    color: #ffffff;
+}
+
+.stepText {
+    font-size: 12.5rem;
+    color: var(--menuText1Normal);
+    @include ellipsis;
+}
+
+.stepLine {
+    width: 14rem;
+    height: 1rem;
+    background-color: $c-line-strong;
+    margin-left: 4rem;
+    margin-right: 4rem;
+    flex-shrink: 0;
+}
+
+.body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 12rem;
+    padding-left: 14rem;
+    padding-right: 14rem;
+    padding-bottom: 8rem;
+}
+
+.section {
+    @include col;
+    margin-bottom: 12rem;
+    padding-top: 11rem;
+    padding-left: 12rem;
+    padding-right: 12rem;
+    padding-bottom: 9rem;
+    border-radius: $radius;
+    background-color: $c-surface;
+    @include border(1rem, $c-line);
+}
+
+.sectionHead {
+    @include col;
+    margin-bottom: 8rem;
+}
+
+.sectionTitle {
+    font-size: 13.5rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+}
+
+.sectionNote {
+    font-size: 11rem;
+    color: $c-text-dim;
+    margin-top: 2rem;
+    line-height: 1.4;
+}
+
+// ── templates ──
+
+.tplList {
+    @include row(28rem);
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+}
+
+.tplCard {
+    width: 49%;
+    margin-bottom: 8rem;
+    border-radius: $radius;
+    background-color: rgba(255, 255, 255, 0.04);
+    @include border(1rem, $c-line);
+    position: relative;
+    transition-property: background-color, border-top-color, border-right-color, border-bottom-color, border-left-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: $c-surface-hover;
+    }
+}
+
+.tplActive {
+    background-color: rgba(61, 143, 209, 0.18);
+    @include border(1rem, #56a4e0);
+}
+
+.tplMain {
+    @include button-reset;
+    @include col;
+    width: 100%;
+    text-align: left;
+    padding: 8rem 9rem 8rem 9rem;
+}
+
+.tplHead {
+    @include row;
+    margin-bottom: 5rem;
+}
+
+.tplBadge {
+    height: 18rem;
+    line-height: 18rem;
+    padding-left: 7rem;
+    padding-right: 7rem;
+    border-radius: 9rem;
+    font-size: 10rem;
+    font-weight: 600;
+    color: #ffffff;
+    background-color: #56708a;
+    margin-right: 6rem;
+}
+
+.tplBadge[data-trait="tech"] {
+    background-color: #2f6fd8;
+}
+
+.tplBadge[data-trait="industry"] {
+    background-color: #b26b2b;
+}
+
+.tplBadge[data-trait="tourism"] {
+    background-color: #d16b5a;
+}
+
+.tplBadge[data-trait="agri"] {
+    background-color: #4b9a56;
+}
+
+.tplBadge[data-trait="transit"] {
+    background-color: #5b7fa6;
+}
+
+.tplBadge[data-trait="water"] {
+    background-color: #2f8fb5;
+}
+
+.tplBadge[data-trait="port"] {
+    background-color: #7a5fc0;
+}
+
+.tplBadge[data-trait="custom"] {
+    background-color: #8a7b52;
+}
+
+.tplSaved {
+    font-size: 10rem;
+    color: $c-text-faint;
+}
+
+.tplName {
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    @include ellipsis;
+}
+
+.tplDesc {
+    font-size: 10.5rem;
+    color: $c-text-dim;
+    line-height: 1.35;
+    margin-top: 3rem;
+}
+
+.tplDelete {
+    @include button-reset;
+    position: absolute;
+    top: 3rem;
+    right: 4rem;
+    width: 18rem;
+    height: 18rem;
+    border-radius: 9rem;
+    font-size: 13rem;
+    line-height: 18rem;
+    color: $c-text-dim;
+    &:hover {
+        background-color: rgba(255, 107, 91, 0.25);
+        color: var(--menuText1Normal);
+    }
+}
+
+.saveRow {
+    @include row;
+    margin-top: 2rem;
+}
+
+.textInput {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28rem;
+    margin-right: 8rem;
+    padding-left: 8rem;
+    padding-right: 8rem;
+    border-radius: $radius;
+    background-color: rgba(0, 0, 0, 0.28);
+    @include border(1rem, $c-line-strong);
+    color: var(--menuText1Normal);
+    font-family: var(--fontFamily);
+    font-size: 12rem;
+}
+
+.currentBar {
+    @include col;
+    margin-bottom: 12rem;
+    padding: 8rem 10rem 8rem 10rem;
+    border-radius: $radius;
+    background-color: rgba(143, 209, 255, 0.08);
+    border-left-width: 3rem;
+    border-left-style: solid;
+    border-left-color: #56a4e0;
+}
+
+.currentTitle {
+    font-size: 12.5rem;
+    color: var(--menuText1Normal);
+    @include ellipsis;
+}
+
+.modified {
+    font-size: 11rem;
+    color: $c-warning;
+    margin-top: 2rem;
+}
+
+.savedTag {
+    font-size: 11rem;
+    color: $c-text-dim;
+    margin-top: 2rem;
+}
+
+// ── element rows ──
+
+.elRow {
+    @include row;
+    height: 28rem;
+    margin-bottom: 3rem;
+}
+
+.elSwatch {
+    width: 8rem;
+    height: 8rem;
+    border-radius: 2rem;
+    margin-right: 7rem;
+    flex-shrink: 0;
+}
+
+.swatchMuted {
+    opacity: 0.35;
+}
+
+.elName {
+    font-size: 12rem;
+    color: var(--menuText1Normal);
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin-right: 6rem;
+}
+
+.elShare {
+    width: 34rem;
+    font-size: 11.5rem;
+    color: $c-text-dim;
+    text-align: right;
+    margin-right: 8rem;
+    flex-shrink: 0;
+}
+
+.elSlider {
+    flex: 1 1 120rem;
+    min-width: 60rem;
+    margin-right: 8rem;
+}
+
+.elNum {
+    width: 20rem;
+    font-size: 11.5rem;
+    color: $c-text-dim;
+    text-align: right;
+    margin-right: 6rem;
+    flex-shrink: 0;
+}
+
+.slider {
+    position: relative;
+    height: 22rem;
+    cursor: pointer;
+}
+
+.sliderTrack {
+    position: absolute;
+    top: 9rem;
+    left: 0;
+    right: 0;
+    height: 5rem;
+    border-radius: 3rem;
+    background-color: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+}
+
+.sliderFill {
+    height: 5rem;
+    border-radius: 3rem;
+}
+
+.sliderThumb {
+    position: absolute;
+    top: 5rem;
+    width: 12rem;
+    height: 12rem;
+    margin-left: -6rem;
+    border-radius: 6rem;
+    background-color: #f4f8fb;
+    @include border(2rem, #56a4e0);
+}
+
+.stepper {
+    @include row;
+    flex-shrink: 0;
+    height: 24rem;
+    border-radius: $radius;
+    background-color: rgba(0, 0, 0, 0.24);
+    @include border(1rem, $c-line);
+}
+
+.stepperWide {
+    min-width: 86rem;
+    justify-content: space-between;
+}
+
+.incBtn {
+    @include button-reset;
+    width: 22rem;
+    height: 22rem;
+    border-radius: $radius;
+    font-size: 14rem;
+    color: $c-text-dim;
+    flex-shrink: 0;
+    &:hover {
+        background-color: $c-surface-hover;
+        color: var(--menuText1Normal);
+    }
+}
+
+.stepValue {
+    min-width: 24rem;
+    text-align: center;
+    font-size: 11.5rem;
+    color: var(--menuText1Normal);
+    padding-left: 2rem;
+    padding-right: 2rem;
+}
+
+.stepperWide .stepValue {
+    flex: 1 1 auto;
+}
+
+.svcRow {
+    @include row;
+    margin-bottom: 7rem;
+}
+
+.svcSeg {
+    flex-shrink: 0;
+    margin-left: 4rem;
+}
+
+.levelBar {
+    @include row;
+    width: 44rem;
+    flex-shrink: 0;
+    margin-left: 4rem;
+    margin-right: 4rem;
+}
+
+.levelDot {
+    flex: 1 1 0;
+    height: 5rem;
+    border-radius: 2rem;
+    margin-right: 2rem;
+}
+
+.segmented {
+    @include row;
+}
+
+.segBtn {
+    @include button-reset;
+    height: 24rem;
+    padding-left: 8rem;
+    padding-right: 8rem;
+    margin-left: 2rem;
+    margin-right: 2rem;
+    border-radius: $radius;
+    background-color: rgba(255, 255, 255, 0.06);
+    font-size: 11rem;
+    color: $c-text-dim;
+    transition-property: background-color, color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: $c-surface-hover;
+        color: var(--menuText1Normal);
+    }
+}
+
+.segOn {
+    background-color: rgba(61, 143, 209, 0.32);
+    color: var(--menuText1Normal);
+    font-weight: 600;
+}
+
+.optRow {
+    @include row;
+    margin-bottom: 7rem;
+}
+
+.optRow .segmented {
+    flex-shrink: 0;
+}
+
+// ── buttons / footer ──
+
+.rowButtons {
+    @include row;
+    margin-top: 12rem;
+}
+
+.btn {
+    @include button-reset;
+    height: 32rem;
+    padding-left: 14rem;
+    padding-right: 14rem;
+    margin-right: 8rem;
+    border-radius: $radius;
+    background-color: $c-surface-strong;
+    font-size: 12.5rem;
+    color: var(--menuText1Normal);
+    transition-property: background-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: rgba(255, 255, 255, 0.2);
+    }
+}
+
+.btnAccent {
+    @include button-reset;
+    height: 32rem;
+    padding-left: 14rem;
+    padding-right: 14rem;
+    margin-left: 8rem;
+    border-radius: $radius;
+    background-color: rgba(61, 143, 209, 0.34);
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    transition-property: background-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: rgba(61, 143, 209, 0.52);
+    }
+}
+
+.btnDanger {
+    @include button-reset;
+    height: 32rem;
+    padding-left: 14rem;
+    padding-right: 14rem;
+    border-radius: $radius;
+    background-color: rgba(255, 107, 91, 0.24);
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: #ffd7d1;
+    transition-property: background-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: rgba(255, 107, 91, 0.4);
+    }
+}
+
+.footer {
+    @include row;
+    flex-shrink: 0;
+    min-height: 52rem;
+    padding-left: 12rem;
+    padding-right: 12rem;
+    padding-top: 8rem;
+    padding-bottom: 8rem;
+    background-color: rgba(0, 0, 0, 0.28);
+    border-top-width: 1rem;
+    border-top-style: solid;
+    border-top-color: $c-line;
+}
+
+.footerGrow {
+    flex: 1 1 auto;
+}
+
+.footerHint {
+    font-size: 11.5rem;
+    color: $c-text-dim;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin-right: 8rem;
+}
+
+.primary {
+    @include button-reset;
+    height: 34rem;
+    padding-left: 18rem;
+    padding-right: 18rem;
+    margin-left: 8rem;
+    border-radius: $radius;
+    background-color: #3d8fd1;
+    font-size: 13rem;
+    font-weight: 600;
+    color: #ffffff;
+    flex-shrink: 0;
+    transition-property: background-color;
+    transition-duration: $t-fast;
+    &:hover {
+        background-color: #58a9ea;
+    }
+}
+
+.footNote {
+    font-size: 11rem;
+    line-height: 1.45;
+    color: $c-text-faint;
+    margin-top: 8rem;
+    margin-bottom: 4rem;
+    padding-left: 2rem;
+    padding-right: 2rem;
+}
+
+// ── preview ──
+
+.planningBox {
+    @include col;
+    @include row(center);
+    flex-direction: column;
+    padding-top: 26rem;
+    padding-bottom: 22rem;
+    margin-top: 4rem;
+    margin-bottom: 8rem;
+    border-radius: $radius;
+    background-color: $c-surface;
+    @include border(1rem, $c-line);
+}
+
+.spinner {
+    width: 26rem;
+    height: 26rem;
+    margin-bottom: 12rem;
+    border-radius: 13rem;
+    @include border(3rem, rgba(255, 255, 255, 0.2));
+    border-top-color: #58a9ea;
+    animation-name: pmSpin;
+    animation-duration: 0.8s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+}
+
+.spinnerSmall {
+    width: 16rem;
+    height: 16rem;
+    margin-right: 8rem;
+    border-radius: 8rem;
+    @include border(2rem, rgba(255, 255, 255, 0.25));
+    border-top-color: #58a9ea;
+    animation-name: pmSpin;
+    animation-duration: 0.8s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    flex-shrink: 0;
+}
+
+@keyframes pmSpin {
+    0% {
+        transform: rotate(0deg);
+    }
+    100% {
+        transform: rotate(360deg);
+    }
+}
+
+.planTitle {
+    font-size: 14rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+}
+
+.planPct {
+    font-size: 22rem;
+    font-weight: 600;
+    color: #8fd1ff;
+    margin-top: 4rem;
+}
+
+.planBar {
+    width: 70%;
+    height: 6rem;
+    margin-top: 10rem;
+    border-radius: 3rem;
+    background-color: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+}
+
+.planBarFill {
+    height: 6rem;
+    background-color: #58a9ea;
+}
+
+.planSub {
+    font-size: 11.5rem;
+    color: $c-text-dim;
+    margin-top: 7rem;
+}
+
+.errorBox {
+    @include col;
+    padding: 12rem;
+    margin-bottom: 8rem;
+    border-radius: $radius;
+    background-color: rgba(255, 107, 91, 0.14);
+    @include border(1rem, rgba(255, 107, 91, 0.45));
+}
+
+.errorTitle {
+    font-size: 13rem;
+    font-weight: 600;
+    color: #ffd7d1;
+}
+
+.errorText {
+    font-size: 12rem;
+    color: #ffb9ae;
+    line-height: 1.45;
+    margin-top: 4rem;
+}
+
+.heroRow {
+    @include row;
+    margin-bottom: 10rem;
+}
+
+.heroCard {
+    flex: 1 1 0;
+    margin-right: 8rem;
+    padding: 10rem 8rem 9rem 10rem;
+    border-radius: $radius;
+    background-color: rgba(143, 209, 255, 0.08);
+    @include border(1rem, rgba(143, 209, 255, 0.16));
+}
+
+.heroCard:last-child {
+    margin-right: 0;
+}
+
+.heroNum {
+    font-size: 19rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+}
+
+.heroLabel {
+    font-size: 11rem;
+    color: $c-text-dim;
+    margin-top: 2rem;
+}
+
+.skeletonNote {
+    font-size: 11.5rem;
+    line-height: 1.45;
+    color: $c-info;
+    padding: 8rem 10rem 8rem 10rem;
+    margin-bottom: 10rem;
+    border-radius: $radius;
+    background-color: rgba(143, 209, 255, 0.08);
+}
+
+.warnBox {
+    @include col;
+    padding: 10rem 11rem 8rem 11rem;
+    margin-bottom: 12rem;
+    border-radius: $radius;
+    background-color: rgba(255, 181, 71, 0.1);
+    @include border(1rem, rgba(255, 181, 71, 0.35));
+}
+
+.warnTitle {
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: $c-warning;
+    margin-bottom: 5rem;
+}
+
+.warnLine {
+    @include row;
+    margin-bottom: 4rem;
+}
+
+.warnDot {
+    width: 5rem;
+    height: 5rem;
+    border-radius: 3rem;
+    background-color: $c-warning;
+    margin-right: 7rem;
+    flex-shrink: 0;
+}
+
+.warnText {
+    font-size: 11.5rem;
+    color: var(--menuText1Normal);
+    line-height: 1.4;
+    flex: 1 1 auto;
+}
+
+.countRow {
+    @include row;
+    min-height: 25rem;
+    padding-top: 3rem;
+    padding-bottom: 3rem;
+    border-bottom-width: 1rem;
+    border-bottom-style: solid;
+    border-bottom-color: rgba(255, 255, 255, 0.06);
+}
+
+.countRow:last-child {
+    border-bottom-width: 0;
+}
+
+.countName {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12rem;
+    color: var(--menuText1Normal);
+    margin-right: 6rem;
+}
+
+.countVal {
+    width: 70rem;
+    text-align: right;
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    flex-shrink: 0;
+}
+
+.countSub {
+    width: 180rem;
+    text-align: right;
+    font-size: 10.5rem;
+    color: $c-text-dim;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.badText {
+    color: $c-warning;
+}
+
+.kvGrid {
+    @include row;
+    flex-wrap: wrap;
+    margin-bottom: 6rem;
+}
+
+.kv {
+    width: 24%;
+    margin-right: 1%;
+    padding: 6rem 7rem 6rem 7rem;
+    border-radius: $radius;
+    background-color: rgba(0, 0, 0, 0.2);
+}
+
+.kvLabel {
+    font-size: 10rem;
+    color: $c-text-dim;
+}
+
+.kvVal {
+    font-size: 12.5rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    margin-top: 2rem;
+}
+
+.miniRow {
+    @include row;
+    min-height: 22rem;
+    border-bottom-width: 1rem;
+    border-bottom-style: solid;
+    border-bottom-color: rgba(255, 255, 255, 0.06);
+}
+
+.miniRow:last-child {
+    border-bottom-width: 0;
+}
+
+.miniLabel {
+    flex: 1 1 auto;
+    font-size: 11.5rem;
+    color: $c-text-dim;
+}
+
+.miniVal {
+    font-size: 11.5rem;
+    color: var(--menuText1Normal);
+    text-align: right;
+    flex-shrink: 0;
+    margin-left: 8rem;
+}
+
+// ── build ──
+
+.buildHead {
+    @include col;
+    padding: 12rem;
+    margin-bottom: 10rem;
+    border-radius: $radius;
+    background-color: rgba(143, 209, 255, 0.09);
+    @include border(1rem, rgba(143, 209, 255, 0.2));
+}
+
+.buildDone {
+    background-color: rgba(111, 220, 140, 0.1);
+    @include border(1rem, rgba(111, 220, 140, 0.34));
+}
+
+.buildFail {
+    background-color: rgba(255, 181, 71, 0.1);
+    @include border(1rem, rgba(255, 181, 71, 0.35));
+}
+
+.buildCancel {
+    background-color: rgba(255, 255, 255, 0.05);
+    @include border(1rem, $c-line);
+}
+
+.buildTitleRow {
+    @include row;
+}
+
+.buildTitle {
+    flex: 1 1 auto;
+    font-size: 15rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.buildPercent {
+    font-size: 17rem;
+    font-weight: 600;
+    color: #8fd1ff;
+    margin-left: 8rem;
+    flex-shrink: 0;
+}
+
+.buildSub {
+    font-size: 11.5rem;
+    color: $c-text-dim;
+    line-height: 1.4;
+    margin-top: 4rem;
+}
+
+.buildNow {
+    margin-top: 9rem;
+}
+
+.buildNowLabel {
+    font-size: 11.5rem;
+    color: var(--menuText1Normal);
+    margin-bottom: 4rem;
+}
+
+.buildNowTrack {
+    height: 5rem;
+    border-radius: 3rem;
+    background-color: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+}
+
+.buildNowFill {
+    height: 5rem;
+    background-color: #58a9ea;
+}
+
+.buildBar {
+    @include row;
+    height: 10rem;
+    border-radius: 5rem;
+    background-color: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    margin-bottom: 10rem;
+}
+
+.buildSegBuilt {
+    height: 10rem;
+    background-color: #5cc97a;
+}
+
+.buildSegFailed {
+    height: 10rem;
+    background-color: #ffb547;
+}
+
+.buildSegSkipped {
+    height: 10rem;
+    background-color: #78858f;
+}
+
+.statsRow {
+    @include row;
+    margin-bottom: 8rem;
+}
+
+.statCard {
+    flex: 1 1 0;
+    margin-right: 7rem;
+    padding: 8rem 6rem 7rem 8rem;
+    border-radius: $radius;
+    background-color: $c-surface;
+    @include border(1rem, $c-line);
+}
+
+.statCard:last-child {
+    margin-right: 0;
+}
+
+.statNum {
+    font-size: 18rem;
+    font-weight: 600;
+    color: var(--menuText1Normal);
+}
+
+.statOk {
+    color: $c-ok;
+}
+
+.statWarn {
+    color: $c-warning;
+}
+
+.statBad {
+    color: $c-danger;
+}
+
+.statLabel {
+    font-size: 10.5rem;
+    color: $c-text-dim;
+    margin-top: 2rem;
+    @include ellipsis;
+}
+
+.buildMeta {
+    @include row;
+    justify-content: space-between;
+    padding-left: 2rem;
+    padding-right: 2rem;
+    margin-bottom: 12rem;
+    font-size: 11.5rem;
+    color: $c-text-dim;
+}
+
+.stageRow {
+    @include col;
+    padding: 7rem 8rem 7rem 8rem;
+    margin-bottom: 5rem;
+    border-radius: $radius;
+    background-color: rgba(0, 0, 0, 0.18);
+    border-left-width: 2rem;
+    border-left-style: solid;
+    border-left-color: rgba(255, 255, 255, 0.1);
+}
+
+.stageRunning {
+    background-color: rgba(61, 143, 209, 0.14);
+    border-left-color: #58a9ea;
+}
+
+.stageSkipped {
+    opacity: 0.55;
+}
+
+.stageTop {
+    @include row;
+    margin-bottom: 5rem;
+}
+
+.stageName {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12rem;
+    color: var(--menuText1Normal);
+}
+
+.stageNums {
+    font-size: 11rem;
+    color: $c-text-dim;
+    margin-left: 8rem;
+    flex-shrink: 0;
+}
+
+.stageStatus {
+    width: 60rem;
+    text-align: right;
+    font-size: 10.5rem;
+    color: $c-text-dim;
+    margin-left: 6rem;
+    flex-shrink: 0;
+}
+
+.stageRunning .stageStatus {
+    color: #8fd1ff;
+}
+
+.stageTrack {
+    @include row;
+    height: 4rem;
+    border-radius: 2rem;
+    background-color: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+}
+
+.stageFill {
+    height: 4rem;
+    background-color: #5cc97a;
+}
+
+.stageFailFill {
+    height: 4rem;
+    background-color: #ffb547;
+}
+
+.stageWarn {
+    font-size: 10.5rem;
+    color: $c-warning;
+    margin-top: 4rem;
+}

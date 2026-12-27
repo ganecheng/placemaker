@@ -54,11 +54,13 @@ namespace Placemaker.Core
         // Networks
         public const string Road = "net.road";
         public const string Pathway = "net.pathway";
+        public const string TrailPath = "net.trail";
         public const string InvisiblePath = "net.invisiblePath";
 
         // Parking
         public const string ParkingDecal = "parking.decal";
         public const string Charger = "parking.charger";
+        public const string BikeRack = "transport.bikeRack";
 
         // Zoning
         public const string Zone = "zone";

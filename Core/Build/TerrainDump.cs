@@ -12,7 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using Placemaker.Core.Tool;
+using Placemaker.Core.Common;
 using Unity.Mathematics;
 
 namespace Placemaker.Core.Build

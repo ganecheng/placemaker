@@ -43,12 +43,12 @@
     "key": { "keys": ["key"], "enums": { "key": ["enter", "esc", "undo", "redo"] } },
     "anarchy": { "keys": ["on"] },
     "setting": { "keys": ["name", "value"] },
-    "city": { "keys": ["action", "name", "timeout", "seconds", "done", "speed", "kind", "density", "style", "seed", "services", "parks", "edgeMargin"] }
+    "city": { "keys": ["action", "name", "timeout", "seconds", "fast", "done", "speed", "template", "id", "design", "elements", "seed", "edgeMarginM", "roads", "density", "residentialLow", "residentialMedium", "residentialHigh", "commercial", "industrial", "office", "agriculture", "forestry", "ore", "oil", "education", "healthcare", "fire", "police", "garbage", "deathcare", "parks", "water", "power"] }
   },
   "camera": {
     "keys": ["target", "view", "index", "yaw", "pitch", "distance", "fov", "at", "abs"],
     "enums": {
-      "target": ["block", "area", "build", "entrance", "issue", "point", "overview"],
+      "target": ["block", "area", "build", "entrance", "issue", "point", "overview", "wholemap"],
       "view": ["oblique", "top", "closeup", "low"]
     }
   }

@@ -3,14 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using Placemaker.Core.Tool;
+using Placemaker.Core.Common;
 using Xunit;
 
 namespace Placemaker.Tests
 {
     /// <summary>
-    /// Guards the Simplified Chinese UI: every en-US area file has a zh-HANS sibling with the same keys and the
-    /// same placeholder set (the loader falls back to English for a missing key, so a gap would show as English).
+    /// Guards the Simplified Chinese UI: en-US.ui.json (generated from the code) and zh-HANS.ui.json
+    /// must have the same keys and the same placeholder set; an empty translation is a gap.
     /// </summary>
     public class ZhHansLangTests
     {
@@ -29,52 +29,53 @@ namespace Placemaker.Tests
         }
 
         [Fact]
-        public void EveryEnglishAreaHasAFullSimplifiedChineseFile()
+        public void EnglishAndChineseUiHaveIdenticalKeysAndPlaceholders()
         {
             string lang = LangDir();
             Assert.NotNull(lang);
-            string[] enFiles = Directory.GetFiles(lang, "en-US.*.json");
-            Assert.NotEmpty(enFiles);
-            var problems = new List<string>();
-            foreach (string enPath in enFiles.OrderBy(f => f, StringComparer.Ordinal))
+            string enPath = Path.Combine(lang, "en-US.ui.json");
+            string zhPath = Path.Combine(lang, "zh-HANS.ui.json");
+            Assert.True(File.Exists(enPath));
+            Assert.True(File.Exists(zhPath));
+            var en = JsonValue.Parse(File.ReadAllText(enPath));
+            var zh = JsonValue.Parse(File.ReadAllText(zhPath));
+            Assert.True(en.IsObject);
+            Assert.True(zh.IsObject);
+            var enKeys = new HashSet<string>(en.Properties.Select(p => p.Key));
+            var zhKeys = new HashSet<string>(zh.Properties.Select(p => p.Key));
+            Assert.True(enKeys.SetEquals(zhKeys),
+                "key mismatch — only en: " + string.Join(", ", enKeys.Except(zhKeys).OrderBy(x => x)) +
+                "; only zh: " + string.Join(", ", zhKeys.Except(enKeys).OrderBy(x => x)));
+            foreach (var p in en.Properties)
             {
-                string area = Path.GetFileName(enPath).Substring("en-US.".Length);
-                string zhPath = Path.Combine(lang, "zh-HANS." + area);
-                if (!File.Exists(zhPath)) { problems.Add(area + ": missing zh-HANS file"); continue; }
-                var en = JsonValue.Parse(File.ReadAllText(enPath));
-                var zh = JsonValue.Parse(File.ReadAllText(zhPath));
-                var zhKeys = new HashSet<string>(zh.Properties.Select(p => p.Key));
-                int enCount = 0;
-                foreach (var p in en.Properties)
-                {
-                    enCount++;
-                    if (!zhKeys.Contains(p.Key)) { problems.Add(area + ": missing key " + p.Key); continue; }
-                    string a = Placeholders(p.Value.AsString());
-                    string b = Placeholders(zh[p.Key].AsString());
-                    if (a != b) problems.Add(area + ": placeholders differ for " + p.Key + " (" + a + " vs " + b + ")");
-                }
-                if (zh.Properties.Count() != enCount) problems.Add(area + ": extra keys in zh-HANS");
+                string e = p.Value.AsString("");
+                string z = zh[p.Key].AsString("");
+                Assert.False(string.IsNullOrWhiteSpace(e), p.Key + " empty in en");
+                Assert.False(string.IsNullOrWhiteSpace(z), p.Key + " empty in zh");
+                Assert.Equal(Placeholders(e), Placeholders(z));
             }
-            Assert.True(problems.Count == 0, string.Join("\n", problems.Take(20)));
+            Assert.True(enKeys.Count >= 100, "UI strings " + enKeys.Count);
+            // no leftover layer/area strings in the simplified UI
+            Assert.DoesNotContain(enKeys, k => k.StartsWith("Placemaker.Park.", StringComparison.Ordinal));
+            Assert.DoesNotContain(enKeys, k => k.StartsWith("Placemaker.UI.Markers.", StringComparison.Ordinal));
         }
 
         [Fact]
-        public void CityKeysUsedByCodeExistInBothLanguages()
+        public void EveryBuiltInTemplateNameAndDescriptionIsTranslated()
         {
             string lang = LangDir();
-            Assert.NotNull(lang);
-            var en = JsonValue.Parse(File.ReadAllText(Path.Combine(lang, "en-US.city.json")));
-            var zh = JsonValue.Parse(File.ReadAllText(Path.Combine(lang, "zh-HANS.city.json")));
-            foreach (string key in new[]
-                     {
-                         "Placemaker.City.Error.AllFailed", "Placemaker.City.Error.BuildInterrupted", "Placemaker.City.Error.BuildRefused",
-                         "Placemaker.City.Error.BuildUnavailable", "Placemaker.City.Error.CatalogNotReady", "Placemaker.City.Error.Internal",
-                         "Placemaker.City.Error.NoRecipe", "Placemaker.City.Error.PlanFailed", "Placemaker.City.Error.SiteCaptureFailed",
-                     })
+            var zh = JsonValue.Parse(File.ReadAllText(Path.Combine(lang, "zh-HANS.ui.json")));
+            foreach (var id in new[]
             {
-                Assert.False(en[key].IsNull, "en-US.city.json misses " + key);
-                Assert.False(zh[key].IsNull, "zh-HANS.city.json misses " + key);
-                Assert.NotEqual("", zh[key].AsString());
+                "tech-shenzhen", "industry-suzhou", "tourism-sanya", "agri-xinyang",
+                "transit-zhengzhou", "water-wuhan", "port-shanghai",
+            })
+            {
+                string name = zh["Placemaker.UI.Template." + id + ".Name"].AsString("");
+                string desc = zh["Placemaker.UI.Template." + id + ".Desc"].AsString("");
+                Assert.False(string.IsNullOrWhiteSpace(name), id + " name");
+                Assert.False(string.IsNullOrWhiteSpace(desc), id + " desc");
+                Assert.Contains("·", name); // e.g. 科技城市 · 深圳
             }
         }
     }

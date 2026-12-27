@@ -599,7 +599,6 @@ namespace Placemaker.Game.Build
                     Attachments = new List<BoundaryAttachment>(_request.Area.Attachments ?? new List<BoundaryAttachment>()),
                 };
             }
-            FinishParkStats(rec);
             if (EntityManager.Exists(_record))
             {
                 _registry.WriteRecord(_record, rec);
@@ -609,8 +608,6 @@ namespace Placemaker.Game.Build
             }
             RemoveUnderConstruction();
             _registry.MarkDirty();
-            try { World.GetOrCreateSystemManaged<Economy.ParkingEconomySystem>().OnGroupBuilt(_groupId); }
-            catch (Exception e) { Mod.Log.Warn("Placemaker parking economy setup failed (build kept): " + e.Message); }
         }
     }
 }

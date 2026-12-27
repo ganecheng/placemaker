@@ -116,6 +116,18 @@ namespace Placemaker.Game.City
             return false;
         }
 
+        /// <summary>Drops every queued / unfinished spawn (build cancelled). Items already emitted stay in the world.</summary>
+        public static void CancelAll()
+        {
+            var s = _instance;
+            if (s == null) return;
+            s._items.Clear();
+            s._claimed.Clear();
+            s._runItems = 0;
+            s._runFrames = 0;
+            s._runWorstMs = 0;
+        }
+
         [Preserve]
         protected override void OnCreate()
         {

@@ -1,23 +1,28 @@
-// Game runner: city mode (V2) steps.
-// Actions: open (enter the city page), scope (tile|region|map), plan (start planning; latest wins),
-// planwait (until the plan is ready; checks monotonic progress), plancancel, read (state JSON + the
-// panel's visible numbers), start (build the plan; optional speed before it), wait (until the build
-// ends; checks the progress invariants and that the game stays paused), cancel (optional done count),
-// back (to the area tool).
+// Game runner: whole-city designer steps (GPL-3.0).
+//
+// Actions (use {"do":"city","action":"..."}):
+//   open | close | template id | design fields | saveTemplate name | deleteTemplate id |
+//   preview | previewwait | plancancel | build | buildwait | cancel | back | read
+//
+// previewwait / buildwait sample the same state JSON the panel binds to and check the progress
+// invariants (monotonic percent, total = built + failed + skipped + remaining, paused while
+// building); they never judge whether the city looks right — the logs and pictures show that.
 
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using Placemaker.Core.City;
+using Placemaker.Core.Common;
 using Placemaker.Game.City;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Placemaker.Game.Suite
 {
     public sealed partial class SuiteRunner
     {
-        /// <summary>(V6) Frame-time and memory statistics collected while a city step waits (main-thread hitch evidence).</summary>
         private sealed class CityFrameMeter
         {
             private readonly List<double> _ms = new List<double>();
@@ -93,7 +98,7 @@ namespace Placemaker.Game.Suite
         }
 
         private CityDirectorSystem _cityDir;
-        private CityDirectorSystem CityDir => _cityDir ?? (_cityDir = _world.GetOrCreateSystemManaged<CityDirectorSystem>());
+        private CityDirectorSystem CityDir => _cityDir ?? (_cityDir = _world.GetExistingSystemManaged<CityDirectorSystem>());
         private global::Game.Simulation.SimulationSystem Sim => _world.GetOrCreateSystemManaged<global::Game.Simulation.SimulationSystem>();
 
         private static JObject CityStateObj(string json)
@@ -114,98 +119,122 @@ namespace Placemaker.Game.Suite
             catch (Exception) { return ""; }
         }
 
+        private static string CityDesignJson(JObject step)
+        {
+            var design = new JObject();
+            var elements = step["elements"] as JObject;
+            foreach (var p in step.Properties())
+            {
+                if (p.Name.StartsWith("_") || p.Name == "do" || p.Name == "action" || p.Name == "timeout") continue;
+                if (p.Name == "elements") continue;
+                switch (p.Name)
+                {
+                    case "template": case "name": case "id": case "done": case "seconds": case "speed": continue;
+                }
+                design[p.Name] = p.Value.DeepClone();
+            }
+            if (elements != null)
+                foreach (var p in elements.Properties()) design[p.Name] = p.Value.DeepClone();
+            return design.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
         private IEnumerator StepCity(ScenarioState st, JObject step, JObject rec)
         {
             string action = ((string)step["action"] ?? "").Trim().ToLowerInvariant();
-            double timeout = step["timeout"] != null ? CityNum(step["timeout"], 120.0) : 120.0;
+            double timeout = step["timeout"] != null ? CityNum(step["timeout"], 180.0) : 180.0;
             switch (action)
             {
                 case "open":
-                    yield return OpenTool();
                     yield return UiAct(st, rec, "city open", "city-open", "cityView", new object[] { true },
                         () => CityDir.ViewOpen, () => CityDir.SetView(true));
                     break;
-                case "scope":
+                case "close":
+                    yield return UiAct(st, rec, "city close", null, "cityView", new object[] { false },
+                        () => !CityDir.ViewOpen, () => CityDir.SetView(false));
+                    break;
+                case "template":
                 {
-                    string kind = ((string)step["kind"] ?? "tile").Trim().ToLowerInvariant();
-                    if (kind != "tile" && kind != "two" && kind != "region" && kind != "map") { rec["error"] = "city scope: unknown kind '" + kind + "'"; break; }
-                    yield return UiAct(st, rec, "city scope " + kind, "city-scope-" + kind, "cityScope", new object[] { kind },
-                        () => CityStr(CityStateObj(CityDir.StateJson())["scope"]?["kind"]) == kind,
-                        () => CityDir.SetScope(CityScope.KindOf(kind)));
+                    string id = CityStr(step["template"]);
+                    yield return UiAct(st, rec, "template " + id, "city-template-" + id, "cityTemplate", new object[] { id },
+                        () => CityStr(CityStateObj(CityDir.StateJson())["design"]?["templateId"]) == id,
+                        () => CityDir.SelectTemplate(id));
                     break;
                 }
-                case "options":
+                case "design":
                 {
-                    var before = CityStateObj(CityDir.StateJson())["options"] as JObject;
-                    if (step["density"] != null) CityDir.SetDensity(CityStr(step["density"]));
-                    if (step["style"] != null) CityDir.SetStyle(CityStr(step["style"]));
-                    if (step["seed"] != null) CityDir.SetSeed(CityNum(step["seed"]));
-                    if (step["services"] != null) CityDir.SetServices((bool?)step["services"] ?? true);
-                    if (step["parks"] != null) CityDir.SetParks((bool?)step["parks"] ?? true);
-                    if (step["edgeMargin"] != null) CityDir.SetEdgeMargin(CityNum(step["edgeMargin"]));
-                    yield return Frames(6);
-                    rec["before"] = before;
-                    rec["after"] = CityStateObj(CityDir.StateJson())["options"] as JObject;
-                    Say("city options: " + rec["after"]?.ToString(Newtonsoft.Json.Formatting.None));
+                    string json = CityDesignJson(step);
+                    var before = CityStateObj(CityDir.StateJson())["design"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "";
+                    yield return UiAct(st, rec, "design edit", null, "cityDesign", new object[] { json },
+                        () => (CityStateObj(CityDir.StateJson())["design"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "") != before
+                              && CityStr(CityStateObj(CityDir.StateJson())["stage"]) == "design",
+                        () => CityDir.SetDesign(json), effectFrames: 30);
+                    rec["design"] = CityStateObj(CityDir.StateJson())["design"];
+                    Say("city design: " + rec["design"]?.ToString(Newtonsoft.Json.Formatting.None));
                     break;
                 }
-                case "plan":
+                case "savetemplate":
                 {
-                    int pv = CityDir.PreviewVersion;
-                    yield return UiAct(st, rec, "city plan", "city-plan", "cityPlan", null,
-                        () => CityDir.PreviewVersion != pv || CityDir.Planning, () => CityDir.StartPlanning(), effectFrames: 40);
+                    string name = CityStr(step["name"]);
+                    yield return UiAct(st, rec, "save template " + name, "city-save-template", "citySaveTemplate", new object[] { name },
+                        () => CityStateObj(CityDir.StateJson())["templates"] is JArray ts && ts.OfType<JObject>().Any(t => CityStr(t["name"]) == name && !((bool?)t["builtin"] ?? false)),
+                        () => CityDir.SaveTemplate(name), effectFrames: 30);
                     break;
                 }
-                case "planwait":
+                case "deletetemplate":
+                {
+                    string id = CityStr(step["id"] ?? step["template"] ?? step["name"]);
+                    yield return UiAct(st, rec, "delete template " + id, null, "cityDeleteTemplate", new object[] { id },
+                        () => !(CityStateObj(CityDir.StateJson())["templates"] is JArray ts && ts.OfType<JObject>().Any(t => CityStr(t["id"]) == id || CityStr(t["name"]) == id)),
+                        () => CityDir.DeleteTemplate(id), effectFrames: 30);
+                    break;
+                }
+                case "preview":
+                    yield return UiAct(st, rec, "city preview", "city-preview", "cityPreview", null,
+                        () => CityDir.Planning, () => CityDir.StartPlanning(), effectFrames: 40);
+                    break;
+                case "previewwait":
                     yield return CityPlanWait(rec, timeout);
                     break;
                 case "plancancel":
                 {
-                    int pv = CityDir.PreviewVersion;
-                    yield return UiAct(st, rec, "city plan for cancel", "city-plan", "cityPlan", null,
-                        () => CityDir.PreviewVersion != pv || CityDir.Planning, () => CityDir.StartPlanning(), effectFrames: 40);
+                    yield return UiAct(st, rec, "city preview for cancel", "city-preview", "cityPreview", null,
+                        () => CityDir.Planning, () => CityDir.StartPlanning(), effectFrames: 40);
                     yield return null;
                     rec["planningBeforeCancel"] = CityDir.Planning;
                     if (CityDir.Planning)
                     {
                         rec["progressBeforeCancel"] = CityNum(CityStateObj(CityDir.StateJson())["planning"]?["progress"]);
                         yield return UiAct(st, rec, "cancel plan", "city-plan-cancel", "cityPlanCancel", null,
-                            () => !CityDir.Planning && CityStr(CityStateObj(CityDir.StateJson())["stage"]) != "planned",
+                            () => !CityDir.Planning && CityStr(CityStateObj(CityDir.StateJson())["stage"]) == "design",
                             () => CityDir.CancelPlanning(), effectFrames: 120);
                     }
-                    else
-                    {
-                        rec["note"] = "plan finished before the cancel was pressed";
-                        Say("city plancancel: the plan finished before the cancel could be pressed");
-                    }
+                    else rec["note"] = "plan finished before the cancel was pressed";
                     rec["stageAfterCancel"] = CityStr(CityStateObj(CityDir.StateJson())["stage"]);
                     break;
                 }
-                case "read":
-                    yield return CityRead(rec);
-                    break;
-                case "start":
+                case "build":
                     if (step["speed"] != null)
                     {
-                        Sim.selectedSpeed = (float)CityNum(step["speed"], 4);
+                        Sim.selectedSpeed = (float)CityNum(step["speed"], 3);
                         yield return Frames(3);
                     }
                     rec["speedBefore"] = Sim.selectedSpeed;
-                    yield return UiAct(st, rec, "city start", "city-start", "cityStart", null,
+                    yield return UiAct(st, rec, "city build", "city-build", "cityBuild", null,
                         () => CityDir.Busy, () => CityDir.StartJob(), effectFrames: 40);
                     rec["speedPaused"] = Sim.selectedSpeed;
                     if (CityDir.Busy && Sim.selectedSpeed != 0f && rec["error"] == null)
-                        rec["error"] = $"city start: the simulation was not paused (speed {Sim.selectedSpeed})";
+                        rec["error"] = $"city build: the simulation was not paused (speed {Sim.selectedSpeed})";
+                    st.Built = CityDir.Busy;
                     break;
-                case "wait":
+                case "buildwait":
                     yield return CityWait(rec, timeout);
                     break;
                 case "cancel":
                     if (step["done"] != null)
                     {
                         double need = CityNum(step["done"], 0);
-                        float t0 = Time.realtimeSinceStartup;
-                        while (Time.realtimeSinceStartup - t0 < 90f)
+                        float tc = Time.realtimeSinceStartup;
+                        while (Time.realtimeSinceStartup - tc < 90f)
                         {
                             var cs = CityStateObj(CityDir.StateJson());
                             if (!CityDir.Busy || CityNum(cs["build"]?["done"]) >= need) break;
@@ -213,13 +242,27 @@ namespace Placemaker.Game.Suite
                         }
                         rec["doneBeforeCancel"] = (int)CityNum(CityStateObj(CityDir.StateJson())["build"]?["done"]);
                     }
-                    yield return UiAct(st, rec, "city cancel", "city-cancel", "cityCancel", null,
+                    yield return UiAct(st, rec, "city cancel", "city-build-cancel", "cityBuildCancel", null,
                         () => !CityDir.Busy, () => CityDir.CancelJob(), effectFrames: 360);
                     rec["speedAfter"] = Sim.selectedSpeed;
                     break;
                 case "back":
-                    yield return UiAct(st, rec, "city back", "city-back", "cityView", new object[] { false },
-                        () => !CityDir.ViewOpen, () => CityDir.SetView(false));
+                    yield return UiAct(st, rec, "city back to design", "city-to-design", "cityToDesign", null,
+                        () => CityStr(CityStateObj(CityDir.StateJson())["stage"]) == "design" && !CityDir.Busy,
+                        () => CityDir.EnterDesign(), effectFrames: 30);
+                    break;
+                case "read":
+                    yield return CityRead(rec);
+                    break;
+                case "grow":
+                    yield return Grow((float)CityNum(step["seconds"], 20.0), "city grow", (bool?)step["fast"] ?? false, 8f);
+                    rec["grow"] = _summary["city grow"];
+                    break;
+                case "facts":
+                    yield return Frames(5);
+                    rec["facts"] = GrowFacts();
+                    Say("city facts: " + rec["facts"].ToString(Newtonsoft.Json.Formatting.None));
+                    Mod.Log.Info("Placemaker suite city facts: " + rec["facts"].ToString(Newtonsoft.Json.Formatting.None));
                     break;
                 default:
                     rec["error"] = "city: unknown action '" + action + "'";
@@ -232,28 +275,20 @@ namespace Placemaker.Game.Suite
         {
             var state = CityStateObj(CityDir.StateJson());
             rec["state"] = state;
-            var text = new JObject();
-            foreach (var id in new[]
-                     {
-                         "city-stage", "city-scope-size", "city-plan-progress", "city-plan-phase", "city-plan-elapsed", "city-plan-title",
-                         "city-sum-scope", "city-sum-center", "city-sum-options", "city-sum-margin", "city-sum-roads", "city-sum-roads-by", "city-sum-blocks", "city-sum-reserved", "city-sum-chunks",
-                         "city-sum-items", "city-sum-zones", "city-sum-zones-by", "city-sum-towns", "city-sum-estimate", "city-sum-water", "city-sum-sewage", "city-sum-power", "city-sum-unmet",
-                         "city-sum-services", "city-sum-service-note", "city-sum-service-unmet", "city-sum-amenities",
-                         "city-sum-junctions", "city-sum-skipped", "city-sum-gates", "city-sum-connectivity", "city-sum-connected", "city-sum-ms",
-                         "city-sum-rail", "city-sum-powerline", "city-sum-check", "city-sum-underpass",
-                         "city-percent", "city-phase", "city-total", "city-done", "city-remaining", "city-failed", "city-current",
-                         "city-cat-roads", "city-cat-zones", "city-cat-water", "city-cat-power", "city-cat-services", "city-cat-amenities", "city-cat-external", "city-elapsed", "city-eta", "city-result", "city-message", "city-sandbox", "city-failures",
-                         "city-options", "city-edge-margin", "city-help", "city-overview", "city-overview-result", "city-overview-city", "city-overview-warnings",
-                     })
-            {
-                JObject reply = null;
-                yield return UiRun(SuiteUiSystem.ElementJs(id, click: false), r => reply = r);
-                var v = reply?["value"] as JObject;
-                if (v != null && ((bool?)v["found"] ?? false)) text[id] = (string)v["text"] ?? "";
-            }
-            rec["uiText"] = text;
             rec["speed"] = Sim.selectedSpeed;
-            Say($"city read: stage {CityStr(state["stage"])} scope {CityStr(state["scope"]?["kind"])} plan {(state["plan"] != null ? "yes" : "no")} build {(state["build"] != null ? "yes" : "no")} speed {Sim.selectedSpeed} | ui {text.ToString(Newtonsoft.Json.Formatting.None)}");
+            var plan = state["plan"] as JObject;
+            var build = state["build"] as JObject;
+            string land = "";
+            if (plan?["land"] is JArray landArr)
+                foreach (var l in landArr.OfType<JObject>())
+                {
+                    double cells = CityNum(l["cells"]);
+                    if (cells > 0) land += (land.Length > 0 ? "/" : "") + CityStr(l["id"]) + " " + (int)cells;
+                }
+            Say($"city read: stage {CityStr(state["stage"])} template {CityStr(state["design"]?["templateId"])} plan {(plan != null ? "yes" : "no")} build {(build != null ? "yes" : "no")} speed {Sim.selectedSpeed}" +
+                (plan != null ? $" | plan {CityNum(plan["seconds"]):F2}s roads {CityNum(plan["summary"]?["roadKm"]):F1}km blocks {CityNum(plan["summary"]?["blocks"])} zone {CityNum(plan["summary"]?["zoneCells"])} [{land}]" : "") +
+                (build != null ? $" | build {CityStr(build["outcome"])} total {CityNum(build["total"])} built {CityNum(build["done"])} failed {CityNum(build["failed"])} remaining {CityNum(build["remaining"])} {CityNum(build["percent"]) * 100:F0}%" : ""));
+            yield break;
         }
 
         private IEnumerator CityPlanWait(JObject rec, double timeoutSeconds)
@@ -261,35 +296,21 @@ namespace Placemaker.Game.Suite
             float t0 = Time.realtimeSinceStartup;
             double last = -1;
             bool monoOk = true;
-            int samples = 0, frames = 0, meterTicks = 0;
-            string lastLine = "";
-            var history = new JArray();
-            JObject final = null;
+            int samples = 0, frames = 0;
             var meter = new CityFrameMeter();
+            JObject final = null;
             while (Time.realtimeSinceStartup - t0 < timeoutSeconds)
             {
                 var s = CityStateObj(CityDir.StateJson());
-                string stage = CityStr(s["stage"]);
-                if (stage == "planning")
+                if (CityDir.Planning || (s["planning"] != null && s["planning"].Type != JTokenType.Null))
                 {
                     double prog = CityNum(s["planning"]?["progress"]);
-                    if (last >= 0 && prog + 1e-3 < last)
-                    {
-                        monoOk = false;
-                        Say($"city planwait: progress went down: {last:F3} -> {prog:F3}");
-                    }
+                    if (last >= 0 && prog + 1e-4 < last) { monoOk = false; Say($"city previewwait: progress went down: {last:F3} -> {prog:F3}"); }
                     last = Math.Max(last, prog);
-                    string line = $"planning {prog * 100:F0}% phase {CityStr(s["planning"]?["phase"])} elapsed {CityNum(s["planning"]?["elapsedSeconds"]):F1}s";
-                    if (line != lastLine)
-                    {
-                        Say("city planwait: " + line);
-                        history.Add(s);
-                        lastLine = line;
-                        samples++;
-                    }
+                    if (++samples % 8 == 1) Say($"city previewwait: planning {prog * 100:F0}% elapsed {CityNum(s["planning"]?["elapsedSeconds"]):F1}s");
                     frames++;
                     meter.Frame(Time.unscaledDeltaTime * 1000.0);
-                    if ((++meterTicks % 10) == 0) meter.Memory();
+                    if (frames % 10 == 0) meter.Memory();
                     yield return null;
                     continue;
                 }
@@ -302,92 +323,77 @@ namespace Placemaker.Game.Suite
             rec["seconds"] = Math.Round(Time.realtimeSinceStartup - t0, 2);
             rec["frameMs"] = meter.FramesJson();
             rec["memoryMb"] = meter.MemoryJson();
-            var mj = meter.FramesJson();
-            Say($"city planwait: frames {meter.Frames}, worst {meter.MaxMs:F1} ms, avg {CityNum(mj["avgMs"]):F1} ms, p95 {CityNum(mj["p95Ms"]):F1} ms, >16ms {meter.Over16}, >50ms {meter.Over50}; memory managed {meter.ManagedStartMb:F1} -> {meter.ManagedPeakMb:F1} MB (peak), reserved {meter.ReservedPeakMb:F1} MB");
-            if (!monoOk && rec["error"] == null) rec["error"] = "city planwait: plan progress went backwards (see Placemaker.log)";
-            if (final == null)
+            Say($"city previewwait: {rec["seconds"]} s, worst frame {meter.MaxMs:F1} ms, >16ms {meter.Over16}, >50ms {meter.Over50}; memory {meter.ManagedStartMb:F1} -> {meter.ManagedPeakMb:F1} MB");
+            if (!monoOk && rec["error"] == null) rec["error"] = "city previewwait: plan progress went backwards";
+            if (final == null) { if (rec["error"] == null) rec["error"] = $"city previewwait: still planning after {timeoutSeconds:F0} s"; yield break; }
+            string stage = CityStr(final["stage"]);
+            var plan = final["plan"] as JObject;
+            if (final["error"] != null && final["error"].Type != JTokenType.Null) { rec["planError"] = final["error"]; Say("city previewwait: error " + final["error"].ToString(Newtonsoft.Json.Formatting.None)); }
+            if (stage != "preview" || plan == null)
             {
-                if (rec["error"] == null) rec["error"] = $"city planwait: still planning after {timeoutSeconds:F0} s";
-                Say("city planwait: TIMEOUT " + lastLine);
-                yield break;
-            }
-            string st = CityStr(final["stage"]);
-            if (st != "planned")
-            {
-                if (rec["error"] == null) rec["error"] = $"city planwait: expected stage planned, got '{st}'";
-                Say($"city planwait: FAILED stage {st} message {final["message"]} ui {rec["uiText"]}");
+                if (rec["error"] == null) rec["error"] = $"city previewwait: expected stage preview with a plan, got stage '{stage}' plan {(plan != null ? "yes" : "no")}";
                 yield break;
             }
             rec["state"] = final;
-            rec["plan"] = final["plan"];
-            var p = final["plan"];
-            string mix = "";
-            if (p?["zoneMix"] is JArray zm)
-                foreach (var z in zm) mix += (mix.Length > 0 ? " / " : "") + $"{CityStr(z["kind"])} {CityNum(z["cells"])}";
-            Say($"city planwait: planned in {Time.realtimeSinceStartup - t0:F2} s — roads {CityNum(p?["roadKm"]):F1} km (hwy {CityNum(p?["highwayKm"]):F1} / art {CityNum(p?["arterialKm"]):F1} / col {CityNum(p?["collectorKm"]):F1} / loc {CityNum(p?["localKm"]):F1}), blocks {CityNum(p?["blocks"])} (reserved {CityNum(p?["reservedBlocks"])}), chunks {CityNum(p?["chunks"])}, items {CityNum(p?["items"])}, zoning {CityNum(p?["zoningCells"])} cells in {CityNum(p?["zoningQuads"])} strips [{mix}], utilities water {CityNum(p?["utilityWater"])} sewage {CityNum(p?["utilitySewage"])} power {CityNum(p?["utilityPower"])} (water {CityNum(p?["utilityWaterCapacity"])}/{CityNum(p?["utilityWaterDemand"])} sewage {CityNum(p?["utilitySewageCapacity"])} power {CityNum(p?["utilityPowerCapacity"])}/{CityNum(p?["utilityPowerDemand"])}, unmet {CityNum(p?["utilityUnmet"])}), gates {CityNum(p?["gatesAttached"])}/{CityNum(p?["gates"])}, connected={p?["connected"]}, skipped {CityNum(p?["cells"])} cells (water {CityNum(p?["skippedWater"])} / steep {CityNum(p?["skippedSteep"])} / obstacle {CityNum(p?["skippedObstacle"])} / isolated {CityNum(p?["skippedIsolated"])} / highway {CityNum(p?["skippedHighway"])})");
+            rec["plan"] = plan;
+            var sum = plan["summary"] as JObject;
+            Say($"city previewwait: plan ready in {CityNum(plan["seconds"]):F2} s — roads {CityNum(sum?["roadKm"]):F1} km, blocks {CityNum(sum?["blocks"])}, reserved {CityNum(sum?["reservedBlocks"])}, zone cells {CityNum(sum?["zoneCells"])} in {CityNum(sum?["zoningQuads"])} strips, tunnels {CityNum(sum?["tunnels"])} (unmet {CityNum(sum?["tunnelUnmet"])}), gates {CityNum(sum?["gatesAttached"])}/{CityNum(sum?["gates"])}, warnings {((plan["warnings"] as JArray)?.Count ?? 0)}");
+            if (plan["land"] is JArray la)
+            {
+                string mix = "";
+                foreach (var l in la.OfType<JObject>()) mix += (mix.Length > 0 ? " / " : "") + CityStr(l["id"]) + " " + (int)CityNum(l["cells"]) + " (" + CityNum(l["share"]) * 100 + "%)";
+                Say("city previewwait: land — " + mix);
+            }
+            if (plan["services"] is JArray sa)
+                foreach (var sv in sa.OfType<JObject>())
+                    if (CityNum(sv["count"]) > 0 || CityNum(sv["unmet"]) > 0)
+                        Say($"city previewwait: service {CityStr(sv["id"])} level {CityNum(sv["level"])} count {CityNum(sv["count"])} unmet {CityNum(sv["unmet"])} demand {CityNum(sv["demand"])} covered {CityNum(sv["covered"])} capacity {CityNum(sv["capacity"])}");
+            if (plan["utilities"] is JObject u)
+                foreach (var p in u.Properties())
+                {
+                    var uv = p.Value as JObject;
+                    Say($"city previewwait: utility {p.Name} level {CityNum(uv?["level"])} count {CityNum(uv?["count"])} capacity {CityNum(uv?["capacity"])} demand {CityNum(uv?["demand"])} missing {CityNum(uv?["missing"])}");
+                }
         }
 
         private IEnumerator CityWait(JObject rec, double timeoutSeconds)
         {
             float t0 = Time.realtimeSinceStartup;
-            int frames = 0, samples = 0, meterTicks = 0;
+            int frames = 0, samples = 0;
             double lastPercent = -1, lastProcessed = -1;
             bool invariantOk = true, speedWarned = false;
-            string lastLog = "", worstAt = "";
-            double worstMs = 0;
-            var history = new JArray();
-            JObject finalState = null;
+            string lastLog = "";
             var meter = new CityFrameMeter();
+            JObject finalState = null;
             while (Time.realtimeSinceStartup - t0 < timeoutSeconds)
             {
                 var s = CityStateObj(CityDir.StateJson());
                 var b = s["build"] as JObject;
                 if (b != null)
                 {
-                    int total = (int)CityNum(b["total"]), done = (int)CityNum(b["done"]), failed = (int)CityNum(b["failed"]), remaining = (int)CityNum(b["remaining"]);
+                    int total = (int)CityNum(b["total"]), done = (int)CityNum(b["done"]), failed = (int)CityNum(b["failed"]), skipped = (int)CityNum(b["skipped"]), remaining = (int)CityNum(b["remaining"]);
                     double pct = CityNum(b["percent"]);
-                    if (total != done + failed + remaining)
+                    if (total != done + failed + skipped + remaining)
                     {
                         invariantOk = false;
-                        Say($"city wait: INVARIANT total != done + failed + remaining ({total} vs {done} + {failed} + {remaining})");
+                        Say($"city buildwait: INVARIANT total != done + failed + skipped + remaining ({total} vs {done}+{failed}+{skipped}+{remaining})");
                     }
-                    if (pct + 1e-6 < lastPercent)
-                    {
-                        invariantOk = false;
-                        Say($"city wait: INVARIANT percent went down: {lastPercent:F1} -> {pct:F1}");
-                    }
-                    if (done + failed < lastProcessed)
-                    {
-                        invariantOk = false;
-                        Say($"city wait: INVARIANT processed chunks went down: {lastProcessed} -> {done + failed}");
-                    }
+                    if (pct + 1e-6 < lastPercent) { invariantOk = false; Say($"city buildwait: INVARIANT percent went down: {lastPercent:F3} -> {pct:F3}"); }
+                    if (done + failed + skipped < lastProcessed) { invariantOk = false; Say($"city buildwait: INVARIANT processed units went down"); }
                     lastPercent = Math.Max(lastPercent, pct);
-                    lastProcessed = Math.Max(lastProcessed, done + failed);
-                    string catsText = "";
-                    if (b["categories"] is JArray cats3)
-                        foreach (var c in cats3) catsText += $" {CityStr(c["id"])} {CityNum(c["built"])}/{CityNum(c["planned"])}(-{CityNum(c["skipped"])})";
-                    string cur = b["current"] != null ? $"{(string)b["current"]["id"]} {CityNum(b["current"]["progress"]) * 100:F0}%" : "";
-                    string eta = b["etaSeconds"] != null ? $"{CityNum(b["etaSeconds"]):F1}s" : "-";
-                    string line = $"stage {CityStr(s["stage"])} chunks {done}/{total} failed {failed} remaining {remaining} {pct:F0}%{catsText} eta {eta} {cur}";
-                    if (line != lastLog)
-                    {
-                        Say("city wait: " + line);
-                        history.Add(s);
-                        lastLog = line;
-                        samples++;
-                    }
+                    lastProcessed = Math.Max(lastProcessed, done + failed + skipped);
+                    string line = $"stage {CityStr(s["stage"])} outcome '{CityStr(b["outcome"])}' current {CityStr(b["currentId"])} total {total} done {done} failed {failed} skipped {skipped} remaining {remaining} {pct * 100:F0}% elapsed {CityNum(b["elapsedSeconds"]):F1}s" + (b["etaSeconds"] != null && b["etaSeconds"].Type != JTokenType.Null ? $" eta {CityNum(b["etaSeconds"]):F1}s" : "");
+                    if (line != lastLog) { Say("city buildwait: " + line); lastLog = line; samples++; }
                 }
                 frames++;
-                double dtMs = Time.unscaledDeltaTime * 1000.0;
-                if (dtMs > worstMs) { worstMs = dtMs; worstAt = lastLog; }
-                meter.Frame(dtMs);
-                if ((++meterTicks % 10) == 0) meter.Memory();
+                meter.Frame(Time.unscaledDeltaTime * 1000.0);
+                if (frames % 10 == 0) meter.Memory();
                 if (!CityDir.Busy) { finalState = s; break; }
                 if (Sim.selectedSpeed != 0f && !speedWarned)
                 {
                     speedWarned = true;
                     invariantOk = false;
-                    Say($"city wait: INVARIANT simulation not paused while the build runs (speed {Sim.selectedSpeed})");
+                    Say($"city buildwait: INVARIANT simulation not paused while the build runs (speed {Sim.selectedSpeed})");
                 }
                 yield return null;
             }
@@ -398,21 +404,25 @@ namespace Placemaker.Game.Suite
             rec["invariantOk"] = invariantOk;
             rec["frameMs"] = meter.FramesJson();
             rec["memoryMb"] = meter.MemoryJson();
-            rec["worstMs"] = Math.Round(worstMs, 1);
-            rec["worstAt"] = worstAt;
-            var mj = meter.FramesJson();
-            Say($"city wait: frames {meter.Frames}, worst {meter.MaxMs:F1} ms at [{worstAt}], avg {CityNum(mj["avgMs"]):F1} ms, p95 {CityNum(mj["p95Ms"]):F1} ms, >16ms {meter.Over16}, >50ms {meter.Over50}; memory managed {meter.ManagedStartMb:F1} -> {meter.ManagedPeakMb:F1} MB (peak), reserved {meter.ReservedPeakMb:F1} MB");
-            if (!invariantOk && rec["error"] == null) rec["error"] = "city wait: progress invariants failed (see Placemaker.log)";
-            if (finalState == null)
+            Say($"city buildwait: {rec["seconds"]} s, worst frame {meter.MaxMs:F1} ms, >16ms {meter.Over16}, >50ms {meter.Over50}; memory {meter.ManagedStartMb:F1} -> {meter.ManagedPeakMb:F1} MB");
+            if (!invariantOk && rec["error"] == null) rec["error"] = "city buildwait: progress invariants failed (see Placemaker.log)";
+            if (finalState == null) { if (rec["error"] == null) rec["error"] = $"city buildwait: still building after {timeoutSeconds:F0} s"; yield break; }
+            var bf = finalState["build"] as JObject;
+            rec["build"] = bf;
+            string outcome = CityStr(bf?["outcome"]);
+            rec["outcome"] = outcome;
+            if (outcome != "done" && rec["error"] == null) rec["error"] = $"city buildwait: build ended with outcome '{outcome}'";
+            if (bf?["stages"] is JArray sts)
             {
-                if (rec["error"] == null) rec["error"] = $"city wait: still building after {timeoutSeconds:F0} s";
-                Say("city wait: TIMEOUT " + lastLog);
-            }
-            else
-            {
-                rec["final"] = finalState;
-                rec["history"] = history;
-                Say($"city wait: finished in {Time.realtimeSinceStartup - t0:F2} s, stage {CityStr(finalState["stage"])}, chunks {(int)CityNum(finalState["build"]?["done"])}/{(int)CityNum(finalState["build"]?["total"])}, failed {(int)CityNum(finalState["build"]?["failed"])}");
+                string rows = "";
+                foreach (var sg in sts.OfType<JObject>())
+                {
+                    if (CityNum(sg["planned"]) <= 0) continue;
+                    rows += (rows.Length > 0 ? "; " : "") + CityStr(sg["id"]) + " " + (int)CityNum(sg["built"]) + "/" + (int)CityNum(sg["planned"])
+                        + (CityNum(sg["failed"]) > 0 ? " fail " + (int)CityNum(sg["failed"]) : "") + (CityNum(sg["skipped"]) > 0 ? " skip " + (int)CityNum(sg["skipped"]) : "");
+                }
+                rec["stagesSummary"] = rows;
+                Say($"city buildwait: result {outcome} in {CityNum(bf?["elapsedSeconds"]):F1} s — total {CityNum(bf?["total"])}, built {CityNum(bf?["done"])}, failed {CityNum(bf?["failed"])}, skipped {CityNum(bf?["skipped"])}; {rows}");
             }
         }
     }

@@ -22,8 +22,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Placemaker.Core;
 using Placemaker.Core.Suite;
-using Placemaker.Core.Tool;
-using Placemaker.Game.Tool;
+using Placemaker.Core.Common;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
@@ -118,20 +117,15 @@ namespace Placemaker.Game.Suite
                     break;
                 case "entrance":
                 {
-                    var markers = st.Markers.Count > 0 ? st.Markers.Select(x => x.At).ToList() : _tool.SuiteMarkers().Select(x => x.At).ToList();
+                    var markers = st.Markers.Select(x => x.At).ToList();
                     if (i < 0 || i >= markers.Count) { err = $"no entrance {i} (have {markers.Count})"; break; }
                     pivot = markers[i];
                     radius = 15f;
                     break;
                 }
                 case "issue":
-                {
-                    var at = (_tool.Plan?.Issues.Concat(_tool.Plan.Layers.SelectMany(l => l.Issues)) ?? Enumerable.Empty<PlanIssue>()).Where(x => x.At.HasValue).Select(x => x.At.Value).ToList();
-                    if (i < 0 || i >= at.Count) { err = $"no issue marker {i} (have {at.Count})"; break; }
-                    pivot = at[i];
-                    radius = 15f;
+                    err = "no issue markers (the whole-city designer reports warnings in its state JSON)";
                     break;
-                }
                 case "point":
                     pivot = P3(Pt(c["at"], b, (bool?)c["abs"] ?? false));
                     radius = 20f;
@@ -139,6 +133,10 @@ namespace Placemaker.Game.Suite
                 case "overview":
                     pivot = new float3((_fixture.Layout.LineX(0) + _fixture.Layout.LineX(_fixture.Layout.NX)) * 0.5f, _fixture.Layout.Base, (_fixture.Layout.LineZ(0) + _fixture.Layout.LineZ(_fixture.Layout.NZ)) * 0.5f);
                     radius = 600f;
+                    break;
+                case "wholemap":
+                    pivot = new float3((_fixture.Layout.LineX(0) + _fixture.Layout.LineX(_fixture.Layout.NX)) * 0.5f, _fixture.Layout.Base, (_fixture.Layout.LineZ(0) + _fixture.Layout.LineZ(_fixture.Layout.NZ)) * 0.5f);
+                    radius = 4200f;
                     break;
                 default:
                     err = $"unknown camera target '{target}' (block, area, build, entrance, issue, point, overview)";
@@ -279,8 +277,8 @@ namespace Placemaker.Game.Suite
         {
             switch ((target ?? "").ToLowerInvariant())
             {
-                case "entrance": return st.Markers.Count > 0 ? st.Markers.Count : _tool.SuiteMarkers().Count;
-                case "issue": return (_tool.Plan?.Issues.Concat(_tool.Plan.Layers.SelectMany(l => l.Issues)) ?? Enumerable.Empty<PlanIssue>()).Count(x => x.At.HasValue);
+                case "entrance": return st.Markers.Count;
+                case "issue": return 0;
             }
             return 0;
         }
@@ -335,7 +333,7 @@ namespace Placemaker.Game.Suite
             }
             catch (Exception) { s.Fade = -1; }
             s.Temps = TempCount();
-            s.Ghost = _tool != null && _tool.GhostPending;
+            s.Ghost = false;
             return s;
         }
 
@@ -391,8 +389,7 @@ namespace Placemaker.Game.Suite
             }
             string mode = ((string)step["shotMode"] ?? (string)step["mode"] ?? "").ToLowerInvariant();
             if (mode == "grab") mode = "overlay";
-            if (mode != "render" && mode != "overlay" && mode != "ui") mode = _tool.IsActive && _tool.Stage != ToolStage.Manage ? "overlay" : "render";
-            if (mode != "ui") PlacemakerToolSystem.SuiteCursorAway();   // the person moved the mouse off the map to look
+            if (mode != "render" && mode != "overlay" && mode != "ui") mode = Placemaker.Game.Services.City?.ViewOpen == true ? "overlay" : "render";
             bool labels = (bool?)step["labels"] ?? false;
             if (labels) SuiteCapture.Labels(true);
             // zones: the game's zone grid is drawn only while the active tool asks for it; the runner's own tool does, for this picture
@@ -509,10 +506,8 @@ namespace Placemaker.Game.Suite
             {
                 var ft = FixtureTool;
                 ft.ShowZones = false;
-                bool wasOurs = toolBefore == _tool;
-                ft.Tools.activeTool = wasOurs || toolBefore == null ? ft.DefaultTool : toolBefore;
+                ft.Tools.activeTool = toolBefore ?? ft.DefaultTool;
                 yield return Frames(5);
-                if (wasOurs) yield return OpenTool();
             }
             string rel = err == null ? "shots/" + file : "ERROR " + err;
             rec["shot"] = rel;

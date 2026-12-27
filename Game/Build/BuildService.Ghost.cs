@@ -304,7 +304,7 @@ namespace Placemaker.Game.Build
             foreach (var d in _ownDefinitions)
                 if (EntityManager.Exists(d) && !EntityManager.HasComponent<Deleted>(d)) EntityManager.AddComponent<Deleted>(d);
             _ownDefinitions.Clear();
-            if (_toolSystem.activeTool is Placemaker.Game.Tool.PlacemakerToolSystem && !_definitionQuery.IsEmptyIgnoreFilter)
+            if (!_definitionQuery.IsEmptyIgnoreFilter)
                 EntityManager.AddComponent<Deleted>(_definitionQuery);
         }
 

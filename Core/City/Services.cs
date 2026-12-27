@@ -85,21 +85,10 @@ namespace Placemaker.Core.City
         public bool InRange = true;
     }
 
-    /// <summary>A reserved block handed to an existing recipe (composed and built by the game layer).</summary>
-    public sealed class CityAmenityBlock
-    {
-        public int Block, Row, Col, Chunk;
-        public string RecipeId = "";
-        public float2 Min, Max;
-        /// <summary>Block interior rectangle (CCW, terrain heights): the area the recipe composes in.</summary>
-        public float3[] Ring;
-    }
-
     public sealed class CityServices
     {
         public List<CityServiceBuilding> Buildings = new List<CityServiceBuilding>();
         public List<CityServiceLine> Lines = new List<CityServiceLine>();
-        public List<CityAmenityBlock> Amenities = new List<CityAmenityBlock>();
         public float Residents, Jobs;
         public int Unmet;
         public string Note = "";
@@ -148,7 +137,6 @@ namespace Placemaker.Core.City
             var site = layout.Site;
             u.Buildings.Clear();
             u.Lines.Clear();
-            u.Amenities.Clear();
             u.Unmet = 0;
             u.Note = "";
 
@@ -230,7 +218,7 @@ namespace Placemaker.Core.City
             foreach (var q in layout.LandUse.Quads)
             {
                 if (q.Cells <= 0 || q.Block < 0 || q.Block >= blocks.Count) continue;
-                var (qr, qj) = Utilities.PerCell(q.Kind);
+                var (qr, qj) = CityZones.PerCell(q.Element, q.ZoneId);
                 float w = q.Cells;
                 blockRes[q.Block] += w * qr;
                 blockJobs[q.Block] += w * qj;
@@ -247,24 +235,20 @@ namespace Placemaker.Core.City
             u.Jobs = totalJobs;
 
             // reserved blocks (shared with Utilities, so keep their buildings as occupied rects)
-            var roadBlocked = External.BlockedBlocksByNonGridRoads(layout);
-            var blockRoads = External.RoadsNearBlocks(layout);
+            var roadBlocked = CityObstacles.BlockedBlocksByNonGridRoads(layout);
+            var blockRoads = CityObstacles.RoadsNearBlocks(layout);
             var reserved = new List<CityBlock>();
-            var claimed = layout.External?.ClaimedBlocks;
             foreach (var b in blocks)
-                if (layout.LandUse.BlockClass[b.Index] == CityLandClass.Reserved && (claimed == null || !claimed.Contains(b.Index))
+                if (layout.LandUse.IsReserved(b.Index)
                     && (b.Index >= roadBlocked.Length || !roadBlocked[b.Index])) reserved.Add(b);
             var placed = new List<(float2 Min, float2 Max)>();
             foreach (var ub in layout.Utilities.Buildings)
                 if (ub.Min.x <= ub.Max.x && ub.Min.y <= ub.Max.y) placed.Add((ub.Min, ub.Max));
-            foreach (var eb in layout.External?.Buildings ?? new List<CityExternalBuilding>())
-                if (eb.Min.x <= eb.Max.x && eb.Min.y <= eb.Max.y) placed.Add((eb.Min, eb.Max));
             float margin = settings.UtilityMargin;
             bool Overlaps(float rx0, float rz0, float rx1, float rz1)
             {
                 foreach (var pl in placed)
                     if (rx0 < pl.Max.x + margin && rx1 > pl.Min.x - margin && rz0 < pl.Max.y + margin && rz1 > pl.Min.y - margin) return true;
-                if (layout.External != null && layout.External.Blocked(new float2(rx0, rz0), new float2(rx1, rz1), margin)) return true;
                 return false;
             }
 
@@ -359,7 +343,7 @@ namespace Placemaker.Core.City
                             if (rx0 < ix0 + 0.02f || rx1 > ix1 - 0.02f || rz0 < iz0 + 0.02f || rz1 > iz1 - 0.02f) continue;
                             if (Overlaps(rx0, rz0, rx1, rz1)) continue;
                             if (b.Index >= 0 && b.Index < blockRoads.Length
-                                && External.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
+                                && CityObstacles.OverlapsRoad(blockRoads[b.Index], new float2(rx0, rz0), new float2(rx1, rz1), 0.15f)) continue;
                             float hmin = float.MaxValue, hmax = float.MinValue;
                             for (int sz = 0; sz <= 2; sz++)
                                 for (int sx = 0; sx <= 2; sx++)
@@ -406,9 +390,10 @@ namespace Placemaker.Core.City
             //    Every demand block is covered by a facility of its own service region within the prefab range
             //    (distance-free services use ServiceFallbackRange); capacity is topped up near overloaded blocks.
             var specs = settings.Services ?? CityServiceSpec.Defaults();
+            var design = settings.Design ?? new CityDesign();
             var order = new List<int>();
             for (int k = 0; k < specs.Length; k++)
-                if (specs[k] != null && settings.EnableServices && (settings.EnableParks || specs[k].Kind != CityServiceKind.Park)) order.Add(k);
+                if (specs[k] != null) order.Add(k);
             order.Sort((a, b) =>
             {
                 long areaA = (long)specs[a].LotX * specs[a].LotY, areaB = (long)specs[b].LotX * specs[b].LotY;
@@ -430,11 +415,18 @@ namespace Placemaker.Core.City
                 int si = order[oi];
                 var spec = specs[si];
                 var line = lines[si];
-                if (spec.Capacity <= 0) continue;
+                float scale = spec.Kind == CityServiceKind.Park ? design.ServiceScale(CityElementIds.Parks)
+                    : spec.Kind == CityServiceKind.Fire ? design.ServiceScale(CityElementIds.Fire)
+                    : spec.Kind == CityServiceKind.Police ? design.ServiceScale(CityElementIds.Police)
+                    : spec.Kind == CityServiceKind.Health ? design.ServiceScale(CityElementIds.Healthcare)
+                    : spec.Kind == CityServiceKind.Education ? design.ServiceScale(CityElementIds.Education)
+                    : spec.Kind == CityServiceKind.Garbage ? design.ServiceScale(CityElementIds.Garbage)
+                    : spec.Kind == CityServiceKind.Deathcare ? design.ServiceScale(CityElementIds.Deathcare) : 0f;
+                if (spec.Capacity <= 0 || scale <= 0f) continue;
                 float totalDemand = 0f;
                 for (int k = 0; k < blocks.Count; k++)
                 {
-                    demand[k] = blockComp[k] >= 0 ? DemandOf(spec, blockRes[k], blockJobs[k]) : 0f;
+                    demand[k] = blockComp[k] >= 0 ? DemandOf(spec, blockRes[k], blockJobs[k]) * scale : 0f;
                     totalDemand += demand[k];
                     cover[k] = -1;
                     failed[k] = false;
@@ -586,84 +578,15 @@ namespace Placemaker.Core.City
             }
             u.Unmet = unmet;
 
-            // ── amenity blocks: reserved blocks left free, up to AmenitiesPerChunk per chunk ──
-            var usedBlocks = new HashSet<int>();
-            foreach (var ub in layout.Utilities.Buildings) if (ub.Block >= 0) usedBlocks.Add(ub.Block);
-            foreach (var sb in u.Buildings) if (sb.Block >= 0) usedBlocks.Add(sb.Block);
-            var recipes = settings.AmenityRecipes ?? new string[0];
-            int perChunk = settings.EnableParks ? math.max(0, settings.AmenitiesPerChunk) : 0;
-            int seedOffset = recipes.Length > 0 ? (int)(settings.Seed % (uint)recipes.Length) : 0;
-            int amenityCount = 0;
-            if (perChunk > 0 && recipes.Length > 0 && layout.Chunks.Count > 0)
-            {
-                float2 scopeCentre = layout.Scope.Kind == CityScopeKind.WholeMap ? new float2(0f) : layout.Scope.Center;
-                var freeByChunk = new List<CityBlock>[layout.Chunks.Count];
-                foreach (var b in reserved)
-                {
-                    if (usedBlocks.Contains(b.Index) || (claimed != null && claimed.Contains(b.Index)) || b.Chunk < 0 || b.Chunk >= freeByChunk.Length) continue;
-                    if (freeByChunk[b.Chunk] == null) freeByChunk[b.Chunk] = new List<CityBlock>();
-                    freeByChunk[b.Chunk].Add(b);
-                }
-                for (int ci = 0; ci < layout.Chunks.Count; ci++)
-                {
-                    var free = freeByChunk[ci];
-                    if (free == null || free.Count == 0) continue;
-                    // nearest to the scope centre first (parks & squares in the middle), then row-major
-                    free.Sort((a, b) =>
-                    {
-                        float da = math.distance(a.Center, scopeCentre), db = math.distance(b.Center, scopeCentre);
-                        if (math.abs(da - db) > 0.5f) return da.CompareTo(db);
-                        int ka = a.Row * n1 + a.Col, kb = b.Row * n1 + b.Col;
-                        return ka.CompareTo(kb);
-                    });
-                    int taken = 0;
-                    foreach (var b in free)
-                    {
-                        if (taken >= perChunk) break;
-                        float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
-                        int cL = b.Col < n ? vChunk[b.Col * n + b.Row] : -1;
-                        int cR = vChunk[(b.Col + 1) * n + b.Row];
-                        int cB = hChunk[b.Row * n + b.Col];
-                        int cT = hChunk[(b.Row + 1) * n + b.Col];
-                        float hwL = cL >= 0 ? settings.WidthOf(settings.LineClass(b.Col)) * 0.5f : 0.5f;
-                        float hwR = cR >= 0 ? settings.WidthOf(settings.LineClass(b.Col + 1)) * 0.5f : 0.5f;
-                        float hwB = cB >= 0 ? settings.WidthOf(settings.LineClass(b.Row)) * 0.5f : 0.5f;
-                        float hwT = cT >= 0 ? settings.WidthOf(settings.LineClass(b.Row + 1)) * 0.5f : 0.5f;
-                        float ix0 = x0 + hwL, ix1 = x1 - hwR, iz0 = z0 + hwB, iz1 = z1 - hwT;
-                        float iw = ix1 - ix0, id = iz1 - iz0;
-                        if (iw < 24f || id < 24f) continue;
-                        if (site.WaterAt(new float2((ix0 + ix1) * 0.5f, (iz0 + iz1) * 0.5f)) > settings.WaterDepth) continue;
-                        var ring = new[]
-                        {
-                            new float3(ix0, site.HeightAt(new float2(ix0, iz0)), iz0),
-                            new float3(ix1, site.HeightAt(new float2(ix1, iz0)), iz0),
-                            new float3(ix1, site.HeightAt(new float2(ix1, iz1)), iz1),
-                            new float3(ix0, site.HeightAt(new float2(ix0, iz1)), iz1),
-                        };
-                        u.Amenities.Add(new CityAmenityBlock
-                        {
-                            Block = b.Index, Row = b.Row, Col = b.Col, Chunk = ci,
-                            RecipeId = recipes[(amenityCount + seedOffset) % recipes.Length],
-                            Min = new float2(ix0, iz0), Max = new float2(ix1, iz1), Ring = ring,
-                        });
-                        amenityCount++;
-                        taken++;
-                    }
-                }
-            }
-
-            // ── layout stats & log note ──
             var st = layout.Stats;
             st.ServiceFire = fire; st.ServicePolice = police; st.ServiceHealth = health; st.ServiceEducation = education;
             st.ServiceGarbage = garbage; st.ServiceDeathcare = deathcare; st.ServicePark = park;
             st.ServiceUnmet = unmet;
             st.ServiceResidents = (int)Math.Round(totalRes);
             st.ServiceJobs = (int)Math.Round(totalJobs);
-            st.AmenityBlocks = u.Amenities.Count;
-            string lines0 = !settings.EnableServices ? "city services off"
-                : parts.Count > 0 ? string.Join("; ", parts) : "no demand";
-            if (!settings.EnableParks) lines0 += "; parks off";
-            st.ServiceNote = $"residents {totalRes:F0}, jobs {totalJobs:F0} — {lines0}; amenities {u.Amenities.Count} block(s)";
+            st.AmenityBlocks = 0;
+            string lines0 = parts.Count > 0 ? string.Join("; ", parts) : "no demand";
+            st.ServiceNote = $"residents {totalRes:F0}, jobs {totalJobs:F0} — {lines0}";
             u.Note = st.ServiceNote;
             return u;
         }

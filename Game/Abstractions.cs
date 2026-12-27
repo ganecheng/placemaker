@@ -124,34 +124,44 @@ namespace Placemaker.Game
         int ResolveAutomatic(ComposedPlan plan);
     }
 
-    // ───────────────────────── City mode (V2) ─────────────────────────
+    // ───────────────────────── City designer (design → preview → build) ─────────────────────────
 
     /// <summary>
-    /// City mode service (implemented by Game.City.CityDirectorSystem): the panel asks whether the city page
-    /// keeps the panel open, reads the state JSON and drives planning / building through these calls.
+    /// Whole-city designer service (implemented by Game.City.CityDirectorSystem): the panel reads the
+    /// state JSON and drives the three steps (design templates, preview planning, element-by-element build).
     /// </summary>
     public interface ICityService
     {
-        /// <summary>True while the player is on the city page (setup / planning / plan review / build / summary).</summary>
         bool ViewOpen { get; }
-        /// <summary>True while a city build job is running (blocks other tools from taking the slot).</summary>
+        /// <summary>True while the build job is running (design edits are refused).</summary>
         bool Busy { get; }
-        /// <summary>True while the planner is running on the worker thread.</summary>
+        /// <summary>True while the whole-map preview is being captured / planned.</summary>
         bool Planning { get; }
-        /// <summary>Bumped whenever the JSON state may have changed (events; elapsed time is throttled by the UI).</summary>
+        /// <summary>Bumped whenever the JSON state may have changed.</summary>
         int Version { get; }
         string StateJson();
         void SetView(bool open);
-        /// <summary>Scope selection (tile / region / whole map). Clears a reviewed plan when it changes.</summary>
-        void SetScope(CityScopeKind kind);
-        /// <summary>Start planning the selected scope; latest request wins.</summary>
+
+        void SelectTemplate(string id);
+        /// <summary>Patch the current design JSON (element weights / levels / seed / border margin).</summary>
+        void SetDesign(string json);
+        bool SaveTemplate(string name);
+        bool DeleteTemplate(string id);
+
+        /// <summary>Preview step: plan the whole map for the current design.</summary>
         void StartPlanning();
         void CancelPlanning();
-        /// <summary>Planned road layout shown on the map while reviewing (null otherwise).</summary>
-        CityLayout PreviewLayout { get; }
-        int PreviewVersion { get; }
+
+        /// <summary>Build step: add every planned game element in order while paused in sandbox.</summary>
         bool StartJob();
         void CancelJob();
+
+        /// <summary>Back to the design step (stops planning/build, clears the preview).</summary>
+        void EnterDesign();
+
+        /// <summary>Planned whole-map layout drawn by the overlay in preview/build (null otherwise).</summary>
+        CityLayout PreviewLayout { get; }
+        int PreviewVersion { get; }
     }
 
     // ───────────────────────── Service locator ─────────────────────────

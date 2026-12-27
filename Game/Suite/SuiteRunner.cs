@@ -25,8 +25,8 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Placemaker.Core;
 using Placemaker.Core.Suite;
-using Placemaker.Core.Tool;
-using Placemaker.Game.Tool;
+using Placemaker.Core.Common;
+using Placemaker.Game.UI;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -75,7 +75,6 @@ namespace Placemaker.Game.Suite
             line.IndexOf("ModsSettings", StringComparison.OrdinalIgnoreCase) >= 0 && line.IndexOf("C2VM", StringComparison.OrdinalIgnoreCase) >= 0;
 
         private World _world;
-        private PlacemakerToolSystem _tool;
         private SuiteFixture _fixture;
         private SuiteLookup _lookup;
 
@@ -386,8 +385,6 @@ namespace Placemaker.Game.Suite
             catch (Exception e) { Say("mod list: " + e.Message); }
             yield return Frames(10);
             _world = World.DefaultGameObjectInjectionWorld;
-            _tool = _world.GetExistingSystemManaged<PlacemakerToolSystem>();
-            if (_tool == null) throw new Exception("PlacemakerToolSystem missing");
             _look = new SuiteLook(_world, _cfg);
             _summary["look"] = _look.Record;
             yield return _look.Window(Say);
@@ -409,7 +406,6 @@ namespace Placemaker.Game.Suite
             }
 
             _phase = "fixture";
-            PlacemakerToolSystem.SuiteInputOnly = true;   // from here the tool hears only the suite's scripted mouse and keys
             int nx = _cfg.nx, nz = _cfg.nz;
             if (scenarios != null && nx == 0) nx = GridFor(scenarios, set, nz);
             _fixture = new SuiteFixture(_world, nx, nz) { Spacing = _cfg.spacing ?? "checker" };
@@ -489,7 +485,6 @@ namespace Placemaker.Game.Suite
             float span = math.max(math.abs(L.LineX(L.NX) - L.LineX(0)), math.abs(L.LineZ(L.NZ) - L.LineZ(0)));
             var rec = new JObject();
             yield return Guard(CameraTo(pivot, 25f, 45f, math.max(400f, span * 0.9f), rec, null), e => Say("playground camera: " + e.Message));
-            PlacemakerToolSystem.SuiteInputOnly = false;   // the user's mouse and keys work again
             try { _world.GetOrCreateSystemManaged<SimulationSystem>().selectedSpeed = 1f; } catch (Exception e) { Say("playground speed: " + e.Message); }
             _summary["playground"] = rec;
             Say("playground ready: the grid is framed, the controls are yours; the suite does nothing more");
@@ -623,7 +618,7 @@ namespace Placemaker.Game.Suite
         /// <summary>Placemaker's settings for the run: its defaults (unless -UserModSettings), the set's pins, all recorded.</summary>
         private void PinSettings(ScenarioSet set)
         {
-            var s = ToolRegistration.Settings;
+            var s = UiRegistration.Settings;
             if (s == null) { _summary["placemakerSettings"] = "unavailable"; return; }
             var user = new JObject();
             var props = s.GetType().GetProperties().Where(p => p.CanRead && p.CanWrite && (p.PropertyType.IsPrimitive || p.PropertyType.IsEnum || p.PropertyType == typeof(string))).ToList();
@@ -653,7 +648,6 @@ namespace Placemaker.Game.Suite
                 catch (Exception) { }
             }
             _summary["placemakerSettings"] = new JObject { ["source"] = _cfg.userModSettings ? "the user's" : "Placemaker defaults (pinned)", ["effective"] = eff, ["differsFromUser"] = differs };
-            _tool.ReloadRecipes();
         }
 
         // ───────────── fixture ─────────────
@@ -1512,142 +1506,49 @@ namespace Placemaker.Game.Suite
         private List<Scenario> Expand(ScenarioSet set)
         {
             var r = new List<Scenario>();
-            var catalog = new JArray();
-            var shelf = Placemaker.Game.Recipes.RecipeStore.EnsureShelf();
-            foreach (var g in GeneratorRegistry.All)
-            {
-                if (GeneratorRegistry.IsHidden(g)) continue;
-                var grp = GeneratorGroups.Of(g);
-                if (string.IsNullOrEmpty(grp)) continue;
-                var options = new JArray();
-                try
-                {
-                    foreach (var c in g.Controls ?? new List<ControlSchema>())
-                    {
-                        var o = new JObject { ["id"] = c.Id, ["kind"] = c.Kind.ToString() };
-                        if (c.Kind == ControlKind.Slider) { o["min"] = c.Min; o["max"] = c.Max; o["step"] = c.Step; if (!string.IsNullOrEmpty(c.Unit)) o["unit"] = c.Unit; }
-                        if (c.Options != null && c.Options.Count > 0) o["options"] = new JArray(c.Options.Select(x => x.Value));
-                        if (c.Default != null) { try { o["default"] = JToken.FromObject(c.Default); } catch (Exception) { } }
-                        options.Add(o);
-                    }
-                }
-                catch (Exception) { }
-                // (core) The central shelf (Recipes/shelf/*.json): the type's Make-row category, and what the picker hides. Hidden types
-                // and styles can still be built here by id; "expand" (types, presets) leaves them out.
-                var entry = new JObject { ["layer"] = g.Id, ["group"] = grp, ["category"] = shelf.CategoryOf(g.Id, grp), ["presets"] = new JArray(PresetIds(g)), ["options"] = options };
-                if (shelf.IsTypeShelved(g.Id, grp)) entry["shelved"] = true;
-                var hiddenStyles = PresetIds(g).Where(p => shelf.IsStyleShelved(g.Id, grp, p)).ToList();
-                if (hiddenStyles.Count > 0) entry["shelvedStyles"] = new JArray(hiddenStyles);
-                catalog.Add(entry);
-            }
-            _summary["catalogFile"] = "catalog.json";
-            var categories = new JArray();
-            foreach (var c in shelf.Categories)
-            {
-                var co = new JObject { ["id"] = c.Id, ["name"] = c.Name, ["order"] = c.Order, ["groups"] = new JArray(c.Groups) };
-                if (c.Hidden) co["hidden"] = true;
-                if (c.Types.Count > 0) co["types"] = new JArray(c.Types);
-                categories.Add(co);
-            }
-            try { File.WriteAllText(Path.Combine(_out, "catalog.json"), new JObject { ["generatedBy"] = "the in-game suite from GeneratorRegistry", ["assembly"] = AssemblyVersion(), ["categories"] = categories, ["types"] = catalog }.ToString(Formatting.Indented)); } catch (Exception) { }
             foreach (var spec in set.scenarios)
             {
                 string landError = null;
-                Scenario Make(string id, string layer, string preset) => new Scenario
+                string sid = spec.id ?? ("script" + (r.Count + 1));
+                while (r.Any(x => x.Id == sid)) sid += "+";
+                r.Add(new Scenario
                 {
-                    Id = id, Layer = layer ?? "", Preset = preset ?? "", Site = spec.site ?? "any", BlockId = spec.block, Streets = spec.streets, SiteFallback = spec.siteFallback,
-                    Draw = spec.draw, Values = spec.values ?? new List<ValueOverride>(), Seed = spec.seed, Note = spec.note ?? "", Steps = spec.steps, On = spec.on,
-                    Pace = spec.pace, BuildWhen = spec.buildWhen, PreviewMode = spec.previewMode,
-                    // every scenario with land gets its own plot
-                    Plot = spec.land != null ? SuiteLand.Parse(spec.land, out landError) : null, LandError = landError,
-                };
-                if (spec.steps != null && string.IsNullOrEmpty(spec.expand))
-                {
-                    string sid = spec.id ?? ("script" + (r.Count + 1));
-                    while (r.Any(x => x.Id == sid) || _byId.ContainsKey(sid)) sid += "+";
-                    r.Add(Make(sid, spec.layer, spec.preset));
-                    continue;
-                }
-                var items = new List<(string Layer, string Preset)>();
-                switch ((spec.expand ?? "").ToLowerInvariant())
-                {
-                    case "presets":
-                        // limit: the first N styles of EACH type
-                        foreach (var g in Generators(spec))
-                        {
-                            var grpOf = GeneratorGroups.Of(g);
-                            var ids = PresetIds(g).Where(p => (spec.skip == null || !spec.skip.Contains(p)) && !shelf.IsStyleShelved(g.Id, grpOf, p)).ToList();
-                            if (spec.limit > 0) ids = ids.Take(spec.limit).ToList();
-                            foreach (var p in ids) items.Add((g.Id, p));
-                        }
-                        break;
-                    case "types":
-                        foreach (var g in Generators(spec)) items.Add((g.Id, spec.preset ?? ""));
-                        break;
-                    default:
-                        items.Add((spec.layer, spec.preset ?? ""));
-                        break;
-                }
-                if (spec.limit > 0 && (spec.expand ?? "") != "presets" && items.Count > spec.limit) items = items.Take(spec.limit).ToList();
-                foreach (var (layer, preset) in items)
-                {
-                    if (string.IsNullOrEmpty(layer)) continue;
-                    string id = spec.id != null && items.Count == 1 ? spec.id : layer + "-" + (string.IsNullOrEmpty(preset) ? "default" : preset);
-                    if (spec.draw != null && spec.id == null) id += "-small";
-                    while (r.Any(x => x.Id == id) || _byId.ContainsKey(id)) id += "+";
-                    var sc = Make(id, layer, preset);
-                    if (spec.steps != null)
-                    {
-                        // a template: "type" without a layer takes the expanded type and preset
-                        sc.Steps = spec.steps.Select(x => (JObject)x.DeepClone()).ToList();
-                        foreach (var st in sc.Steps.Where(x => (string)x["do"] == "type" && x["layer"] == null)) { st["layer"] = layer; if (st["preset"] == null) st["preset"] = preset; }
-                    }
-                    r.Add(sc);
-                }
+                    Id = sid,
+                    Layer = spec.layer ?? "",
+                    Preset = spec.preset ?? "",
+                    Site = spec.site ?? "any",
+                    BlockId = spec.block,
+                    Streets = spec.streets,
+                    SiteFallback = spec.siteFallback,
+                    Draw = spec.draw,
+                    Values = spec.values ?? new List<ValueOverride>(),
+                    Seed = spec.seed,
+                    Note = spec.note ?? "",
+                    Steps = spec.steps,
+                    On = spec.on,
+                    Pace = spec.pace,
+                    BuildWhen = spec.buildWhen,
+                    PreviewMode = spec.previewMode,
+                    Plot = spec.land != null ? SuiteLand.Parse(spec.land, out landError) : null,
+                    LandError = landError,
+                });
             }
+            _summary["catalogFile"] = "n/a (whole-city designer: no layer catalog)";
             return r;
         }
-
-        private static IEnumerable<IAreaGenerator> Generators(ScenarioSpec spec)
-        {
-            foreach (var g in GeneratorRegistry.All)
-            {
-                if (GeneratorRegistry.IsHidden(g)) continue;
-                var grp = GeneratorGroups.Of(g);
-                if (!string.IsNullOrEmpty(spec.layer)) { if (g.Id == spec.layer) yield return g; continue; }
-                if (!string.IsNullOrEmpty(spec.group)) { if (grp == spec.group) yield return g; continue; }   // a group named on purpose: hidden types too
-                if (!string.IsNullOrEmpty(grp) && !Placemaker.Core.Tool.Shelf.Current.IsTypeShelved(g.Id, grp)) yield return g;   // "types": every type offered in the Make row (the shelf's hidden ones left out)
-            }
-        }
-
-        private static List<string> PresetIds(IAreaGenerator g)
-        {
-            var r = new List<string>();
-            try { if (g.Presets != null) foreach (var p in g.Presets) if (p != null && !string.IsNullOrEmpty(p.Id) && !r.Contains(p.Id)) r.Add(p.Id); }
-            catch (Exception) { }
-            return r;
-        }
-
-        // ───────────── the tool ─────────────
 
         private IEnumerator OpenTool()
         {
-            if (!_tool.IsActive) _tool.Toggle();
-            yield return Until(() => _tool.IsActive, 10f, "tool open");
+            CityDir.SetView(true);
+            yield return Until(() => CityDir.ViewOpen, 10f, "panel open");
             yield return Frames(3);
         }
 
         private IEnumerator CloseTool()
         {
-            if (_tool.IsActive) _tool.Close();
-            yield return Until(() => !_tool.IsActive, 5f, "tool closed");
-            if (_tool.IsActive) _tool.Close();
+            CityDir.SetView(false);
+            yield return Until(() => !CityDir.ViewOpen, 5f, "panel closed");
             yield return Frames(5);
-        }
-
-        private static string LayerAliasesCanonical(string layer)
-        {
-            try { return Placemaker.Core.Layers.Common.LayerAliases.Canonical(layer); } catch (Exception) { return layer; }
         }
     }
 }
