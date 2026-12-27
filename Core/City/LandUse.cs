@@ -253,23 +253,23 @@ namespace Placemaker.Core.City
             lu.MaxDist = 1f;
 
             // 2. reserve blocks for services & utilities, then assign the remaining blocks to land uses.
-            // Every town (or the whole scope without towns) keeps at least two usable reserved blocks:
-            // a reserved block only has one or two road-front sides, so all seven services + the utilities
-            // of one town need more frontage than a single block provides, and every town must lie within
-            // the smallest service range of one of its reserved blocks.
+            // Every connected road component keeps reserved blocks proportional to its blocks and at least two
+            // usable ones: a reserved block only has one or two road-front sides, so all seven services + the
+            // utilities of a component need more frontage than a single block provides, and every part of the
+            // component must lie within the smallest service range of one of its reserved blocks.
             int reserveMod = math.max(2, settings.ReserveMod);
             var reserved = new bool[blocks.Count];
             var element = new string[blocks.Count];
             var available = new List<int>(blocks.Count);
             var roadBlocked = CityObstacles.BlockedBlocksByNonGridRoads(layout);
-            var townGroups = new Dictionary<int, List<int>>();
+            var componentGroups = new Dictionary<int, List<int>>();
             for (int k = 0; k < blocks.Count; k++)
             {
-                int key = townsMode ? townOf[k] : 0;
-                if (!townGroups.TryGetValue(key, out var list)) townGroups[key] = list = new List<int>();
+                int key = blocks[k].Component >= 0 ? blocks[k].Component : 0;
+                if (!componentGroups.TryGetValue(key, out var list)) componentGroups[key] = list = new List<int>();
                 list.Add(k);
             }
-            foreach (var kv in townGroups)
+            foreach (var kv in componentGroups)
             {
                 var group = kv.Value;
                 var candidates = new List<int>(group.Count);

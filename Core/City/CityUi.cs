@@ -136,7 +136,7 @@ namespace Placemaker.Core.City
                 .Set("gates", st.Gates)
                 .Set("gatesAttached", st.GatesAttached)
                 .Set("connected", st.Connected)
-                .Set("towns", st.Towns)
+                .Set("components", st.ComponentCount)
                 .Set("tunnels", st.Tunnels)
                 .Set("tunnelUnmet", st.TunnelUnmet)
                 .Set("tunnelLengthM", Round(st.TunnelLengthM, 0))
@@ -213,7 +213,7 @@ namespace Placemaker.Core.City
             if ((u?.PowerMissing ?? 0) > 0) warnings.Add(JsonValue.Obj().Set("id", "power").Set("value", u.PowerMissing));
             if (st.TunnelUnmet > 0) warnings.Add(JsonValue.Obj().Set("id", "tunnels").Set("value", st.TunnelUnmet));
             if (st.ValidationOverlaps > 0) warnings.Add(JsonValue.Obj().Set("id", "overlaps").Set("value", st.ValidationOverlaps));
-            if (!st.Connected && st.Gates > 0) warnings.Add(JsonValue.Obj().Set("id", "disconnected").Set("value", Math.Max(1, st.Gates - st.GatesAttached)));
+            if (st.Gates > st.GatesAttached) warnings.Add(JsonValue.Obj().Set("id", "disconnected").Set("value", st.Gates - st.GatesAttached));
 
             return JsonValue.Obj()
                 .Set("seconds", Round(seconds, 2))

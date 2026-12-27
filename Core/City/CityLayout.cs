@@ -74,6 +74,8 @@ namespace Placemaker.Core.City
         public float2 Size;
         public float2[] Ring = Array.Empty<float2>();
         public int Chunk;
+        /// <summary>Connected road component this block belongs to (utilities and services are planned per component).</summary>
+        public int Component = -1;
     }
 
     public sealed class CityChunkInfo
@@ -141,8 +143,8 @@ namespace Placemaker.Core.City
         public int ServiceResidents, ServiceJobs;
         public int AmenityBlocks;
         public string ServiceNote = "";
-        // V6: multi-centre towns, stitching roads between road-network components, cells outside every town.
-        public int Towns, Connectors, ComponentsKept, SkippedRural;
+        // V6: multi-centre town squares, stitching roads between road-network components, cells outside every town.
+        public int Towns, Connectors, ComponentsKept, SkippedRural, ComponentCount;
         public int ValidationOverlaps, ValidationInvalidShapes;
         public string ValidationNote = "";
         // V9: underpasses (tunnel profiles) where roads cross the highway corridor.
@@ -240,6 +242,8 @@ namespace Placemaker.Core.City
         /// <summary>Stitch straight collector roads between non-highway road components up to this distance (0 = never).</summary>
         public float ConnectorMaxM = 1600f;
         public int ConnectorMax = 48;
+        /// <summary>Non-highway road components shorter than this are treated as tiny fragments and dropped.</summary>
+        public float MinComponentLengthM = 600f;
         /// <summary>(V9) After the straight connectors: route up to this many longer collector connectors (A* on dry land
         /// around water / existing structures) joining the remaining significant grid components, since the highway
         /// no longer links the grid at grade (0 = never).</summary>
@@ -389,6 +393,8 @@ namespace Placemaker.Core.City
             public CityTunnelPiece[] TunnelProfile;
             public bool TunnelUnmet;
             public string TunnelWhy;
+            /// <summary>Shoreline access road / leg: this component can host a surface pump or sewage outlet.</summary>
+            public bool ShoreAccess;
         }
 
         private sealed class ChainSeg
@@ -427,7 +433,7 @@ namespace Placemaker.Core.City
             }
         }
 
-        private sealed class CompInfo { public double Length; public double NonHighwayLen; public double HighwayLen; public int GateEnds; public int Anchors; public int Links; public HashSet<long> Gates = new HashSet<long>(); }
+        private sealed class CompInfo { public double Length; public double NonHighwayLen; public double HighwayLen; public int GateEnds; public int Anchors; public int Links; public bool Shore; public HashSet<long> Gates = new HashSet<long>(); }
 
         // ───────────────────────── plan ─────────────────────────
 
@@ -508,11 +514,10 @@ namespace Placemaker.Core.City
                     nodeOk[j * n1 + i] = NodePassable(gMin + new float2(i * S2.x, j * S2.y), widest);
                 }
 
-            // ── 1b. (V6) whole-map towns: a grid of town squares, each around the best passable centre of its
-            //        superblock slot; only town cells get local streets, blocks and zoning.
+            // ── 1b. (V6) whole-map district centres: a grid of core centres that bias land use
+            //        (offices/commercial/reserved blocks cluster around them). They no longer limit roads,
+            //        blocks or zoning: the whole connected buildable map is city. ──
             bool townsActive = scope.Kind == CityScopeKind.WholeMap && settings.TownGrid >= 2 && chunkCols >= 2;
-            var townOfCell = new int[n * n];
-            for (int k = 0; k < townOfCell.Length; k++) townOfCell[k] = -1;
             if (townsActive)
             {
                 int rs = math.clamp(settings.TownSatelliteRadius, 1, chunkCells / 2);
@@ -598,7 +603,7 @@ namespace Placemaker.Core.City
                     }
                     int mainSlotRow = picked[mainI].SlotRow, mainSlotCol = picked[mainI].SlotCol;
                     picked.Sort((a, b) => a.SlotRow != b.SlotRow ? a.SlotRow.CompareTo(b.SlotRow) : a.SlotCol.CompareTo(b.SlotCol));
-                    // layout.Towns with main flag; cells assigned by town centre (squares never overlap here)
+                    // district centres with a main flag; used for land-use centrality and reserved-block clustering only
                     for (int k = 0; k < picked.Count; k++)
                     {
                         var p = picked[k];
@@ -613,18 +618,6 @@ namespace Placemaker.Core.City
                         };
                         layout.Towns.Add(town);
                     }
-                    for (int k = 0; k < layout.Towns.Count; k++)
-                    {
-                        var t = layout.Towns[k];
-                        for (int dr = -t.Radius; dr <= t.Radius; dr++)
-                            for (int dc = -t.Radius; dc <= t.Radius; dc++)
-                            {
-                                int r = t.Row + dr, c = t.Col + dc;
-                                if (r < 0 || r >= n || c < 0 || c >= n) continue;
-                                int id = r * n + c;
-                                if (townOfCell[id] < 0) { townOfCell[id] = k; t.Cells++; }
-                            }
-                    }
                 }
                 stats.Towns = layout.Towns.Count;
             }
@@ -636,9 +629,6 @@ namespace Placemaker.Core.City
                 {
                     if (!nodeOk[j * n1 + i] || !nodeOk[(j + 1) * n1 + i]) continue;
                     var cl = ClassOf(i);
-                    // (V6) local streets exist only in and around the town squares (the backbone stays everywhere)
-                    if (townsActive && cl == CityRoadClass.Local
-                        && !(i > 0 && townOfCell[j * n + i - 1] >= 0) && !(i < n && townOfCell[j * n + i] >= 0)) continue;
                     float2 a = gMin + new float2(i * S2.x, j * S2.y), b = gMin + new float2(i * S2.x, (j + 1) * S2.y);
                     if (!EdgePassable(a, b, cl)) continue;
                     bases.Add(new BaseEdge { P0 = a, P1 = b, Class = cl, NodeA = j * n1 + i, NodeB = (j + 1) * n1 + i, BaseKind = 0, BaseI = i, BaseJ = j, Length = math.distance(a, b) });
@@ -649,8 +639,6 @@ namespace Placemaker.Core.City
                 {
                     if (!nodeOk[j * n1 + i] || !nodeOk[j * n1 + i + 1]) continue;
                     var cl = ClassOf(j);
-                    if (townsActive && cl == CityRoadClass.Local
-                        && !(j > 0 && townOfCell[(j - 1) * n + i] >= 0) && !(j < n && townOfCell[j * n + i] >= 0)) continue;
                     float2 a = gMin + new float2(i * S2.x, j * S2.y), b = gMin + new float2((i + 1) * S2.x, j * S2.y);
                     if (!EdgePassable(a, b, cl)) continue;
                     bases.Add(new BaseEdge { P0 = a, P1 = b, Class = cl, NodeA = j * n1 + i, NodeB = j * n1 + i + 1, BaseKind = 1, BaseI = i, BaseJ = j, Length = math.distance(a, b) });
@@ -1079,11 +1067,11 @@ namespace Placemaker.Core.City
                 stats.Connectors = connectors;
             }
 
-            // ── 4d. (V7) whole map: shoreline access ("outfall") roads. A town component has to reach water so a
-            //        surface water pump or a sewage outlet can be sited on one of its roads; on the coarse 197 m grid
-            //        few grid roads pass within the lot depth of a shoreline. For every non-highway component that
-            //        touches a town, walk short straight rays from its grid nodes to the nearest water and add a
-            //        local road from that node to the shore (dry side, shallow enough, no existing obstacle).
+            // ── 4d. (V7) whole map: shoreline access ("outfall") roads. Every street component must reach water
+            //        so a surface water pump or a sewage outlet can be sited on one of its roads; on the coarse
+            //        grid few grid roads pass within the lot depth of a shoreline. Walk short straight rays from
+            //        the component's grid nodes to the nearest water and add a local road from that node to the
+            //        shore (dry side, shallow enough, no existing obstacle).
             if (townsActive)
             {
                 var ufO = new UnionFind(nodes.Count);
@@ -1104,10 +1092,7 @@ namespace Placemaker.Core.City
                     }
                     if (e.NodeA >= 0 && compSeen[root].Add(e.NodeA)) list.Add(e.NodeA);
                     if (e.NodeB >= 0 && compSeen[root].Add(e.NodeB)) list.Add(e.NodeB);
-                    float2 mid = (e.A + e.B) * 0.5f;
-                    int col = math.clamp((int)math.floor((mid.x - gMin.x) / S2.x), 0, n - 1);
-                    int row = math.clamp((int)math.floor((mid.y - gMin.y) / S2.y), 0, n - 1);
-                    if (townOfCell[row * n + col] >= 0) townRoots.Add(root);
+                    townRoots.Add(root);
                 }
                 var dirs = new float2[16];
                 for (int d = 0; d < dirs.Length; d++)
@@ -1115,103 +1100,61 @@ namespace Placemaker.Core.City
                     float a = d * (math.PI * 2f / dirs.Length);
                     dirs[d] = new float2(math.cos(a), math.sin(a));
                 }
+                bool HitsSiteNet(float2 a, float2 b)
+                {
+                    foreach (var net in site.Nets)
+                    {
+                        float r = net.Width * 0.5f + 5f;
+                        if (Out.SegmentSegmentDistance(a, b, net.A.xz, net.B.xz) < r
+                            || Out.SegmentSegmentDistance(a, b, net.B.xz, net.C.xz) < r
+                            || Out.SegmentSegmentDistance(a, b, net.C.xz, net.D.xz) < r) return true;
+                    }
+                    return false;
+                }
+                bool ClearOfObstacles(float2 a, float2 b)
+                {
+                    float len = math.distance(a, b);
+                    int steps = math.max(1, (int)math.ceil(len / 6f));
+                    float r = settings.WidthOf(CityRoadClass.Local) * 0.5f + 0.75f;
+                    for (int k = 0; k <= steps; k++)
+                        if (site.Occupied(math.lerp(a, b, k / (float)steps), r)) return false;
+                    return true;
+                }
                 int outfalls = 0;
-                               foreach (int root in townRoots)
+                foreach (int root in townRoots)
                 {
                     var list = compNodes[root];
-                    float bestLen = float.MaxValue;
-                    int bestNode = -1;
-                    float2 bestEnd = float2.zero;
-                    float2 bestDir = float2.zero;
-                    int stride = math.max(1, list.Count / 200);
-                    for (int li = 0; li < list.Count; li += stride)
+                    var usedShore = new List<float2>();
+                    int made = 0;
+                    for (int attempt = 0; attempt < 4; attempt++)
                     {
-                        int node = list[li];
-                        float2 p0 = nodes[node];
-                        if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
-                        for (int d = 0; d < dirs.Length; d++)
+                        float bestLen = float.MaxValue;
+                        int bestNode = -1;
+                        float2 bestEnd = float2.zero;
+                        float2 bestDir = float2.zero;
+                        int stride = math.max(1, list.Count / 200);
+                        for (int li = 0; li < list.Count; li += stride)
                         {
-                            float2 prev = p0;
-                            bool hitWater = false;
-                            float2 shore = float2.zero;
-                            for (int k = 1; k <= 130; k++)
+                            int node = list[li];
+                            float2 p0 = nodes[node];
+                            if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
+                            if (attempt > 0)
                             {
-                                float2 p = p0 + dirs[d] * (k * 22f);
-                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
-                                float depth = site.WaterAt(p);
-                                if (depth > settings.WaterDepth)
-                                {
-                                    float2 a = prev, b = p;
-                                    for (int it = 0; it < 5; it++)
-                                    {
-                                        float2 m = (a + b) * 0.5f;
-                                        if (site.WaterAt(m) > 0.08f) b = m; else a = m;
-                                    }
-                                    shore = a;
-                                    hitWater = true;
-                                    break;
-                                }
-                                if (site.SlopeAt(p) > settings.MaxGrade * 2.5f || site.Occupied(p, 6f)) break;
-                                prev = p;
+                                bool near = false;
+                                foreach (var us in usedShore) if (math.distance(p0, us) < 220f) { near = true; break; }
+                                if (near) continue;
                             }
-                            if (!hitWater) continue;
-                            float len = math.distance(p0, shore);
-                            if (len < 8f || len >= bestLen) continue;
-                            bestLen = len;
-                            bestNode = node;
-                            bestEnd = shore;
-                            bestDir = dirs[d];
-                            break;
-                        }
-                        if (bestLen < 320f) break;
-                    }
-                    // fallback: no water within the short rays — find the nearest water sample on the whole map to
-                    // this component's bounding box and walk straight toward it (long access road, still dry-only)
-                    if (bestNode < 0 && list.Count > 0)
-                    {
-                        float2 cmn = new float2(float.MaxValue), cmx = new float2(float.MinValue);
-                        foreach (int node in list)
-                        {
-                            float2 np = nodes[node];
-                            if (np.x < gMin.x || np.y < gMin.y || np.x > gMax.x || np.y > gMax.y) continue;
-                            cmn = math.min(cmn, np);
-                            cmx = math.max(cmx, np);
-                        }
-                        float2 wet = float2.zero;
-                        float wetD = float.MaxValue;
-                        bool haveWet = false;
-                        int ws = math.max(1, site.NX / 128);
-                        for (int j = 0; j < site.NZ; j += ws)
-                            for (int i = 0; i < site.NX; i += ws)
+                            for (int d = 0; d < dirs.Length; d++)
                             {
-                                float2 p = site.Min + new float2(i * site.Cell, j * site.Cell);
-                                if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) continue;
-                                if (site.WaterAt(p) <= settings.WaterDepth) continue;
-                                float2 q = math.clamp(p, cmn, cmx);
-                                float d = math.distance(p, q);
-                                if (d < wetD) { wetD = d; wet = p; haveWet = true; }
-                            }
-                        if (haveWet)
-                        {
-                            int stride2 = math.max(1, list.Count / 200);
-                            for (int li = 0; li < list.Count; li += stride2)
-                            {
-                                int node = list[li];
-                                float2 p0 = nodes[node];
-                                if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
-                                float2 to = wet - p0;
-                                float total = math.length(to);
-                                if (total < 8f) continue;
-                                float2 dir = to / total;
                                 float2 prev = p0;
                                 bool hitWater = false;
                                 float2 shore = float2.zero;
-                                int maxSteps = (int)math.ceil(total / 20f) + 4;
-                                for (int k = 1; k <= maxSteps; k++)
+                                for (int k = 1; k <= 130; k++)
                                 {
-                                    float2 p = p0 + dir * math.min(total + 40f, k * 20f);
+                                    float2 p = p0 + dirs[d] * (k * 22f);
                                     if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
-                                    if (site.WaterAt(p) > settings.WaterDepth)
+                                    float depth = site.WaterAt(p);
+                                    if (depth > settings.WaterDepth)
                                     {
                                         float2 a = prev, b = p;
                                         for (int it = 0; it < 5; it++)
@@ -1229,22 +1172,97 @@ namespace Placemaker.Core.City
                                 if (!hitWater) continue;
                                 float len = math.distance(p0, shore);
                                 if (len < 8f || len >= bestLen) continue;
+                                if (attempt > 0)
+                                {
+                                    bool dup = false;
+                                    foreach (var us in usedShore) if (math.distance(shore, us) < 140f) { dup = true; break; }
+                                    if (dup) continue;
+                                }
                                 bestLen = len;
                                 bestNode = node;
                                 bestEnd = shore;
-                                bestDir = dir;
-                                if (bestLen < 500f) break;
+                                bestDir = dirs[d];
+                                break;
+                            }
+                            if (bestLen < 320f) break;
+                        }
+                        // fallback: no water within the short rays — find the nearest water sample on the whole map to
+                        // this component's bounding box and walk straight toward it (long access road, still dry-only)
+                        if (bestNode < 0 && attempt == 0 && list.Count > 0)
+                        {
+                            float2 cmn = new float2(float.MaxValue), cmx = new float2(float.MinValue);
+                            foreach (int node in list)
+                            {
+                                float2 np = nodes[node];
+                                if (np.x < gMin.x || np.y < gMin.y || np.x > gMax.x || np.y > gMax.y) continue;
+                                cmn = math.min(cmn, np);
+                                cmx = math.max(cmx, np);
+                            }
+                            float2 wet = float2.zero;
+                            float wetD = float.MaxValue;
+                            bool haveWet = false;
+                            int ws = math.max(1, site.NX / 128);
+                            for (int j = 0; j < site.NZ; j += ws)
+                                for (int i = 0; i < site.NX; i += ws)
+                                {
+                                    float2 p = site.Min + new float2(i * site.Cell, j * site.Cell);
+                                    if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) continue;
+                                    if (site.WaterAt(p) <= settings.WaterDepth) continue;
+                                    float2 q = math.clamp(p, cmn, cmx);
+                                    float d = math.distance(p, q);
+                                    if (d < wetD) { wetD = d; wet = p; haveWet = true; }
+                                }
+                            if (haveWet)
+                            {
+                                int stride2 = math.max(1, list.Count / 200);
+                                for (int li = 0; li < list.Count; li += stride2)
+                                {
+                                    int node = list[li];
+                                    float2 p0 = nodes[node];
+                                    if (p0.x < gMin.x || p0.y < gMin.y || p0.x > gMax.x || p0.y > gMax.y) continue;
+                                    float2 to = wet - p0;
+                                    float total = math.length(to);
+                                    if (total < 8f) continue;
+                                    float2 dir = to / total;
+                                    float2 prev = p0;
+                                    bool hitWater = false;
+                                    float2 shore = float2.zero;
+                                    int maxSteps = (int)math.ceil(total / 20f) + 4;
+                                    for (int k = 1; k <= maxSteps; k++)
+                                    {
+                                        float2 p = p0 + dir * math.min(total + 40f, k * 20f);
+                                        if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
+                                        if (site.WaterAt(p) > settings.WaterDepth)
+                                        {
+                                            float2 a = prev, b = p;
+                                            for (int it = 0; it < 5; it++)
+                                            {
+                                                float2 m = (a + b) * 0.5f;
+                                                if (site.WaterAt(m) > 0.08f) b = m; else a = m;
+                                            }
+                                            shore = a;
+                                            hitWater = true;
+                                            break;
+                                        }
+                                        if (site.SlopeAt(p) > settings.MaxGrade * 3.5f || site.Occupied(p, 6f)) break;
+                                        prev = p;
+                                    }
+                                    if (!hitWater) continue;
+                                    float len = math.distance(p0, shore);
+                                    if (len < 8f || len >= bestLen) continue;
+                                    bestLen = len;
+                                    bestNode = node;
+                                    bestEnd = shore;
+                                    bestDir = dir;
+                                    if (bestLen < 500f) break;
+                                }
                             }
                         }
-                    }
-                    if (bestNode >= 0)
-                    {
-                        var a = nodes[bestNode];
-                        // access road to the shore, then a short leg along the shoreline: the lot's water side must be
+                        if (bestNode < 0) break;
+                        var startPt = nodes[bestNode];
+                        // access road to the shore, then a leg along the shoreline: the lot's water side must be
                         // beside the road (a road ending head-on at the water has dry land on both sides).
-                        // The row of surface pumps / sewage outlets behind the leg needs dry front + water behind;
-                        // try bends 12..24 m inland so a curved bank still gives a long dry leg with water beyond.
-                        float2 bend = math.clamp(a + bestDir * Math.Max(2f, bestLen - 12f), gMin, gMax);
+                        float2 bend = math.clamp(startPt + bestDir * Math.Max(2f, bestLen - 12f), gMin, gMax);
                         float2 tangent = new float2(bestDir.y, -bestDir.x);
                         float bestLeg = 0f;
                         float2 bestLegDir = float2.zero;
@@ -1252,13 +1270,13 @@ namespace Placemaker.Core.City
                         {
                             float back = 12f + off * 4f;
                             if (bestLen - back < 2f) continue;
-                            float2 candBend = math.clamp(a + bestDir * (bestLen - back), gMin, gMax);
+                            float2 candBend = math.clamp(startPt + bestDir * (bestLen - back), gMin, gMax);
                             if (site.WaterAt(candBend) > settings.WaterDepth) continue;
                             for (int sgn = -1; sgn <= 1; sgn += 2)
                             {
                                 float2 ld = tangent * sgn;
                                 float run = 0f;
-                                for (int k = 1; k <= 8; k++)
+                                for (int k = 1; k <= 12; k++)
                                 {
                                     float2 p = candBend + ld * (k * 20f);
                                     if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
@@ -1273,22 +1291,35 @@ namespace Placemaker.Core.City
                                 }
                             }
                         }
+                        if (bestLeg < 20f)
+                        {
+                            usedShore.Add(bestEnd);
+                            continue;
+                        }
+                        float2 legEnd = math.clamp(bend + bestLegDir * bestLeg, gMin, gMax);
+                        if (HitsSiteNet(startPt, bend) || HitsSiteNet(bend, legEnd)
+                            || !ClearOfObstacles(startPt, bend) || !ClearOfObstacles(bend, legEnd))
+                        {
+                            usedShore.Add(bestEnd);
+                            continue;
+                        }
                         int bendNode = AddNode(bend);
                         final.Add(new FinalEdge
                         {
-                            A = a, B = bend, Class = CityRoadClass.Local, NodeA = bestNode, NodeB = bendNode,
-                            AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = math.max(2f, math.distance(a, bend)),
+                            A = startPt, B = bend, Class = CityRoadClass.Local, NodeA = bestNode, NodeB = bendNode,
+                            AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1,
+                            Length = math.max(2f, math.distance(startPt, bend)), ShoreAccess = true,
                         });
-                        if (bestLeg >= 20f)
+                        final.Add(new FinalEdge
                         {
-                            float2 legEnd = math.clamp(bend + bestLegDir * bestLeg, gMin, gMax);
-                            final.Add(new FinalEdge
-                            {
-                                A = bend, B = legEnd, Class = CityRoadClass.Local, NodeA = bendNode, NodeB = -1,
-                                AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = bestLeg,
-                            });
-                        }
+                            A = bend, B = legEnd, Class = CityRoadClass.Local, NodeA = bendNode, NodeB = -1,
+                            AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = bestLeg,
+                            ShoreAccess = true,
+                        });
+                        usedShore.Add(bestEnd);
                         outfalls++;
+                        made++;
+                        if (made >= 4) break;
                     }
                 }
                 stats.UtilityOutfalls = outfalls;
@@ -1347,55 +1378,36 @@ namespace Placemaker.Core.City
                 if (!comps.TryGetValue(root, out var ci)) comps[root] = ci = new CompInfo();
                 ci.Length += e.Length;
                 if (e.Class == CityRoadClass.Highway) ci.HighwayLen += e.Length; else ci.NonHighwayLen += e.Length;
+                if (e.ShoreAccess) ci.Shore = true;
                 if (e.AttachA >= 0) AddAttach(ci, e.AttachA);
                 if (e.AttachB >= 0) AddAttach(ci, e.AttachB);
                 if (e.GateIds != null && gateMode)
                     foreach (long gid in e.GateIds)
                         if (gateAttachIds.Contains(gid)) ci.Gates.Add(gid);
             }
-            // (V6) whole map: the connectors above tried to stitch road components first; any component
-            // still apart from the main network is dropped like on the small scopes, so every kept block
-            // and town lies on one connected network (utilities / traffic reach all of it).
-            int bestRoot = -1; CompInfo best = null;
-            foreach (var kv in comps)
-            {
-                var c = kv.Value;
-                bool better;
-                if (best == null) better = true;
-                else if (gateMode)
-                {
-                    // whole map: the component holding the outside road gates, but a gate-only highway stub
-                    // without any city street must never win over the street grid (Sunshine Peninsula case)
-                    bool cg = c.Gates.Count > 0 && c.NonHighwayLen > 1.0;
-                    bool bg = best.Gates.Count > 0 && best.NonHighwayLen > 1.0;
-                    if (cg != bg) better = cg;
-                    else if (cg) better = c.Gates.Count > best.Gates.Count || (c.Gates.Count == best.Gates.Count && c.Length > best.Length);
-                    else better = c.NonHighwayLen > best.NonHighwayLen + 1.0 || (math.abs(c.NonHighwayLen - best.NonHighwayLen) <= 1.0 && c.Length > best.Length);
-                }
-                else
-                {
-                    // small scopes: the component connected to existing roads wins, then the longer one
-                    better = c.Anchors > best.Anchors || (c.Anchors == best.Anchors && c.Length > best.Length);
-                }
-                if (better) { best = c; bestRoot = kv.Key; }
-            }
+            // A component is a street network that utilities and traffic can actually serve on its own.
+            // Small fragments (a single clipped edge or a tiny rock) are left as natural scenery.
             var keptRoots = new HashSet<int>();
-            if (bestRoot >= 0) keptRoots.Add(bestRoot);
-            // (V9) Highway chains attached to outside road gates are kept even when they make no at-grade
-            // junction with the street grid: the highway is grade-separated infrastructure linking the gates,
-            // so dropping it would delete the whole highway on maps where the grid cannot reach the gates.
-            int highwayRoots = 0;
-            foreach (var kv in comps)
-            {
-                var c = kv.Value;
-                if (kv.Key == bestRoot) continue;
-                if (c.HighwayLen > 1.0 && c.NonHighwayLen <= 1.0 && c.Gates.Count > 0)
+                int bestRoot = -1; CompInfo best = null;
+                foreach (var kv in comps)
                 {
-                    keptRoots.Add(kv.Key);
-                    highwayRoots++;
+                    var c = kv.Value;
+                    // whole map: keep every street component large enough to be a small district; utilities plan per component
+                    bool street = c.NonHighwayLen >= settings.MinComponentLengthM;
+                    bool gateHighway = c.HighwayLen > 1.0 && c.NonHighwayLen <= 1.0 && c.Gates.Count > 0;
+                    if (street || gateHighway) keptRoots.Add(kv.Key);
+                    if (best == null || c.NonHighwayLen > best.NonHighwayLen + 1.0
+                        || (math.abs(c.NonHighwayLen - best.NonHighwayLen) <= 1.0 && c.Length > best.Length))
+                    {
+                        best = c;
+                        bestRoot = kv.Key;
+                    }
                 }
-            }
-            var kept = new List<FinalEdge>(final.Count);
+                if (keptRoots.Count == 0 && bestRoot >= 0) keptRoots.Add(bestRoot);
+                int highwayRoots = 0;
+                foreach (int r in keptRoots)
+                    if (comps.TryGetValue(r, out var c) && c.HighwayLen > 1.0 && c.NonHighwayLen <= 1.0) highwayRoots++;
+                var kept = new List<FinalEdge>(final.Count);
             int droppedEdges = 0;
             for (int fi = 0; fi < final.Count; fi++)
             {
@@ -1413,21 +1425,6 @@ namespace Placemaker.Core.City
                 foreach (var e in kept)
                     if (e.Class == CityRoadClass.Collector && e.BaseKind == -1) keptConn++;
                 stats.Connectors = keptConn;
-                int keptTowns = 0;
-                foreach (var t in layout.Towns)
-                {
-                    bool any = false;
-                    foreach (var e in kept)
-                    {
-                        if (e.Class == CityRoadClass.Highway) continue;
-                        float2 mid = (e.A + e.B) * 0.5f;
-                        int col = math.clamp((int)math.floor((mid.x - gMin.x) / S2.x), 0, n - 1);
-                        int row = math.clamp((int)math.floor((mid.y - gMin.y) / S2.y), 0, n - 1);
-                        if (math.abs(row - t.Row) <= t.Radius && math.abs(col - t.Col) <= t.Radius) { any = true; break; }
-                    }
-                    if (any) keptTowns++;
-                }
-                stats.Towns = keptTowns;
             }
             var keptGates = new HashSet<long>();
             int keptLinks = 0;
@@ -1443,13 +1440,30 @@ namespace Placemaker.Core.City
             cancel.ThrowIfCancellationRequested();
 
             // ── 6. frontage bookkeeping, highway corridor cells, blocks and skips ──
-            var vKept = new bool[n1 * n];
-            var hKept = new bool[n1 * n];
+            var rootComp = new Dictionary<int, int>();
             foreach (var e in kept)
             {
-                if (e.BaseKind == 0) vKept[e.BaseI * n + e.BaseJ] = true;
-                else if (e.BaseKind == 1) hKept[e.BaseJ * n + e.BaseI] = true;
+                if (e.Class == CityRoadClass.Highway) continue;
+                int root = e.NodeA >= 0 ? uf.Find(e.NodeA) : e.NodeB >= 0 ? uf.Find(e.NodeB) : -1;
+                if (root >= 0 && !rootComp.ContainsKey(root)) rootComp[root] = rootComp.Count;
             }
+            int CompOfEdge(FinalEdge e)
+            {
+                if (e.Class == CityRoadClass.Highway) return -1;
+                int root = e.NodeA >= 0 ? uf.Find(e.NodeA) : e.NodeB >= 0 ? uf.Find(e.NodeB) : -1;
+                return root >= 0 && rootComp.TryGetValue(root, out int c) ? c : -1;
+            }
+            var vKept = new bool[n1 * n];
+            var hKept = new bool[n1 * n];
+            var vRoot = new int[n1 * n];
+            var hRoot = new int[n1 * n];
+            for (int k = 0; k < vRoot.Length; k++) { vRoot[k] = -1; hRoot[k] = -1; }
+            foreach (var e in kept)
+            {
+                if (e.BaseKind == 0) { vKept[e.BaseI * n + e.BaseJ] = true; vRoot[e.BaseI * n + e.BaseJ] = CompOfEdge(e); }
+                else if (e.BaseKind == 1) { hKept[e.BaseJ * n + e.BaseI] = true; hRoot[e.BaseJ * n + e.BaseI] = CompOfEdge(e); }
+            }
+            stats.ComponentCount = rootComp.Count;
 
             var highwayCell = new bool[n * n];
             if (highwaySegments.Count > 0)
@@ -1567,7 +1581,7 @@ namespace Placemaker.Core.City
                 for (int i = 0; i < n; i++)
                 {
                     int id = j * n + i;
-                    if (townsActive && townOfCell[id] < 0) { cellKind[id] = 5; ruralCells++; continue; }
+                    if (cellKind[id] != 0) continue;
                     float2 c0 = gMin + new float2(i * S2.x, j * S2.y);
                     float2 center = c0 + S2 * 0.5f;
                     byte kind = 0;
@@ -1603,6 +1617,11 @@ namespace Placemaker.Core.City
                     if (!front) { isolatedCells++; continue; }
                     float2 c0 = gMin + new float2(i * S2.x, j * S2.y);
                     float2 c1 = c0 + S2;
+                    int comp = -1;
+                    if (vKept[i * n + j] && vRoot[i * n + j] >= 0) comp = vRoot[i * n + j];
+                    else if (vKept[(i + 1) * n + j] && vRoot[(i + 1) * n + j] >= 0) comp = vRoot[(i + 1) * n + j];
+                    else if (hKept[j * n + i] && hRoot[j * n + i] >= 0) comp = hRoot[j * n + i];
+                    else if (hKept[(j + 1) * n + i] && hRoot[(j + 1) * n + i] >= 0) comp = hRoot[(j + 1) * n + i];
                     layout.Blocks.Add(new CityBlock
                     {
                         Index = blockIndex++,
@@ -1611,6 +1630,7 @@ namespace Placemaker.Core.City
                         Size = S2,
                         Ring = new[] { c0, new float2(c1.x, c0.y), c1, new float2(c0.x, c1.y) },
                         Chunk = ChunkCellAt((c0 + c1) * 0.5f),
+                        Component = comp,
                     });
                 }
             stats.Blocks = layout.Blocks.Count;

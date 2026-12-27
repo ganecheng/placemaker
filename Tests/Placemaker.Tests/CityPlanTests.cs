@@ -204,5 +204,28 @@ namespace Placemaker.Tests
             Assert.Equal(layout.Stats.ZoningCells, zoneCells);
             Assert.Equal(layout.Stats.ZoningQuads, zoneQuads);
         }
+
+        [Fact]
+        public void WholeMapCoversEveryBuildableCellWithoutTownSquares()
+        {
+            var site = CitySite.Create(new float2(-7168f), new float2(7168f), 112f);
+            for (int j = 0; j < site.NZ; j++)
+                for (int i = 0; i < site.NX; i++)
+                    site.SetHeight(i, j, 100f);
+            var s = CityLayoutSettings.ForDesign(new CityDesign());
+            s.LocalCells = 12;
+            s.ChunkCells = 6;
+            s.Inset = 20f;
+            s.EdgeMarginM = 20f;
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), s);
+            var st = layout.Stats;
+            Assert.Equal(144, st.Blocks); // every one of the 12x12 grid cells becomes a block (zoned or reserved)
+            Assert.Equal(0, st.SkippedRural);
+            Assert.True(st.ReservedBlocks > 0);
+            Assert.Equal(st.Blocks - st.ReservedBlocks, layout.Blocks.Count(b => !layout.LandUse.IsReserved(b.Index)));
+            Assert.All(layout.Blocks, b => Assert.True(b.Component >= 0, "block on the road network"));
+            Assert.True(layout.Roads.Any(e => e.Class == CityRoadClass.Local));
+            Assert.True(st.ZoningCells > 0);
+        }
     }
 }

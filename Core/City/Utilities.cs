@@ -669,6 +669,11 @@ namespace Placemaker.Core.City
                         var b = settings.UtilitySewage.Shoreline
                             ? TryPlaceShore(settings.UtilitySewage, false, comp)
                             : TryPlaceBlock(settings.UtilitySewage, false, comp);
+                        // Sewage capacity works anywhere on the road pipe network; if a district has no usable
+                        // shoreline spot (landlocked / steep bank), place the outlet on a reserved block (then
+                        // any free block of the district) so every district can drain.
+                        if (b == null) b = TryPlaceBlock(settings.UtilitySewage, false, comp);
+                        if (b == null) b = TryPlaceBlock(settings.UtilitySewage, false, comp, layout.Blocks);
                         if (b == null) break;
                         cap += b.Yield;
                         count++;

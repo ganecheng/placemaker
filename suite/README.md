@@ -25,5 +25,5 @@ powershell -File tools\suite\Run-Suite.ps1 -Set suite\scenarios\city.json -Direc
 - 场景中的 `{"do":"city","action":"..."}` 步骤由 `Game/Suite/SuiteSteps.City.cs` 驱动真实面板按钮（有
   `data-testid` 时点击，否则触发 `Placemaker.<trigger>` / 直接调用 `ICityService`），步骤记录里的 `ui.path`
   说明走了哪条路径；`grow` / `facts` 使用套件现成的城市模拟与设施统计。
-- 开发迭代常用：`dotnet test Tests/Placemaker.Tests/Placemaker.Tests.csproj -c Release`（52 项）；
+- 开发迭代常用：`dotnet test Tests/Placemaker.Tests/Placemaker.Tests.csproj -c Release`（53 项）；
   完整构建 `dotnet build Placemaker.csproj -c Release -p:Deploy=false`（含 UI `webpack` 打包）。

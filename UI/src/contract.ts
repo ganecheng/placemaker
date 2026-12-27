@@ -78,7 +78,7 @@ export interface PlanSummary {
     gates: number;
     gatesAttached: number;
     connected: boolean;
-    towns: number;
+    components: number;
     tunnels: number;
     tunnelUnmet: number;
     tunnelLengthM: number;

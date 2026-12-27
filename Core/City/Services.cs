@@ -265,17 +265,26 @@ namespace Placemaker.Core.City
                 return far;
             }
 
-            // a service building on a reserved block side of service region `comp`, nearest `at` first
+            // a service building on a block side of service region `comp`, nearest `at` first
             // (flat ground: the first fitting spot wins; slopes: the flattest up to UtilityMaxGrade × long side)
             CityServiceBuilding TryPlace(CityServiceSpec spec, int comp, float2 at)
             {
-                if (spec == null || string.IsNullOrEmpty(spec.Prefab) || reserved.Count == 0) return null;
+                var placedBuilding = TryPlaceFrom(reserved, spec, comp, at);
+                // If the reserved blocks of this component are full, any block of the component can host the
+                // facility (services are direct-spawned; the map stays playable instead of leaving a gap).
+                if (placedBuilding == null) placedBuilding = TryPlaceFrom(blocks, spec, comp, at);
+                return placedBuilding;
+            }
+
+            CityServiceBuilding TryPlaceFrom(List<CityBlock> source, CityServiceSpec spec, int comp, float2 at)
+            {
+                if (spec == null || string.IsNullOrEmpty(spec.Prefab) || source.Count == 0) return null;
                 if (comp < 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
                 // V7: buildings are spawned directly (no tool placement validation), so a mildly sloping reserve lot
                 // is acceptable; this finds room on hilly maps where 6 % grade left none.
                 float maxRange = math.max(0.8f, settings.UtilityMaxGrade * 2f * math.max(W, D));
-                var order = new List<CityBlock>(reserved);
+                var order = new List<CityBlock>(source);
                 order.Sort((a, b) =>
                 {
                     float da = math.distance(a.Center, at), db = math.distance(b.Center, at);
@@ -284,6 +293,7 @@ namespace Placemaker.Core.City
                 });
                 foreach (var b in order)
                 {
+                    if (b.Index >= 0 && b.Index < roadBlocked.Length && roadBlocked[b.Index]) continue;
                     CityServiceBuilding best = null;
                     float bestFlat = float.MaxValue, bestDist = float.MaxValue;
                     float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
