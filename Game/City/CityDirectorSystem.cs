@@ -687,7 +687,16 @@ namespace Placemaker.Game.City
             int wetNodes = 0;
             if (job.Site.Water != null)
                 for (int w = 0; w < job.Site.Water.Length; w++) if (job.Site.Water[w] > 0.1f) wetNodes++;
-            Mod.Log.Info($"Placemaker city: site captured in {job.SiteMs:F0} ms: grid {job.Site.NX}x{job.Site.NZ} cell {job.Site.Cell:F0} m, water nodes {wetNodes}, {job.Nets} existing nets, {job.Obstacles} obstacles, {job.Gates} road gates");
+            int nRoad = 0, nRail = 0, nPower = 0, nPassUnder = 0;
+            if (job.Site.Nets != null)
+                foreach (var net in job.Site.Nets)
+                {
+                    if (net.IsRoad) nRoad++;
+                    if (net.IsTrainTrack) nRail++;
+                    if (net.IsPowerLine || net.PassUnder) nPassUnder++;
+                    if (net.IsPowerLine) nPower++;
+                }
+            Mod.Log.Info($"Placemaker city: site captured in {job.SiteMs:F0} ms: grid {job.Site.NX}x{job.Site.NZ} cell {job.Site.Cell:F0} m, water nodes {wetNodes}, {job.Nets} existing nets (roads {nRoad}, rail {nRail}, power {nPower}, pass-under {nPassUnder}), {job.Obstacles} obstacles, {job.Gates} road gates");
             try
             {
                 _planWorker.Start(_planRequestId, _pendingScope, job.Site, _planSettings);
@@ -726,7 +735,7 @@ namespace Placemaker.Game.City
             var st = layout.Stats;
             int roadItems = 0, zoneQuads = 0;
             foreach (var cp in chunks) { roadItems += cp.RoadItems; zoneQuads += cp.ZoneQuads; }
-            Mod.Log.Info($"Placemaker city: plan ready — {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}, undeveloped {st.UndevelopedBlocks}), {chunks.Count} chunks, {roadItems} road items, zoning {st.ZoningCells} cells in {zoneQuads} strips, outfalls {st.UtilityOutfalls}, gates {st.GatesAttached}/{st.Gates}, connected={st.Connected}, underpasses {st.Tunnels} ({st.TunnelLengthM:F0} m, unmet {st.TunnelUnmet}), skipped margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle}, site {_siteMs:F0} ms, plan {planMs:F1} ms");
+            Mod.Log.Info($"Placemaker city: plan ready — {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}, undeveloped {st.UndevelopedBlocks}), {chunks.Count} chunks, {roadItems} road items, zoning {st.ZoningCells} cells in {zoneQuads} strips, outfalls {st.UtilityOutfalls}, gates {st.GatesAttached}/{st.Gates}, connected={st.Connected}, underpasses {st.Tunnels} ({st.TunnelLengthM:F0} m, unmet {st.TunnelUnmet}, skipped {st.TunnelSkipped}), skipped margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle}, site {_siteMs:F0} ms, plan {planMs:F1} ms");
             if (st.ZoneKindCells != null && st.ZoneKindCells.Count > 0)
             {
                 var parts = new List<string>();
@@ -743,6 +752,8 @@ namespace Placemaker.Game.City
             if (st.ServiceUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.ServiceUnmet} service building(s) could not be sited");
             Mod.Log.Info($"Placemaker city: 规划校验：重叠 {st.ValidationOverlaps} / 无效形状 {st.ValidationInvalidShapes}" + (string.IsNullOrEmpty(st.ValidationNote) ? "" : $"（{st.ValidationNote}）"));
             if (st.TunnelUnmet > 0) Mod.Log.Warn($"Placemaker city: {st.TunnelUnmet} underpass(es) could not be routed");
+            if ((st.TunnelUnmet > 0 || st.TunnelSkipped > 0) && !string.IsNullOrEmpty(layout.HighwayNote))
+                Mod.Log.Info("Placemaker city: underpass note — " + layout.HighwayNote);
         }
 
         private void ClearPlan()

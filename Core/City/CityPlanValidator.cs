@@ -104,6 +104,8 @@ namespace Placemaker.Core.City
                     for (int k = 0; k <= steps && !hit; k++)
                     {
                         float t = k / (float)steps;
+                        // (V10) deep / ramp tunnel pieces run below the existing roads and rail tracks
+                        if (InTunnel(e, t)) continue;
                         float u = 1f - t;
                         float3 p3 = e.A * (u * u * u) + e.B * (3f * u * u * t) + e.C * (3f * u * t * t) + e.D * (t * t * t);
                         float2 p = p3.xz;
@@ -122,7 +124,7 @@ namespace Placemaker.Core.City
                                 if (math.distance(p, sp) < 30f) { nearStub = true; break; }
                             if (nearStub) continue;
                         }
-                        if (site.Occupied(p, hw + 0.5f)) hit = true;
+                        if (site.RoadOccupied(p, hw + 0.5f, false)) hit = true;
                     }
                     if (hit)
                     {
@@ -192,11 +194,11 @@ namespace Placemaker.Core.City
                             invalid++;
                             Note($"underpass road {e.Index} tunnel piece comes out of the ground near ({p.x:F0},{p.y:F0})");
                         }
-                        else if (site != null && pc.Deep && site.HeightAt(p) - y < cfg.TunnelCover - 0.1f)
+                        else if (site != null && pc.Deep && site.HeightAt(p) - y < (pc.MinCover > 0f ? pc.MinCover : cfg.TunnelCover) - 0.1f)
                         {
                             ok = false;
                             invalid++;
-                            Note($"underpass road {e.Index} cover {site.HeightAt(p) - y:F1} m below {cfg.TunnelCover:F1} m near ({p.x:F0},{p.y:F0})");
+                            Note($"underpass road {e.Index} cover {site.HeightAt(p) - y:F1} m below {(pc.MinCover > 0f ? pc.MinCover : cfg.TunnelCover):F1} m near ({p.x:F0},{p.y:F0})");
                         }
                     }
                     if (pc.Deep) anyDeep = true;
@@ -244,6 +246,15 @@ namespace Placemaker.Core.City
             stats.ValidationOverlaps = overlaps;
             stats.ValidationInvalidShapes = invalid;
             stats.ValidationNote = notes.Count > 0 ? string.Join("; ", notes) : "";
+        }
+
+        private static bool InTunnel(CityRoadEdge e, float t)
+        {
+            var prof = e.TunnelProfile;
+            if (prof == null) return false;
+            foreach (var pc in prof)
+                if (pc.Tunnel && t >= pc.T0 - 1e-3f && t <= pc.T1 + 1e-3f) return true;
+            return false;
         }
 
         private static bool DedicatedRoad(CityLayout layout, CityRoadEdge e)

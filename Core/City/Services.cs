@@ -67,6 +67,8 @@ namespace Placemaker.Core.City
             new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 1, Prefab = "BasketballCourt01", LotX = 3, LotY = 4, Capacity = 1500, Range = 3500f },
             new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 2, Prefab = "BicyclePark01", LotX = 4, LotY = 4, Capacity = 1000, Range = 2500f },
             new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 3, Prefab = "BotanicalGarden01", LotX = 12, LotY = 16, Capacity = 9000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Park, Role = "plaza", Tier = 2, Prefab = "CityPark02", LotX = 6, LotY = 6, Capacity = 1200, Range = 4000f },
+            new CityServiceSpec { Kind = CityServiceKind.Park, Role = "plaza", Tier = 3, Prefab = "SunkenPlaza01", LotX = 8, LotY = 10, Capacity = 3000, Range = 6000f },
         };
     }
 
@@ -123,7 +125,7 @@ namespace Placemaker.Core.City
                 case CityServiceKind.Police:
                 case CityServiceKind.Garbage: return residents + jobs;
                 case CityServiceKind.Health: return residents;
-                case CityServiceKind.Park: return residents * 0.20f;
+                case CityServiceKind.Park: return residents * (spec.Role == "plaza" ? 0.05f : 0.20f);
                 case CityServiceKind.Education:
                     return spec.Role == "college" ? residents * 0.05f
                         : spec.Role == "high" ? residents * 0.10f : residents * 0.20f;

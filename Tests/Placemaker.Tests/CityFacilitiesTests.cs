@@ -43,6 +43,9 @@ namespace Placemaker.Tests
             Assert.Equal("BasketballCourt01", PrefabFor(CityServiceKind.Park, "", 1));
             Assert.Equal("BicyclePark01", PrefabFor(CityServiceKind.Park, "", 2));
             Assert.Equal("BotanicalGarden01", PrefabFor(CityServiceKind.Park, "", 3));
+            Assert.Equal("", PrefabFor(CityServiceKind.Park, "plaza", 1));
+            Assert.Equal("CityPark02", PrefabFor(CityServiceKind.Park, "plaza", 2));
+            Assert.Equal("SunkenPlaza01", PrefabFor(CityServiceKind.Park, "plaza", 3));
 
             Assert.Equal("ElementarySchool02", PrefabFor(CityServiceKind.Education, "elementary", 1));
             Assert.Equal("HighSchool02", PrefabFor(CityServiceKind.Education, "high", 1));

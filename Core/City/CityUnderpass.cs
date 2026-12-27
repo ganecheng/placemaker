@@ -22,6 +22,8 @@ namespace Placemaker.Core.City
         public bool Tunnel;
         /// <summary>True on the covered section under the highway corridor (full TunnelCover depth).</summary>
         public bool Deep;
+        /// <summary>(V10) Ground cover this tunnel section needs (0 = the highway corridor cover, CityLayoutSettings.TunnelCover).</summary>
+        public float MinCover;
         /// <summary>World heights of the piece ends (used when Tunnel; ground pieces follow the terrain).</summary>
         public float Y0, Y1;
     }
@@ -60,11 +62,15 @@ namespace Placemaker.Core.City
     {
         public const float Eps = 0.01f;
 
-        /// <summary>(V9) Required highway corridor along an edge, in stations from A and the sine of the crossing angle.</summary>
+        /// <summary>(V9/V10) Required corridor along an edge, in stations from A and the sine of the crossing angle.</summary>
         public struct Crossing
         {
             public float S, Sin;
-            public Crossing(float s, float sin) { S = s; Sin = sin; }
+            /// <summary>(V10) Half-width of the crossed corridor in metres; 0 = the highway corridor (HighwayPrefabWidth/2 + clearance).</summary>
+            public float Half;
+            /// <summary>(V10) Ground cover required under this crossing; 0 = the highway cover (CityLayoutSettings.TunnelCover).</summary>
+            public float Cover;
+            public Crossing(float s, float sin, float half = 0f, float cover = 0f) { S = s; Sin = sin; Half = half; Cover = cover; }
         }
 
         /// <summary>
@@ -85,27 +91,28 @@ namespace Placemaker.Core.City
             float lead = math.max(0f, st.TunnelJunctionLead);
             float stripHalf = math.max(0.5f, st.HighwayPrefabWidth * 0.5f + st.Clearance);
 
-            // corridor intervals: each carriageway crossing covers its width (+ clearance) along the edge
-            var raw = new List<double2>(crossings.Count);
+            // corridor intervals: each crossing covers its own width (+ clearance) along the edge
+            var raw = new List<(double2 Iv, float Cover)>(crossings.Count);
             foreach (var c in crossings)
             {
+                if (c.Sin < 0.15f) { why = "crossing too shallow"; return false; }
                 float sin = math.clamp(c.Sin, 0.2f, 1f);
-                float half = stripHalf / sin;
+                float half = (c.Half > 0f ? c.Half : stripHalf) / sin;
                 float a0 = c.S - half, a1 = c.S + half;
                 if (a1 <= 0f || a0 >= len) continue;
-                raw.Add(new double2(math.max(0f, a0), math.min(len, a1)));
+                raw.Add((new double2(math.max(0f, a0), math.min(len, a1)), c.Cover > 0f ? c.Cover : cover));
             }
             if (raw.Count == 0) { why = "crossing outside edge"; return false; }
-            raw.Sort((x, y) => x.x.CompareTo(y.x));
-            var merged = new List<(float A, float B)>();
+            raw.Sort((x, y) => x.Iv.x.CompareTo(y.Iv.x));
+            var merged = new List<(float A, float B, float Cover)>();
             foreach (var iv in raw)
             {
-                if (merged.Count > 0 && iv.x <= merged[merged.Count - 1].B + 1f)
+                if (merged.Count > 0 && iv.Iv.x <= merged[merged.Count - 1].B + 1f)
                 {
                     var last = merged[merged.Count - 1];
-                    merged[merged.Count - 1] = (last.A, math.max(last.B, (float)iv.y));
+                    merged[merged.Count - 1] = (last.A, math.max(last.B, (float)iv.Iv.y), math.max(last.Cover, iv.Cover));
                 }
-                else merged.Add(((float)iv.x, (float)iv.y));
+                else merged.Add(((float)iv.Iv.x, (float)iv.Iv.y, iv.Cover));
             }
 
             var list = new List<CityTunnelPiece>();
@@ -116,12 +123,12 @@ namespace Placemaker.Core.City
             int corridors = 0;
             foreach (var iv in merged)
             {
-                float a0 = iv.A, a1 = iv.B;
+                float a0 = iv.A, a1 = iv.B, coverUse = iv.Cover;
                 if (a1 - a0 < 1f) { why = "corridor too narrow"; return false; }
                 float minT = float.MaxValue;
                 for (float s = a0; s <= a1 + 0.25f; s += 2f) minT = math.min(minT, terrain.At(math.min(s, a1)));
                 minT = math.min(minT, math.min(terrain.At(a0), terrain.At(a1)));
-                float yDeep = minT - cover;
+                float yDeep = minT - coverUse;
 
                 float sL = FindRamp(terrain, a0, yDeep, grade, lead, roadWidth, forward: false);
                 if (float.IsNaN(sL)) { why = $"no left ramp at {a0:F0} m"; return false; }
@@ -134,7 +141,7 @@ namespace Placemaker.Core.City
 
                 if (sL - cursor > 0.5f) list.Add(new CityTunnelPiece { T0 = cursor / len, T1 = sL / len, Tunnel = false });
                 list.Add(new CityTunnelPiece { T0 = sL / len, T1 = a0 / len, Tunnel = true, Y0 = terrain.At(sL), Y1 = yDeep });
-                list.Add(new CityTunnelPiece { T0 = a0 / len, T1 = a1 / len, Tunnel = true, Deep = true, Y0 = yDeep, Y1 = yDeep });
+                list.Add(new CityTunnelPiece { T0 = a0 / len, T1 = a1 / len, Tunnel = true, Deep = true, MinCover = coverUse, Y0 = yDeep, Y1 = yDeep });
                 list.Add(new CityTunnelPiece { T0 = a1 / len, T1 = sR / len, Tunnel = true, Y0 = yDeep, Y1 = terrain.At(sR) });
                 // minimum cover over the covered highway corridor
                 for (float s = a0; s <= a1 + 0.25f; s += 2f) totalCover = math.min(totalCover, terrain.At(math.min(s, a1)) - yDeep);

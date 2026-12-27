@@ -31,6 +31,8 @@ namespace Placemaker.Core.City
         public bool IsTrainTrack;
         public bool IsPowerLine;
         public bool IsMarker;
+        /// <summary>(V10) Overhead power lines, underground pipes and invisible markers: a road may pass under / over them at grade.</summary>
+        public bool PassUnder;
         /// <summary>(V8) packed start / end node entity ids of the existing edge (existing road network connectivity).</summary>
         public long StartNodeId, EndNodeId;
         /// <summary>(V8) composition node offset: attachments closer than this to an existing edge end snap to its node.</summary>
@@ -114,6 +116,10 @@ namespace Placemaker.Core.City
         private List<int>[] _netBuckets, _obsBuckets;
         private float2[] _segA, _segB;
         private float[] _segHalf;
+        private byte[] _segKind;     // 0 = hard net, 1 = pass-under (power line / pipe / marker), 2 = road / rail (tunnel under)
+        private bool[] _segRail;
+        private int[] _segStamp;
+        private int _stamp;
 
         private void EnsureIndex()
         {
@@ -131,11 +137,14 @@ namespace Placemaker.Core.City
             var segA = new List<float2>();
             var segB = new List<float2>();
             var segHalf = new List<float>();
+            var segKind = new List<byte>();
+            var segRail = new List<bool>();
             foreach (var net in Nets)
             {
                 float len = math.distance(net.A.xz, net.D.xz);
                 int steps = math.clamp((int)math.ceil(len / 14f), 2, 24);
                 float half = math.max(net.Width * 0.5f, 2f);
+                byte kind = net.PassUnder ? (byte)1 : ((net.IsRoad || net.IsTrainTrack) ? (byte)2 : (byte)0);
                 float2 prev = Bezier(net.A, net.B, net.C, net.D, 0f);
                 for (int k = 1; k <= steps; k++)
                 {
@@ -143,13 +152,16 @@ namespace Placemaker.Core.City
                     if (math.distancesq(prev, cur) > 1e-4f)
                     {
                         int si = segA.Count;
-                        segA.Add(prev); segB.Add(cur); segHalf.Add(half);
+                        segA.Add(prev); segB.Add(cur); segHalf.Add(half); segKind.Add(kind); segRail.Add(net.IsTrainTrack);
                         InsertSegment(_netBuckets, prev, cur, half + IndexMargin, si);
                     }
                     prev = cur;
                 }
             }
-            _segA = segA.ToArray(); _segB = segB.ToArray(); _segHalf = segHalf.ToArray();
+            _segA = segA.ToArray(); _segB = segB.ToArray(); _segHalf = segHalf.ToArray(); _segKind = segKind.ToArray();
+            _segRail = segRail.ToArray();
+            _segStamp = new int[segA.Count];
+            _stamp = 0;
 
             for (int q = 0; q < Obstacles.Count; q++)
             {
@@ -183,16 +195,27 @@ namespace Placemaker.Core.City
         private int BucketZ(float z) => math.clamp((int)math.floor((z - _bMinZ) / _bucket), 0, _bnz - 1);
 
         /// <summary>True when p is within <paramref name="radius"/> metres of any existing net (beyond half its width) or obstacle quad.</summary>
-        public bool Occupied(float2 p, float radius)
+        public bool Occupied(float2 p, float radius) => OccupiedMask(p, radius, 0xFF);
+
+        /// <summary>(V10) Obstacles and nets a road cannot pass under or through (skips power lines, pipes and route markers).</summary>
+        public bool HardOccupied(float2 p, float radius) => OccupiedMask(p, radius, 1 << 0);
+
+        /// <summary>(V10) What a road junction / node must stay clear of: hard obstacles plus at-grade roads and rail tracks; overhead lines and pipes are fine.</summary>
+        public bool NodeOccupied(float2 p, float radius) => OccupiedMask(p, radius, (1 << 0) | (1 << 2));
+
+        /// <summary>(V10) Road occupancy: obstacles and hard nets always; existing roads / rail tracks unless the road is inside a tunnel piece; overhead lines and pipes never.</summary>
+        public bool RoadOccupied(float2 p, float radius, bool inTunnel) => OccupiedMask(p, radius, (byte)((1 << 0) | (inTunnel ? 0 : (1 << 2))));
+
+        private bool OccupiedMask(float2 p, float radius, byte mask)
         {
             if (Nets.Count == 0 && Obstacles.Count == 0) return false;
             EnsureIndex();
-            if (radius > IndexMargin) return ScanOccupied(p, radius);
+            if (radius > IndexMargin) return ScanOccupied(p, radius, mask);
             int bx = BucketX(p.x), bz = BucketZ(p.y);
             var nb = _netBuckets[bz * _bnx + bx];
             if (nb != null)
                 foreach (int si in nb)
-                    if (DistancePointSegment(p, _segA[si], _segB[si]) <= _segHalf[si] + radius) return true;
+                    if ((mask & (1 << _segKind[si])) != 0 && DistancePointSegment(p, _segA[si], _segB[si]) <= _segHalf[si] + radius) return true;
             var ob = _obsBuckets[bz * _bnx + bx];
             if (ob != null)
                 foreach (int q in ob)
@@ -200,13 +223,106 @@ namespace Placemaker.Core.City
             return false;
         }
 
-        private bool ScanOccupied(float2 p, float radius)
+        private bool ScanOccupied(float2 p, float radius, byte mask)
         {
             for (int si = 0; si < _segA.Length; si++)
-                if (DistancePointSegment(p, _segA[si], _segB[si]) <= _segHalf[si] + radius) return true;
+                if ((mask & (1 << _segKind[si])) != 0 && DistancePointSegment(p, _segA[si], _segB[si]) <= _segHalf[si] + radius) return true;
             foreach (var q in Obstacles)
                 if (DistancePointQuad(p, q) <= radius) return true;
             return false;
+        }
+
+        /// <summary>(V10) Where a straight road edge crosses an existing road / rail track (or runs alongside it).</summary>
+        public struct NetCrossing
+        {
+            /// <summary>Station along the road edge from a, in metres.</summary>
+            public float S;
+            /// <summary>Sine of the crossing angle, clamped to 0.05..1 (small = near parallel / overlap).</summary>
+            public float Sin;
+            /// <summary>Half-width of the crossed corridor in metres (existing net half width + clearance).</summary>
+            public float Half;
+            /// <summary>True when the crossed net is a rail track (its tunnel cover can be lower than a road's).</summary>
+            public bool Rail;
+        }
+
+        /// <summary>
+        /// (V10) Collect the existing roads and rail tracks a straight road edge has to dive under (the game
+        /// keeps them at grade). Overhead power lines, underground pipes and markers are ignored. A near-parallel
+        /// overlap within the combined corridor is reported with a very small sine so the tunnel builder rejects
+        /// the edge instead of building a road along the track.
+        /// </summary>
+        public void CollectTunnelCrossings(float2 a, float2 b, float edgeHalf, float pad, List<NetCrossing> into)
+        {
+            if (into == null || Nets.Count == 0) return;
+            EnsureIndex();
+            float2 ab = b - a;
+            float abLen = math.length(ab);
+            if (abLen < 1e-3f) return;
+            float reach = edgeHalf + pad + 56f;   // broad phase: net half widths + IndexMargin
+            int x0 = BucketX(math.min(a.x, b.x) - reach), x1 = BucketX(math.max(a.x, b.x) + reach);
+            int z0 = BucketZ(math.min(a.y, b.y) - reach), z1 = BucketZ(math.max(a.y, b.y) + reach);
+            int stamp = ++_stamp;
+            if (stamp <= 0) { Array.Clear(_segStamp, 0, _segStamp.Length); stamp = _stamp = 1; }
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    var list = _netBuckets[z * _bnx + x];
+                    if (list == null) continue;
+                    for (int k = 0; k < list.Count; k++)
+                    {
+                        int si = list[k];
+                        if (_segKind[si] != 2 || _segStamp[si] == stamp) continue;
+                        _segStamp[si] = stamp;
+                        float2 c = _segA[si], d = _segB[si];
+                        float2 cd = d - c;
+                        float cdLen2 = math.lengthsq(cd);
+                        if (cdLen2 < 1e-8f) continue;
+                        float cdLen = math.sqrt(cdLen2);
+                        float den = ab.x * cd.y - ab.y * cd.x;
+                        float sin = math.abs(den) / math.max(1e-6f, abLen * cdLen);
+                        float2 ca = c - a;
+                        float t, dist;
+                        if (math.abs(den) > 1e-5f * abLen * cdLen)
+                        {
+                            t = (ca.x * cd.y - ca.y * cd.x) / den;
+                            float u = (ca.x * ab.y - ca.y * ab.x) / den;
+                            if (t >= -0.02f && t <= 1.02f && u >= -0.02f && u <= 1.02f)
+                            {
+                                t = math.clamp(t, 0f, 1f);
+                                dist = 0f;
+                            }
+                            else
+                            {
+                                ClosestSegments(a, b, ab, c, d, cd, cdLen2, out t, out dist);
+                            }
+                        }
+                        else
+                        {
+                            ClosestSegments(a, b, ab, c, d, cd, cdLen2, out t, out dist);
+                        }
+                        float half = _segHalf[si];
+                        if (dist > half + edgeHalf + pad + 0.05f) continue;
+                        into.Add(new NetCrossing { S = t * abLen, Sin = math.clamp(sin, 0.05f, 1f), Half = half + pad, Rail = _segRail[si] });
+                    }
+                }
+        }
+
+        private static void ClosestSegments(float2 a, float2 b, float2 ab, float2 c, float2 d, float2 cd, float cdLen2, out float tEdge, out float dist)
+        {
+            float abLen2 = math.max(1e-8f, math.lengthsq(ab));
+            float2 p = a + ab * math.clamp(math.dot(c - a, ab) / abLen2, 0f, 1f);
+            tEdge = math.clamp(math.dot(p - a, ab) / abLen2, 0f, 1f);
+            dist = math.distance(p, c);
+            p = a + ab * math.clamp(math.dot(d - a, ab) / abLen2, 0f, 1f);
+            float td = math.clamp(math.dot(p - a, ab) / abLen2, 0f, 1f);
+            float dd = math.distance(p, d);
+            if (dd < dist) { dist = dd; tEdge = td; }
+            float ua = math.clamp(math.dot(a - c, cd) / cdLen2, 0f, 1f);
+            float da = math.distance(a, c + cd * ua);
+            if (da < dist) { dist = da; tEdge = 0f; }
+            float ub = math.clamp(math.dot(b - c, cd) / cdLen2, 0f, 1f);
+            float db = math.distance(b, c + cd * ub);
+            if (db < dist) { dist = db; tEdge = 1f; }
         }
 
         private static float DistancePointSegment(float2 p, float2 a, float2 b)

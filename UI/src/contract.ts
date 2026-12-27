@@ -84,6 +84,7 @@ export interface PlanSummary {
     components: number;
     tunnels: number;
     tunnelUnmet: number;
+    tunnelSkipped: number;
     tunnelLengthM: number;
     skippedCells: number;
     skippedWater: number;

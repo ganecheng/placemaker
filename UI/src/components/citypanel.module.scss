@@ -17,7 +17,7 @@
     top: 64rem;
     right: 12rem;
     bottom: 112rem;
-    width: 500rem;
+    width: 540rem;
     pointer-events: auto;
     border-radius: $radius-l;
     background-color: rgba(12, 18, 23, 0.9);
@@ -981,17 +981,22 @@
 }
 
 .miniLabel {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     font-size: 11.5rem;
     color: $c-text-dim;
 }
 
 .miniVal {
+    flex: 0 0 auto;
+    white-space: nowrap;
     font-size: 11.5rem;
     color: var(--menuText1Normal);
     text-align: right;
-    flex-shrink: 0;
-    margin-left: 8rem;
+    margin-left: 12rem;
 }
 
 // ── build ──

@@ -799,12 +799,18 @@ namespace Placemaker.Core.City
             stats.UtilitySewageCapacity = (int)Math.Round(u.SewageCapacity);
             stats.UtilityPowerCapacity = (int)Math.Round(u.PowerCapacity);
             stats.UtilityUnmet = u.WaterMissing + u.SewageMissing + u.PowerMissing;
-            stats.UtilityRegions = 0;
-            foreach (var reg in regions) if (reg.WaterDemand > 0f || reg.PowerDemand > 0f) stats.UtilityRegions++;
+            int demandRegions = 0, dryRegions = 0;
+            foreach (var reg in regions)
+                if (reg.WaterDemand > 0f || reg.PowerDemand > 0f)
+                {
+                    demandRegions++;
+                    if (reg.Water == 0) dryRegions++;
+                }
+            stats.UtilityRegions = demandRegions;
             u.Note = $"water {stats.UtilityWater}/{u.WaterNeed} ({stats.UtilityWaterCapacity}/{stats.UtilityWaterDemand}), "
                 + $"sewage {stats.UtilitySewage}/{u.SewageNeed} ({stats.UtilitySewageCapacity}/{stats.UtilityWaterDemand}), "
                 + $"power {stats.UtilityPower}/{u.PowerNeed} ({stats.UtilityPowerCapacity}/{stats.UtilityPowerDemand}), "
-                + $"{stats.UtilityRegions} service region(s) of {regions.Count}, {reserved.Count} reserved blocks";
+                + $"{stats.UtilityRegions} service region(s) of {regions.Count} (dry {dryRegions}), {reserved.Count} reserved blocks";
             stats.UtilityNote = u.Note;
         }
     }

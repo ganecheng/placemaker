@@ -54,8 +54,9 @@ namespace Placemaker.Game.City
 
     public sealed class CitySiteCaptureService
     {
-        private const int SiteNetCap = 8000;
-        private const int ObstacleCap = 4000;
+        // (V10) larger existing cities: capture many more net segments / obstacles before truncating
+        private const int SiteNetCap = 24000;
+        private const int ObstacleCap = 12000;
         private const int BoxesPerAxis = 8;
 
         private readonly EntityManager _em;
@@ -322,7 +323,7 @@ namespace Placemaker.Game.City
                         var flags = _em.GetComponentData<RoadData>(prefab).m_Flags;
                         oneWay = (flags & (global::Game.Prefabs.RoadFlags.DefaultIsForward | global::Game.Prefabs.RoadFlags.DefaultIsBackward)) != 0;
                     }
-                    bool isTrainTrack = false, isPowerLine = false, isMarker = false;
+                    bool isTrainTrack = false, isPowerLine = false, isMarker = false, passUnder = false;
                     if (prefab != Entity.Null)
                     {
                         if (_em.HasComponent<NetData>(prefab))
@@ -330,9 +331,17 @@ namespace Placemaker.Game.City
                             var layers = _em.GetComponentData<NetData>(prefab).m_RequiredLayers;
                             isTrainTrack = (layers & Layer.TrainTrack) == Layer.TrainTrack;
                             isPowerLine = (layers & Layer.PowerlineHigh) == Layer.PowerlineHigh && _em.HasComponent<PowerLineData>(prefab);
+                            // (V10) overhead lines, underground pipes and markers never block a surface road:
+                            // a road passes under them at grade without a tunnel.
+                            const Layer surface = Layer.Road | Layer.TrainTrack | Layer.TramTrack | Layer.SubwayTrack
+                                | Layer.Pathway | Layer.Fence | Layer.NetFence | Layer.Waterway;
+                            const Layer utilities = Layer.PowerlineHigh | Layer.PowerlineLow | Layer.WaterPipe
+                                | Layer.SewagePipe | Layer.StormwaterPipe | Layer.ResourceLine;
+                            passUnder = (layers & surface) == 0 && (layers & utilities) != 0;
                         }
                         if (!isTrainTrack && _em.HasComponent<TrainTrack>(e)) isTrainTrack = true;
                         isMarker = _em.HasComponent<global::Game.Net.Marker>(e);
+                        passUnder |= isPowerLine || isMarker;
                     }
                     // (V8) rail tracks and high-voltage lines are often in an elevated composition layer; the
                     // existing world still has to be visible to the planner's occupancy checks so roads and
@@ -361,6 +370,7 @@ namespace Placemaker.Game.City
                         IsTrainTrack = isTrainTrack,
                         IsPowerLine = isPowerLine,
                         IsMarker = isMarker,
+                        PassUnder = passUnder,
                         StartNodeId = startNode,
                         EndNodeId = endNode,
                         NodeOffset = nodeOffset,

@@ -144,7 +144,7 @@ function normalizePlan(v: unknown): PlanView | null {
         roadKm: num(sm.roadKm), highwayKm: num(sm.highwayKm), arterialKm: num(sm.arterialKm),
         collectorKm: num(sm.collectorKm), localKm: num(sm.localKm), roadItems: num(sm.roadItems),
         zoneCells: num(sm.zoneCells), zoningQuads: num(sm.zoningQuads), gates: num(sm.gates),
-        gatesAttached: num(sm.gatesAttached), connected: sm.connected === true, components: num(sm.components), tunnels: num(sm.tunnels), tunnelUnmet: num(sm.tunnelUnmet), tunnelLengthM: num(sm.tunnelLengthM),
+        gatesAttached: num(sm.gatesAttached), connected: sm.connected === true, components: num(sm.components), tunnels: num(sm.tunnels), tunnelUnmet: num(sm.tunnelUnmet), tunnelSkipped: num(sm.tunnelSkipped), tunnelLengthM: num(sm.tunnelLengthM),
         skippedCells: num(sm.skippedCells), skippedWater: num(sm.skippedWater), skippedSteep: num(sm.skippedSteep),
         skippedObstacle: num(sm.skippedObstacle), skippedMargin: num(sm.skippedMargin),
         serviceRegions: num(sm.serviceRegions), residents: num(sm.residents), jobs: num(sm.jobs),

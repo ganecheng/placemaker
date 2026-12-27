@@ -151,6 +151,8 @@ namespace Placemaker.Core.City
         public string ValidationNote = "";
         // V9: underpasses (tunnel profiles) where roads cross the highway corridor.
         public int Tunnels, TunnelUnmet;
+        /// <summary>(V10) Grid edges dropped whole because a crossing of an existing road / rail track could not fit a tunnel.</summary>
+        public int TunnelSkipped;
         public float TunnelLengthM;
         /// <summary>(V9) Connector roads routed by A* to join grid components the highway no longer links.</summary>
         public int ConnectorAstar;
@@ -207,6 +209,12 @@ namespace Placemaker.Core.City
         public float TunnelMaxLength = 200f;
         /// <summary>(V9) Minimum ground road (m) between a junction node and a tunnel portal point.</summary>
         public float TunnelJunctionLead = 6f;
+        /// <summary>(V10) Side clearance (m) next to an existing road / rail track in the tunnel corridor.</summary>
+        public float TunnelNetClearance = 0.5f;
+        /// <summary>(V10) Ground cover (m) over a road tunnel under an existing rail track.</summary>
+        public float TunnelRailCover = 7.0f;
+        /// <summary>(V10) Ground cover (m) over a road tunnel under an existing road.</summary>
+        public float TunnelRoadCover = 8.0f;
         /// <summary>(V9) Real half width source: the highway carriageway prefab width (m); the game replaces it with the prefab's width before planning.</summary>
         public float HighwayPrefabWidth = 20f;
         /// <summary>(V9) Cell size (m) of the crossing-safe highway route search.</summary>
@@ -386,15 +394,6 @@ namespace Placemaker.Core.City
             public string TunnelWhy;
         }
 
-        private sealed class Crossing
-        {
-            public BaseEdge Edge;
-            public int ChainIndex;
-            public ChainSeg Seg;
-            public float T, U;
-            public bool Joined;
-        }
-
         private sealed class FinalEdge
         {
             public float2 A, B;
@@ -506,7 +505,9 @@ namespace Placemaker.Core.City
                     float2 p = math.lerp(a, b, k / (float)steps);
                     if (site.WaterAt(p) > settings.WaterDepth) return false;
                     if (site.SlopeAt(p) > settings.MaxGrade) return false;
-                    if (site.Occupied(p, half)) return false;
+                    // (V10) existing roads / rail tracks are crossed with a tunnel profile in step 3;
+                    // overhead lines and pipes are passed under at grade.
+                    if (site.HardOccupied(p, half)) return false;
                 }
                 return true;
             }
@@ -514,7 +515,7 @@ namespace Placemaker.Core.City
             {
                 if (site.WaterAt(p) > settings.WaterDepth) return false;
                 if (site.SlopeAt(p) > settings.MaxGrade) return false;
-                return !site.Occupied(p, settings.WidthOf(cl) * 0.5f + settings.Clearance);
+                return !site.NodeOccupied(p, settings.WidthOf(cl) * 0.5f + settings.Clearance);
             }
 
             cancel.ThrowIfCancellationRequested();
@@ -677,56 +678,88 @@ namespace Placemaker.Core.City
             progress?.Invoke(0.55);
             cancel.ThrowIfCancellationRequested();
 
-            // ── 3. (V9) highway crossings: the highway stays whole and makes no at-grade junction with ordinary
-            //      roads. Every crossing road dives under the highway (ground / ramp / tunnel / ramp / ground). ──
-            if (chains.Count > 0)
+            // ── 3. (V9/V10) underpasses: a grid road keeps its line across our highway corridor and across
+            //      existing roads / rail tracks; it dives under them (ground / ramp / tunnel / ramp / ground).
+            //      Overhead power lines, pipes and markers were already ignored at grade. ──
             {
-                var byEdge = new Dictionary<BaseEdge, List<Crossing>>();
+                var byEdge = new Dictionary<BaseEdge, (List<(float S, float Sin, float Half, float Cover)> Cross, bool Highway)>();
+                float hwyHalf = settings.WidthOf(CityRoadClass.Highway) * 0.5f + settings.Clearance;
+                var netCross = new List<CitySite.NetCrossing>();
                 foreach (var baseEdge in bases)
                 {
                     float len = baseEdge.Length;
                     if (len < 1e-3f) continue;
-                    for (int ci = 0; ci < chains.Count; ci++)
+                    List<(float S, float Sin, float Half, float Cover)> list = null;
+                    bool highwayCross = false;
+                    if (chains.Count > 0)
                     {
-                        foreach (var seg in chains[ci].Segs)
-                        {
-                            if (!SegmentIntersect(baseEdge.P0, baseEdge.P1, seg.A, seg.B, out float t, out float u)) continue;
-                            if (t <= 0.015f || t >= 0.985f) continue;
-                            if (!byEdge.TryGetValue(baseEdge, out var bl)) byEdge[baseEdge] = bl = new List<Crossing>();
-                            bl.Add(new Crossing { Edge = baseEdge, ChainIndex = ci, Seg = seg, T = t, U = u });
-                        }
+                        for (int ci = 0; ci < chains.Count; ci++)
+                            foreach (var seg in chains[ci].Segs)
+                            {
+                                if (!SegmentIntersect(baseEdge.P0, baseEdge.P1, seg.A, seg.B, out float t, out float u)) continue;
+                                if (t <= 0.015f || t >= 0.985f) continue;
+                                float2 d = baseEdge.P1 - baseEdge.P0;
+                                float segLen = math.max(1e-4f, math.distance(seg.A, seg.B));
+                                float sin = math.abs(d.x * (seg.B - seg.A).y - d.y * (seg.B - seg.A).x) / math.max(1e-4f, len * segLen);
+                                if (list == null) list = new List<(float, float, float, float)>();
+                                list.Add((t * len, math.max(0.2f, sin), hwyHalf, settings.TunnelCover));
+                                highwayCross = true;
+                            }
                     }
+                    netCross.Clear();
+                    site.CollectTunnelCrossings(baseEdge.P0, baseEdge.P1, settings.WidthOf(baseEdge.Class) * 0.5f, settings.TunnelNetClearance, netCross);
+                    if (netCross.Count > 0)
+                    {
+                        if (list == null) list = new List<(float, float, float, float)>();
+                        foreach (var nc in netCross)
+                            list.Add((nc.S, math.max(0.05f, nc.Sin), nc.Half, nc.Rail ? settings.TunnelRailCover : settings.TunnelRoadCover));
+                    }
+                    if (list != null) byEdge[baseEdge] = (list, highwayCross);
                 }
                 foreach (var kv in byEdge)
                 {
                     var edge = kv.Key;
+                    var crossingList = kv.Value.Cross;
+                    bool highwayCross = kv.Value.Highway;
+                    float edgeHalf = settings.WidthOf(edge.Class) * 0.5f;
                     var terrain = CityEdgeTerrain.Build(edge.P0, edge.P1, site.HeightAt);
-                    var list = new List<CityUnderpass.Crossing>(kv.Value.Count);
-                    foreach (var c in kv.Value)
+                    var list = new List<CityUnderpass.Crossing>(crossingList.Count);
+                    bool shallow = false;
+                    foreach (var c in crossingList)
                     {
-                        float2 d = edge.P1 - edge.P0;
-                        float segLen = math.max(1e-4f, math.distance(c.Seg.A, c.Seg.B));
-                        float sin = math.abs(d.x * (c.Seg.B - c.Seg.A).y - d.y * (c.Seg.B - c.Seg.A).x) / math.max(1e-4f, edge.Length * segLen);
-                        list.Add(new CityUnderpass.Crossing(c.T * edge.Length, math.max(0.2f, sin)));
+                        if (c.Sin < 0.15f) shallow = true;
+                        list.Add(new CityUnderpass.Crossing(c.S, c.Sin, c.Half, c.Cover));
                     }
-                    if (CityUnderpass.TryBuild(settings.WidthOf(edge.Class), terrain, list, settings, out var profile, out string why, out float coverMin))
+                    CityTunnelPiece[] profile = null;
+                    string why = "";
+                    bool fits = !shallow && CityUnderpass.TryBuild(settings.WidthOf(edge.Class), terrain, list, settings, out profile, out why, out float coverMin);
+                    if (fits)
                     {
                         edge.TunnelProfile = profile;
                     }
+                    else if (highwayCross)
+                    {
+                        // a highway crossing without a fit: fall back to a corridor cut and report it (never a silent overlap)
+                        edge.TunnelUnmet = true;
+                        edge.TunnelWhy = shallow ? "crossing too shallow" : why;
+                        foreach (var c in crossingList)
+                        {
+                            float trimM = c.Half + edgeHalf + 1.5f;
+                            float trimT = trimM / (edge.Length * math.max(0.3f, c.Sin));
+                            (edge.Cuts ?? (edge.Cuts = new List<double2>())).Add(new double2(c.S / edge.Length - trimT, c.S / edge.Length + trimT));
+                        }
+                    }
                     else
                     {
-                        // conflict without a fit: fall back to the V8 corridor cut and report it (never a silent overlap)
-                        edge.TunnelUnmet = true;
-                        edge.TunnelWhy = why;
-                        float hw = settings.WidthOf(CityRoadClass.Highway) * 0.5f;
-                        foreach (var c in kv.Value)
+                        // (V10) an optional grid crossing of an existing road / rail track that cannot fit a tunnel:
+                        // drop the whole edge instead of leaving dead-end stubs against the obstacle.
+                        (edge.Cuts ?? (edge.Cuts = new List<double2>())).Add(new double2(0.0, 1.0));
+                        stats.TunnelSkipped++;
+                        if (stats.TunnelSkipped <= 4)
                         {
-                            float2 d = edge.P1 - edge.P0;
-                            float segLen = math.max(1e-4f, math.distance(c.Seg.A, c.Seg.B));
-                            float sin = math.abs(d.x * (c.Seg.B - c.Seg.A).y - d.y * (c.Seg.B - c.Seg.A).x) / math.max(1e-4f, edge.Length * segLen);
-                            float trimM = hw + settings.WidthOf(edge.Class) * 0.5f + settings.Clearance + 1.5f;
-                            float trimT = trimM / (edge.Length * math.max(0.3f, sin));
-                            (edge.Cuts ?? (edge.Cuts = new List<double2>())).Add(new double2(c.T - trimT, c.T + trimT));
+                            float sMin = float.MaxValue, sMax = float.MinValue;
+                            foreach (var c in crossingList) { sMin = math.min(sMin, c.S); sMax = math.max(sMax, c.S); }
+                            layout.HighwayNote += (layout.HighwayNote.Length > 0 ? "; " : "") + $"skip {edge.Class} L {edge.Length:F0} x{crossingList.Count} S {sMin:F0}..{sMax:F0} half {crossingList[0].Half:F1} ({why})";
                         }
                     }
                 }

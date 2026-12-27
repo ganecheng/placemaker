@@ -81,6 +81,8 @@ const FACILITY_LABELS: Record<string, [string, string]> = {
     BasketballCourt01: ["Placemaker.UI.Facility.BasketballCourt01", "Basketball court"],
     BicyclePark01: ["Placemaker.UI.Facility.BicyclePark01", "Bicycle park"],
     BotanicalGarden01: ["Placemaker.UI.Facility.BotanicalGarden01", "Botanical garden"],
+    CityPark02: ["Placemaker.UI.Facility.CityPark02", "Small plaza"],
+    SunkenPlaza01: ["Placemaker.UI.Facility.SunkenPlaza01", "Business plaza"],
     GroundwaterPumpingStation01: ["Placemaker.UI.Facility.GroundwaterPumpingStation01", "Groundwater pumping station"],
     WaterPumpingStation01: ["Placemaker.UI.Facility.WaterPumpingStation01", "Water pumping station"],
     DesalinationPlant01: ["Placemaker.UI.Facility.DesalinationPlant01", "Desalination plant"],
@@ -634,8 +636,12 @@ const PreviewStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                 </div>
                 <div className={s.miniRows}>
                     <div className={s.miniRow}>
-                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.ResidentsJobs", "Planned residents / jobs")}</div>
-                        <div className={s.miniVal}>{fmtInt(sm.residents)} / {fmtInt(sm.jobs)}</div>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Residents", "Planned residents")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.residents)}</div>
+                    </div>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Jobs", "Planned jobs")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.jobs)}</div>
                     </div>
                     <div className={s.miniRow}>
                         <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Components", "Separate street districts")}</div>
@@ -647,7 +653,7 @@ const PreviewStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     </div>
                     {sm.undevelopedBlocks > 0 ? (
                         <div className={s.miniRow} data-testid="plan-undeveloped">
-                            <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Undeveloped", "Undeveloped blocks (no water source)")}</div>
+                            <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Undeveloped", "Undeveloped blocks (no water source or isolated)")}</div>
                             <div className={classNames(s.miniVal, s.badText)}>{fmtInt(sm.undevelopedBlocks)}</div>
                         </div>
                     ) : null}
@@ -656,12 +662,24 @@ const PreviewStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                         <div className={classNames(s.miniVal, { [s.badText]: !sm.connected && sm.gates > 0 })}>{fmtInt(sm.gatesAttached)} / {fmtInt(sm.gates)}</div>
                     </div>
                     <div className={s.miniRow}>
-                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Underpass", "Highway underpasses")}</div>
-                        <div className={classNames(s.miniVal, { [s.badText]: sm.tunnelUnmet > 0 })}>{fmtInt(sm.tunnels)} {t("Placemaker.UI.Preview.Pieces", "pcs")} · {fmtInt(sm.tunnelLengthM)} m{sm.tunnelUnmet > 0 ? " · " + t("Placemaker.UI.Preview.Missing2", "{0} failed", [fmtInt(sm.tunnelUnmet)]) : ""}</div>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.ServiceRegions", "Utility regions")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.serviceRegions)}</div>
+                    </div>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Underpass", "Underpasses (highway, rail, existing roads)")}</div>
+                        <div className={classNames(s.miniVal, { [s.badText]: sm.tunnelUnmet > 0 })}>{fmtInt(sm.tunnels)} {t("Placemaker.UI.Preview.Pieces", "pcs")} · {fmtInt(sm.tunnelLengthM)} m{sm.tunnelSkipped > 0 ? " · " + t("Placemaker.UI.Preview.SkippedCrossings", "{0} skipped", [fmtInt(sm.tunnelSkipped)]) : ""}{sm.tunnelUnmet > 0 ? " · " + t("Placemaker.UI.Preview.Missing2", "{0} failed", [fmtInt(sm.tunnelUnmet)]) : ""}</div>
                     </div>
                     <div className={s.miniRow}>
                         <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Skipped", "Cells left out")}</div>
-                        <div className={s.miniVal}>{fmtInt(sm.skippedCells)} {t("Placemaker.UI.Preview.CellsShort", "cells")} ({t("Placemaker.UI.Preview.SkippedWater", "water {0}", [fmtInt(sm.skippedWater)])}, {t("Placemaker.UI.Preview.SkippedSteep", "steep {0}", [fmtInt(sm.skippedSteep)])}, {t("Placemaker.UI.Preview.SkippedObstacle", "obstacle {0}", [fmtInt(sm.skippedObstacle)])})</div>
+                        <div className={s.miniVal}>{fmtInt(sm.skippedCells)} {t("Placemaker.UI.Preview.CellsShort", "cells")}</div>
+                    </div>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.SkippedBreakdown", "of which: water / steep / obstacle")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.skippedWater)} / {fmtInt(sm.skippedSteep)} / {fmtInt(sm.skippedObstacle)}</div>
+                    </div>
+                    <div className={s.miniRow} data-testid="plan-validation">
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Validation", "Planning checks (overlaps / invalid)")}</div>
+                        <div className={classNames(s.miniVal, { [s.badText]: sm.validationOverlaps > 0 || sm.validationInvalid > 0 })}>{fmtInt(sm.validationOverlaps)} / {fmtInt(sm.validationInvalid)}</div>
                     </div>
                     <div className={s.miniRow}>
                         <div className={s.miniLabel}>{t("Placemaker.UI.Preview.PlanTime", "Planning time")}</div>

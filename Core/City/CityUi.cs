@@ -142,6 +142,7 @@ namespace Placemaker.Core.City
                 .Set("components", st.ComponentCount)
                 .Set("tunnels", st.Tunnels)
                 .Set("tunnelUnmet", st.TunnelUnmet)
+                .Set("tunnelSkipped", st.TunnelSkipped)
                 .Set("tunnelLengthM", Round(st.TunnelLengthM, 0))
                 .Set("skippedCells", st.SkippedCells)
                 .Set("skippedWater", st.SkippedWater)

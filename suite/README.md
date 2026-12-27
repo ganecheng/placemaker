@@ -6,6 +6,7 @@
 | 场景集 | 内容 |
 | --- | --- |
 | `city.json` | 新档暂停 → 选择/切换模板、修改商业/工业/公园、另存自定义模板、删除模板 → 预览（整城骨架与数量）→ 依次建造 → 截图/地形图 → 真实 45 s 模拟生长与设施统计；第二个场景验证建造中途取消并恢复速度 |
+| `city-plazas-tunnels.json` | Plains 地图上深圳模板、公园升到优质：预览检查广场分项（小型/商务广场）、既有公路/铁路下穿与跳过统计、规划校验行与无告警；再整城建造并核对广场实体与 0 失败 |
 | `city-templates.json` | 7 个内置模板逐一规划整张地图（不建造），检查每个模板的水、排污、电力与服务告警 |
 | `city-cancel-plan.json` | 预览规划进行中取消，回到设计步骤并恢复原速度 |
 
@@ -25,5 +26,5 @@ powershell -File tools\suite\Run-Suite.ps1 -Set suite\scenarios\city.json -Direc
 - 场景中的 `{"do":"city","action":"..."}` 步骤由 `Game/Suite/SuiteSteps.City.cs` 驱动真实面板按钮（有
   `data-testid` 时点击，否则触发 `Placemaker.<trigger>` / 直接调用 `ICityService`），步骤记录里的 `ui.path`
   说明走了哪条路径；`grow` / `facts` 使用套件现成的城市模拟与设施统计。
-- 开发迭代常用：`dotnet test Tests/Placemaker.Tests/Placemaker.Tests.csproj -c Release`（56 项）；
+- 开发迭代常用：`dotnet test Tests/Placemaker.Tests/Placemaker.Tests.csproj -c Release`（59 项）；
   完整构建 `dotnet build Placemaker.csproj -c Release -p:Deploy=false`（含 UI `webpack` 打包）。

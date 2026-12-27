@@ -163,8 +163,11 @@ namespace Placemaker.Tests
             // premium education adds higher education (college); lower levels do not
             Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "college");
             Assert.Contains(l3.Services.Lines, l => l.Role == "college" && l.Prefab == "College01");
-            double p1 = Demand(l1, CityServiceKind.Park), p3 = Demand(l3, CityServiceKind.Park);
+            // standard parks add a small plaza; premium parks upgrade it to the fountain plaza
+            double p1 = Demand(l1, CityServiceKind.Park, l => l.Role != "plaza"), p3 = Demand(l3, CityServiceKind.Park, l => l.Role != "plaza");
             if (p1 > 0) Assert.Equal(1.6 / 1.0, p3 / p1, 2);
+            Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "plaza");
+            Assert.Contains(l3.Services.Lines, l => l.Role == "plaza" && l.Prefab == "SunkenPlaza01");
             // utilities keep planning and utility levels never remove facilities
             Assert.True(l1.Utilities.Buildings.Count >= 0);
             Assert.True(l3.Stats.UtilityWaterCapacity >= 0);
