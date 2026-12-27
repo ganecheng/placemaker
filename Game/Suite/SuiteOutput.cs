@@ -190,6 +190,10 @@ namespace Placemaker.Game.Suite
                         }
                         report["scenarios"] = rows;
                     }
+                    // (V11) a FAIL verdict makes the queue report an error so Send-Suite / queued runs exit 1
+                    int failedScenarios = _states.Count(st => (string)st.Result["verdict"] == "FAIL");
+                    report["verdict"] = failedScenarios == 0 ? "PASS" : "FAIL";
+                    if (failedScenarios > 0 && report["error"] == null) report["error"] = $"FAIL: {failedScenarios} scenario(s) failed";
                     report["finishedUtc"] = DateTime.UtcNow.ToString("o");
                     report["contact"] = Path.Combine(_out, "contact.html");
                     AtomicWrite(Path.Combine(inbox, name + ".result.json"), report.ToString(Formatting.Indented));
@@ -204,7 +208,8 @@ namespace Placemaker.Game.Suite
 
         private JObject Row(ScenarioState st) => new JObject
         {
-            ["id"] = st.S.Id, ["status"] = st.Result["status"], ["refused"] = st.Result["refused"], ["failure"] = st.Result["failure"],
+            ["id"] = st.S.Id, ["status"] = st.Result["status"], ["verdict"] = st.Result["verdict"], ["verdictReasons"] = st.Result["verdictReasons"],
+            ["refused"] = st.Result["refused"], ["failure"] = st.Result["failure"],
             ["block"] = st.S.Block?.Id, ["kind"] = st.S.Block?.Kind.ToString(), ["sec"] = st.Result["scenarioSec"],
             ["stepErrors"] = new JArray((st.Result["steps"] as JArray ?? new JArray()).OfType<JObject>().Where(x => x["error"] != null).Select(x => $"step {x["i"]} {x["do"]}: {x["error"]}")),
             ["resultFile"] = Path.Combine(_results, $"{st.FileIndex + 1:D2}-{Safe(st.S.Id)}.json"), ["shots"] = st.Result["shots"],
@@ -267,13 +272,27 @@ namespace Placemaker.Game.Suite
                     var b = st.S.Block;
                     rows.Add(new JObject
                     {
-                        ["id"] = st.S.Id, ["status"] = r["status"], ["block"] = b?.Id, ["kind"] = b?.Kind.ToString(), ["siteRequested"] = st.S.Site,
+                        ["id"] = st.S.Id, ["status"] = r["status"], ["verdict"] = r["verdict"], ["verdictReasons"] = r["verdictReasons"],
+                        ["block"] = b?.Id, ["kind"] = b?.Kind.ToString(), ["siteRequested"] = st.S.Site,
                         ["streets"] = b == null ? null : $"W {b.West} / E {b.East} / S {b.South} / N {b.North}",
                         ["sec"] = r["scenarioSec"], ["failure"] = r["failure"], ["unready"] = r["unready"], ["refused"] = r["refused"],
                         ["buildPath"] = r["buildPath"], ["pace"] = r["pace"], ["planComputeMs"] = r["waitsMs"]?["planComputeMs"], ["shots"] = r["shots"], ["waitsMs"] = r["waitsMs"], ["timeouts"] = r["timeouts"],
                     });
                 }
                 _summary["scenarios"] = rows;
+                // (V11) automated run verdict: PASS only when every scenario passed and nothing else failed
+                int failed = _states.Count(st => (string)st.Result["verdict"] == "FAIL");
+                int pending = _states.Count(st => st.Result["verdict"] == null);
+                var verdictReasons = new JArray();
+                if (_summary["fatal"] != null) verdictReasons.Add("fatal: " + _summary["fatal"]);
+                if (_summary["aborted"] != null) verdictReasons.Add("aborted in phase " + _summary["aborted"]["phase"]);
+                if (_summary["wrongBuild"] != null) verdictReasons.Add("wrong build");
+                if (_summary["schemaErrors"] is JArray se2 && se2.Count > 0) verdictReasons.Add("schema errors");
+                if (failed > 0) verdictReasons.Add($"{failed} scenario(s) failed");
+                if (pending > 0) verdictReasons.Add($"{pending} scenario(s) without verdict");
+                if (_states.Count == 0) verdictReasons.Add("no scenarios ran");
+                _summary["verdict"] = verdictReasons.Count == 0 ? "PASS" : "FAIL";
+                _summary["verdictReasons"] = verdictReasons;
                 _summary["fidelity"] = Fidelity();
                 AtomicWrite(Path.Combine(_out, "summary.json"), _summary.ToString(Formatting.Indented));
                 AtomicWrite(Path.Combine(_out, "summary.md"), SummaryMarkdown());
@@ -303,6 +322,8 @@ namespace Placemaker.Game.Suite
             sb.AppendLine();
             sb.AppendLine("**" + Headline() + "**");
             sb.AppendLine();
+            sb.AppendLine($"**Verdict: {_summary["verdict"] ?? "FAIL"}**" + ((_summary["verdictReasons"] as JArray)?.Count > 0 ? " — " + string.Join("; ", _summary["verdictReasons"]) : ""));
+            sb.AppendLine();
             sb.AppendLine("Read the logs: `logs/Placemaker.log` (what Placemaker did: plans, the build audit, left-out pieces, errors), `logs/Player.log` (the game's own errors), `suite.log` (what the runner did, step by step, with timings).");
             sb.AppendLine("Pictures in order: `contact.html`. Each scenario's steps: `scenarios/NN-<id>.json`.");
             sb.AppendLine();
@@ -318,14 +339,14 @@ namespace Placemaker.Game.Suite
             if (_summary["batchStopped"] != null) sb.AppendLine($"\n**BATCH STOPPED:** {_summary["batchStopped"]}");
             if (_summary["schemaErrors"] is JArray se && se.Count > 0) sb.AppendLine($"\n**Schema errors:** {se.ToString(Formatting.None)}");
             sb.AppendLine();
-            sb.AppendLine("| # | scenario | block (asked) | status | build path | s | plan ms | shots |");
-            sb.AppendLine("|---|---|---|---|---|---|---|---|");
+            sb.AppendLine("| # | scenario | block (asked) | status | verdict | build path | s | plan ms | shots |");
+            sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
             for (int i = 0; i < _states.Count; i++)
             {
                 var st = _states[i];
                 var r = st.Result;
                 int shots = (r["shots"] as JObject)?.Count ?? 0;
-                sb.AppendLine($"| {i + 1} | {st.S.Id} | {st.S.Block?.Id} {st.S.Block?.Kind} ({st.S.Site}) | {r["status"]}{(r["failure"] != null ? ": " + r["failure"] : "")} | {r["buildPath"]} | {r["scenarioSec"]} | {r["waitsMs"]?["planComputeMs"]} | {shots} |");
+                sb.AppendLine($"| {i + 1} | {st.S.Id} | {st.S.Block?.Id} {st.S.Block?.Kind} ({st.S.Site}) | {r["status"]}{(r["failure"] != null ? ": " + r["failure"] : "")} | {r["verdict"]} | {r["buildPath"]} | {r["scenarioSec"]} | {r["waitsMs"]?["planComputeMs"]} | {shots} |");
             }
             sb.AppendLine();
             var withErrors = _states.Where(st => (st.Result["steps"] as JArray)?.OfType<JObject>().Any(x => x["error"] != null) ?? false).ToList();

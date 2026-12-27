@@ -43,6 +43,7 @@ namespace Placemaker.Game.UI
             Trigger("cityBuild", () => _city?.StartJob());
             Trigger("cityBuildCancel", () => _city?.CancelJob());
             Trigger("cityToDesign", () => _city?.EnterDesign());
+            Trigger("cityHeat", () => _city?.ToggleOverlayHeat());
         }
 
         private void Toggle() => SetView(_city == null || !_city.ViewOpen);

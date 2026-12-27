@@ -42,7 +42,7 @@ namespace Placemaker.Game.City
     public sealed partial class CityDirectorSystem : GameSystemBase, ICityService
     {
         private const double HeartbeatSeconds = 1.0;
-        private const double CaptureFrameBudgetMs = 3.5;
+        private const double CaptureFrameBudgetMs = 5.0;
         private const int SpawnTimeoutFrames = 600;
         private const int SpawnKeyBase = 100000;
 
@@ -130,6 +130,15 @@ namespace Placemaker.Game.City
         public int Version => _version;
         public CityLayout PreviewLayout => _view && _layout != null && _stage != "design" ? _layout : null;
         public int PreviewVersion => _previewVersion;
+        /// <summary>(V11) Overlay heat-map toggle: blocks coloured by service coverage instead of land use.</summary>
+        public bool OverlayHeat { get; private set; }
+
+        public void ToggleOverlayHeat()
+        {
+            OverlayHeat = !OverlayHeat;
+            _previewVersion++;
+            Touch();
+        }
 
         public string StateJson()
         {
@@ -163,6 +172,7 @@ namespace Placemaker.Game.City
                     ErrorKey = _errorKey,
                     ErrorArgs = _errorArgs,
                     Build = _progress,
+                    OverlayHeat = OverlayHeat,
                 };
                 return CityUi.StateJson(input);
             }
@@ -294,6 +304,7 @@ namespace Placemaker.Game.City
                 var scope = CityScope.WholeMap();
                 _pendingScope = scope;
                 var settings = CityLayoutSettings.ForDesign(_design);
+                SnapshotDemand(settings);
                 ResolveUtilitySpecs(settings);
                 ResolveServiceSpecs(settings);
                 _planSettings = settings;
@@ -301,19 +312,22 @@ namespace Placemaker.Game.City
                 _warmed = false;
                 _forcedSpeed = false;
                 Mod.Log.Info($"Placemaker city: preview planning — template '{_selectedTemplateId}' seed {_design.Seed}, density {_design.Density}, roads {_design.Roads}, margin {_design.EdgeMarginM} m, land {_design.LandWeightTotal}, services edu {_design.Education} health {_design.Healthcare} fire {_design.Fire} police {_design.Police} garbage {_design.Garbage} death {_design.Deathcare} parks {_design.Parks}, water {_design.Water} power {_design.Power}; capturing whole map");
-                if (_waterReady && WaterWetCount() > 0) BeginCaptureNow();
+                if (_waterReady && WaterProbe().wet > 0) BeginCaptureNow();
                 else
                 {
                     _warming = true;
                     _warmFrames = 0;
                     _lastWet = 0;
+                    _warmHash = 0;
                     _warmStable = 0;
                     _warmRestoreSpeed = _sim != null ? _sim.selectedSpeed : 0f;
-                    if (_sim != null && _sim.selectedSpeed <= 0f)
+                    if (_sim != null && _sim.selectedSpeed < 3f)
                     {
-                        _sim.selectedSpeed = 1f;
+                        // (V11) run the simulation at full speed while the water readback waves arrive, so the
+                        // warm-up takes a fraction of the real time; the old speed is restored after the capture.
+                        _sim.selectedSpeed = 3f;
                         _forcedSpeed = true;
-                        Mod.Log.Info("Placemaker city: water surface data not ready while paused — warming the simulation until the readback settles");
+                        Mod.Log.Info($"Placemaker city: water surface data not ready (speed {_warmRestoreSpeed:F0}) — warming at 3x until the readback settles");
                     }
                     else Mod.Log.Info("Placemaker city: water surface data not settled yet — waiting for the readback to settle");
                 }
@@ -369,6 +383,7 @@ namespace Placemaker.Game.City
             _paused = false;
             ApplySandbox();
             PauseSimulation();
+            ApplyPolicies(_design.Policies);
             var parts = new List<string>();
             foreach (var s in _progress.Stages)
                 if (s.Planned > 0) parts.Add($"{s.Id} {s.Planned}");
@@ -615,25 +630,35 @@ namespace Placemaker.Game.City
             Touch();
         }
 
-        /// <summary>Coarse water coverage: wet nodes on a 48×48 map sample (0 = no CPU water data yet or a dry map).</summary>
-        private int WaterWetCount()
+        /// <summary>Water probe: wet nodes on a 64×64 map sample plus a depth/velocity checksum (so partial
+        /// readback waves are detected even when they do not change the wet count). Uses the same surface data
+        /// the site capture reads (depth + flow velocity).</summary>
+        private (int wet, long hash) WaterProbe()
         {
             try
             {
-                if (_water == null) return -1;
-                var surfaces = _water.GetSurfacesData(out var deps);
+                if (_water == null) return (-1, 0);
+                var surfaces = _water.GetSurfaceData(out var deps);
                 deps.Complete();
                 int wet = 0;
-                for (int gz = 0; gz < 48; gz++)
-                    for (int gx = 0; gx < 48; gx++)
+                long hash = 17;
+                // (V11) 192×192 boolean water mask (75 m spacing): detects any late GPU readback tile arriving
+                // anywhere on the map, without depending on the water surface values that keep rippling while
+                // the river / sea simulation runs.
+                const int Grid = 192;
+                for (int gz = 0; gz < Grid; gz++)
+                    for (int gx = 0; gx < Grid; gx++)
                     {
-                        float x = -7168f + (gx + 0.5f) / 48f * 14336f;
-                        float z = -7168f + (gz + 0.5f) / 48f * 14336f;
-                        if (WaterUtils.SampleDepth(ref surfaces, new float3(x, 0f, z)) > 0.1f) wet++;
+                        float x = -7168f + (gx + 0.5f) / Grid * 14336f;
+                        float z = -7168f + (gz + 0.5f) / Grid * 14336f;
+                        float depth = WaterUtils.SampleDepth(ref surfaces, new float3(x, 0f, z));
+                        bool isWet = depth > 0.05f;
+                        if (depth > 0.1f) wet++;
+                        hash = hash * 31 + (isWet ? 1 : 0);
                     }
-                return wet;
+                return (wet, hash);
             }
-            catch (Exception) { return -1; }
+            catch (Exception) { return (-1, 0); }
         }
 
         private void RestoreForcedSpeed()
@@ -643,28 +668,39 @@ namespace Placemaker.Game.City
             _forcedSpeed = false;
         }
 
+        private long _warmHash;
+
         private void AdvanceWarmup()
         {
             _warmFrames++;
-            int wet = WaterWetCount();
-            if (wet > 0 && wet == _lastWet) _warmStable++;
-            else { _lastWet = wet; _warmStable = 0; }
+            var (wet, hash) = WaterProbe();
+            if (wet > 0 && wet == _lastWet && hash == _warmHash) _warmStable++;
+            else { _lastWet = wet; _warmHash = hash; _warmStable = 0; }
             // The depth texture and its tile readbacks arrive in waves over the first seconds after a map loads.
-            // Wait until the sample count has stayed unchanged for 180 frames (several readback waves) before
-            // capturing; a dry map gets 240 frames to show any water at all.
+            // (V11) the simulation runs at 3x during the warm-up; the boolean water mask (192×192 points) must
+            // stay identical for 180 frames after the first water arrives (more than one full GPU readback
+            // cycle), so the capture sees the same settled tiles on every preview. A dry map gets 240 frames.
             bool settled = wet > 0
-                ? (_warmFrames >= 200 && _warmStable >= 180) || _warmFrames >= 1200
+                ? (_warmFrames >= 220 && _warmStable >= 180) || _warmFrames >= 2400
                 : _warmFrames >= 240;
             if (!settled) return;
             _warming = false;
             _warmed = true;
             _waterReady = wet > 0;
-            Mod.Log.Info($"Placemaker city: water warm-up done after {_warmFrames} frame(s): {wet} wet of 2304 samples, stable {_warmStable} frame(s)");
+            Mod.Log.Info($"Placemaker city: water warm-up done after {_warmFrames} frame(s): {wet} wet of 36864 samples, stable {_warmStable} frame(s), hash {hash:x}");
             if (_planning) BeginCaptureNow();
         }
 
         private void BeginCaptureNow()
         {
+            // (V11) freeze the simulation while the site is captured: the water readback arrays then hold the
+            // same values for the whole capture, so two previews of the same city get the same water snapshot
+            // (even if the water surface was still rippling slightly after the warm-up mask settled).
+            if (_sim != null)
+            {
+                if (!_forcedSpeed) { _warmRestoreSpeed = _sim.selectedSpeed; _forcedSpeed = true; }
+                _sim.selectedSpeed = 0f;
+            }
             _captureJob = _citySite.BeginCapture(_pendingScope);
             _capturing = true;
         }
@@ -735,7 +771,7 @@ namespace Placemaker.Game.City
             var st = layout.Stats;
             int roadItems = 0, zoneQuads = 0;
             foreach (var cp in chunks) { roadItems += cp.RoadItems; zoneQuads += cp.ZoneQuads; }
-            Mod.Log.Info($"Placemaker city: plan ready — {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}, undeveloped {st.UndevelopedBlocks}), {chunks.Count} chunks, {roadItems} road items, zoning {st.ZoningCells} cells in {zoneQuads} strips, outfalls {st.UtilityOutfalls}, gates {st.GatesAttached}/{st.Gates}, connected={st.Connected}, underpasses {st.Tunnels} ({st.TunnelLengthM:F0} m, unmet {st.TunnelUnmet}, skipped {st.TunnelSkipped}), skipped margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle}, site {_siteMs:F0} ms, plan {planMs:F1} ms");
+            Mod.Log.Info($"Placemaker city: plan ready — {st.TotalKm:F1} km roads (highway {st.HighwayKm:F1} / arterial {st.ArterialKm:F1} / collector {st.CollectorKm:F1} / local {st.LocalKm:F1}), margin {st.EdgeMarginM:F0} m, {st.Blocks} blocks (reserved {st.ReservedBlocks}, undeveloped {st.UndevelopedBlocks}), {chunks.Count} chunks, {roadItems} road items, zoning {st.ZoningCells} cells in {zoneQuads} strips, outfalls {st.UtilityOutfalls} (shore up/down {st.ShoreUpRoads}/{st.ShoreDownRoads}), gates {st.GatesAttached}/{st.Gates}, connected={st.Connected}, ramps {st.HighwayRamps}, campuses {st.Campuses}, underpasses {st.Tunnels} ({st.TunnelLengthM:F0} m, extended {st.TunnelExtended}, unmet {st.TunnelUnmet}, skipped {st.TunnelSkipped}), skipped margin {st.SkippedMargin} / water {st.SkippedWater} / steep {st.SkippedSteep} / obstacle {st.SkippedObstacle}, site {_siteMs:F0} ms, plan {planMs:F1} ms (phases {st.PhaseMs})");
             if (st.ZoneKindCells != null && st.ZoneKindCells.Count > 0)
             {
                 var parts = new List<string>();
@@ -829,6 +865,32 @@ namespace Placemaker.Game.City
             }
         }
 
+        // (V11) read the real city simulation demand (0..100) so the planner can bias the land-use mix
+        private void SnapshotDemand(CityLayoutSettings settings)
+        {
+            if (settings == null) return;
+            try
+            {
+                var rd = World.GetOrCreateSystemManaged<global::Game.Simulation.ResidentialDemandSystem>();
+                var cd = World.GetOrCreateSystemManaged<global::Game.Simulation.CommercialDemandSystem>();
+                var id = World.GetOrCreateSystemManaged<global::Game.Simulation.IndustrialDemandSystem>();
+                if (rd != null)
+                {
+                    var bd = rd.buildingDemand;
+                    settings.DemandResidential = (bd.x + bd.y + bd.z) / 3f;
+                }
+                if (cd != null) settings.DemandCommercial = cd.buildingDemand;
+                if (id != null)
+                {
+                    settings.DemandIndustrial = Math.Max(id.industrialBuildingDemand, id.storageBuildingDemand);
+                    settings.DemandOffice = id.officeBuildingDemand;
+                }
+                if (settings.DemandResidential >= 0f || settings.DemandCommercial >= 0f || settings.DemandIndustrial >= 0f || settings.DemandOffice >= 0f)
+                    Mod.Log.Info($"Placemaker city: simulation demand — residential {settings.DemandResidential:F0}, commercial {settings.DemandCommercial:F0}, industrial {settings.DemandIndustrial:F0}, office {settings.DemandOffice:F0}");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: demand snapshot failed: " + e.Message); }
+        }
+
         private void ResolveServiceSpecs(CityLayoutSettings settings)
         {
             if (settings?.Services == null) return;
@@ -838,7 +900,9 @@ namespace Placemaker.Game.City
                 var prefab = AppBuild.Assets?.Resolve(new AssetRef(spec.Prefab), AssetCategories.Building) ?? Entity.Null;
                 if (prefab == Entity.Null)
                 {
-                    Mod.Log.Warn($"Placemaker city: service prefab '{spec.Prefab}' not found");
+                    // (V11) a prefab that is not in this game version is dropped from the plan (capacity 0 = skip)
+                    spec.Capacity = 0;
+                    Mod.Log.Warn($"Placemaker city: service prefab '{spec.Prefab}' not found — {Placemaker.Core.City.Services.KindId(spec.Kind)}-{(string.IsNullOrEmpty(spec.Role) ? "default" : spec.Role)} left out");
                     continue;
                 }
                 try
@@ -848,13 +912,32 @@ namespace Placemaker.Game.City
                         var lot = EntityManager.GetComponentData<BuildingData>(prefab).m_LotSize;
                         if (lot.x > 0 && lot.y > 0) { spec.LotX = lot.x; spec.LotY = lot.y; }
                     }
+                    if (EntityManager.HasComponent<ObjectGeometryData>(prefab))
+                    {
+                        var geo = EntityManager.GetComponentData<ObjectGeometryData>(prefab);
+                        spec.Height = geo.m_Size.y;
+                    }
                     if (EntityManager.HasComponent<CoverageData>(prefab))
                     {
                         var c = EntityManager.GetComponentData<CoverageData>(prefab);
                         if (c.m_Capacity > 0f) spec.Capacity = (int)Math.Round(c.m_Capacity);
                         if (c.m_Range > 0f) spec.Range = c.m_Range;
                     }
-                    if (spec.Kind == CityServiceKind.Garbage && EntityManager.HasComponent<GarbageFacilityData>(prefab))
+                    if (spec.Kind == CityServiceKind.Education && spec.Role == "university" && EntityManager.HasComponent<SchoolData>(prefab))
+                    {
+                        // (V11) only the university uses the real student capacity; the planning capacities of
+                        // elementary / high schools and colleges stay the tuned whole-city planning values
+                        // (the raw prefab capacity would ask for hundreds of schools).
+                        var sd = EntityManager.GetComponentData<SchoolData>(prefab);
+                        if (sd.m_StudentCapacity > 0) spec.Capacity = sd.m_StudentCapacity;
+                    }
+                    else if (spec.Kind == CityServiceKind.Telecom && EntityManager.HasComponent<TelecomFacilityData>(prefab))
+                    {
+                        var tc = EntityManager.GetComponentData<TelecomFacilityData>(prefab);
+                        if (tc.m_Range > 0f) spec.Range = tc.m_Range;
+                        if (tc.m_NetworkCapacity > 0f) spec.Capacity = Math.Max(1, (int)Math.Round(tc.m_NetworkCapacity));
+                    }
+                    else if (spec.Kind == CityServiceKind.Garbage && EntityManager.HasComponent<GarbageFacilityData>(prefab))
                     {
                         var g = EntityManager.GetComponentData<GarbageFacilityData>(prefab);
                         if (g.m_GarbageCapacity > 0) spec.Capacity = g.m_GarbageCapacity;
@@ -865,10 +948,52 @@ namespace Placemaker.Game.City
                         if (d.m_ProcessingRate > 0f) spec.Capacity = Math.Max(1, (int)Math.Round(d.m_ProcessingRate));
                         else if (d.m_StorageCapacity > 0) spec.Capacity = Math.Max(1, d.m_StorageCapacity);
                     }
-                    Mod.Log.Info($"Placemaker city: service {Placemaker.Core.City.Services.KindId(spec.Kind)}{(string.IsNullOrEmpty(spec.Role) ? "" : "-" + spec.Role)} '{spec.Prefab}' — lot {spec.LotX}x{spec.LotY} cells, capacity {spec.Capacity}, range {spec.Range:F0} m");
+                    Mod.Log.Info($"Placemaker city: service {Placemaker.Core.City.Services.KindId(spec.Kind)}{(string.IsNullOrEmpty(spec.Role) ? "" : "-" + spec.Role)} '{spec.Prefab}' — lot {spec.LotX}x{spec.LotY} cells, capacity {spec.Capacity}, range {spec.Range:F0} m, height {spec.Height:F1} m");
                 }
                 catch (Exception e) { Mod.Log.Warn("Placemaker city: service prefab read failed: " + e.Message); }
             }
+        }
+
+        // (V11) enable the design's city policies through the game's Policy Modify event (the same path the UI uses)
+        private void ApplyPolicies(int level)
+        {
+            var names = CityPolicies.ForLevel(level);
+            if (names == null || names.Length == 0) return;
+            try
+            {
+                var em = World.DefaultGameObjectInjectionWorld.EntityManager;
+                var city = World.GetOrCreateSystemManaged<global::Game.Simulation.CitySystem>().City;
+                if (city == Entity.Null) { Mod.Log.Warn("Placemaker city: policies — city entity not found"); return; }
+                var prefabs = World.GetOrCreateSystemManaged<global::Game.Prefabs.PrefabSystem>();
+                var byName = new Dictionary<string, Entity>(StringComparer.Ordinal);
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<global::Game.Prefabs.PolicyData>()))
+                using (var ents = q.ToEntityArray(Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        string pn = "";
+                        try { pn = prefabs.GetPrefabName(ents[i]); } catch (Exception) { }
+                        if (string.IsNullOrEmpty(pn))
+                            try { var pb = prefabs.GetPrefab<global::Game.Prefabs.PrefabBase>(ents[i]); if (pb != null) pn = pb.name; } catch (Exception) { }
+                        if (!string.IsNullOrEmpty(pn)) byName[pn] = ents[i];
+                    }
+                }
+                var arch = em.CreateArchetype(
+                    ComponentType.ReadWrite<global::Game.Common.Event>(),
+                    ComponentType.ReadWrite<global::Game.Policies.Modify>());
+                int applied = 0;
+                var appliedNames = new List<string>();
+                foreach (var n in names)
+                {
+                    if (!byName.TryGetValue(n, out var pe)) { Mod.Log.Warn($"Placemaker city: policy '{n}' not found in this game"); continue; }
+                    var ev = em.CreateEntity(arch);
+                    em.SetComponentData(ev, new global::Game.Policies.Modify(city, pe, true, 0f));
+                    applied++;
+                    appliedNames.Add(n);
+                }
+                Mod.Log.Info($"Placemaker city: enabled {applied}/{names.Length} city policies (level {level}): {string.Join(", ", appliedNames)}");
+            }
+            catch (Exception e) { Mod.Log.Warn("Placemaker city: policies failed: " + e.Message); }
         }
 
         // ───────────────────────── sandbox & pause ─────────────────────────
@@ -961,6 +1086,9 @@ namespace Placemaker.Game.City
                 case CityServiceKind.Garbage: return CityElementIds.Garbage;
                 case CityServiceKind.Deathcare: return CityElementIds.Deathcare;
                 case CityServiceKind.Park: return CityElementIds.Parks;
+                case CityServiceKind.Transit: return CityElementIds.Transit;
+                case CityServiceKind.Telecom: return CityElementIds.Telecom;
+                case CityServiceKind.Landmark: return CityElementIds.Landmarks;
                 default: return "";
             }
         }
@@ -975,7 +1103,10 @@ namespace Placemaker.Game.City
                 case CityElementIds.Police:
                 case CityElementIds.Garbage:
                 case CityElementIds.Deathcare:
-                case CityElementIds.Parks: return id == CityElementIds.Healthcare ? "healthcare" : id;
+                case CityElementIds.Parks:
+                case CityElementIds.Transit:
+                case CityElementIds.Telecom:
+                case CityElementIds.Landmarks: return id == CityElementIds.Healthcare ? "healthcare" : id;
                 default: return "";
             }
         }

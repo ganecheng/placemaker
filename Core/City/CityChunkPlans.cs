@@ -100,8 +100,40 @@ namespace Placemaker.Core.City
         {
             if (layout == null || cp == null) return cp?.Roads;
             if (cp.Roads != null) return cp.Roads;
-            cp.Roads = BuildRoadsPlan(layout.Settings, cp.Edges);
+            // (V11) terrain pads: when design terraform is on, flatten every facility lot of this chunk
+            var pads = new List<PlannedTerraform>();
+            if ((layout.Settings.Design?.Terraform ?? 0) > 0 && layout.Site != null)
+            {
+                if (layout.Utilities?.Buildings != null)
+                    foreach (var b in layout.Utilities.Buildings) if (b.Chunk == cp.Index) AddPad(layout, b.Min, b.Max, pads);
+                if (layout.Services?.Buildings != null)
+                    foreach (var b in layout.Services.Buildings) if (b.Chunk == cp.Index) AddPad(layout, b.Min, b.Max, pads);
+            }
+            cp.Roads = BuildRoadsPlan(layout.Settings, cp.Edges, pads.Count > 0 ? pads : null);
             return cp.Roads;
+        }
+
+        /// <summary>(V11) A level terrain pad under one facility lot (dry lots only; ring expanded so the 4 m bank stays outside).</summary>
+        private static void AddPad(CityLayout layout, float2 min, float2 max, List<PlannedTerraform> pads)
+        {
+            if (max.x - min.x < 4f || max.y - min.y < 4f) return;
+            float2 c = (min + max) * 0.5f;
+            if (layout.Site.WaterAt(c) > 0.05f) return;
+            float h = layout.Site.HeightAt(c);
+            if (!float.IsFinite(h)) return;
+            const float grow = 2.5f;
+            float x0 = min.x - grow, x1 = max.x + grow, z0 = min.y - grow, z1 = max.y + grow;
+            pads.Add(new PlannedTerraform
+            {
+                Ring = new[]
+                {
+                    new float3(x0, h, z0), new float3(x1, h, z0),
+                    new float3(x1, h, z1), new float3(x0, h, z1),
+                },
+                Kind = TerraformKind.Level,
+                TargetHeight = h,
+                Permanent = true,
+            });
         }
 
         public static ComposedPlan EnsureZoning(CityLayout layout, CityChunkPlan cp)
@@ -116,10 +148,11 @@ namespace Placemaker.Core.City
             return cp.Zoning;
         }
 
-        private static ComposedPlan BuildRoadsPlan(CityLayoutSettings settings, IReadOnlyList<CityRoadEdge> edges)
+        private static ComposedPlan BuildRoadsPlan(CityLayoutSettings settings, IReadOnlyList<CityRoadEdge> edges, IReadOnlyList<PlannedTerraform> pads = null)
         {
             var plan = new ComposedPlan();
             var area = new AreaPlan { GeneratorId = CityLayout.GeneratorId, StepPath = "city-roads" };
+            if (pads != null) area.Terraform.AddRange(pads);
             if (edges != null)
                 for (int k = 0; k < edges.Count; k++)
                 {

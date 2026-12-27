@@ -55,6 +55,7 @@ namespace Placemaker.Core.City
         {
             "roads", "water", "sewage", "power", "zoning",
             "education", "healthcare", "fire", "police", "garbage", "deathcare", "parks",
+            "transit", "telecom", "landmarks",
         };
     }
 

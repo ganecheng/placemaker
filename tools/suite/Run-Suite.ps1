@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Runs the Placemaker game runner: one game launch, a new game on Plains reshaped into a test grid, the steps of every
-  scenario done like a person, settled pictures in order, the game's logs collected. It judges nothing: read the logs.
+  scenario done like a person, settled pictures in order, the game's logs collected. The game writes an automatic
+  PASS/FAIL verdict (summary.json / summary.md) and this script exits 1 on FAIL; still read the logs and pictures.
 
 .DESCRIPTION
   powershell -File tools/suite/Run-Suite.ps1 -Set core
@@ -495,7 +496,19 @@ $hostInfo = [ordered]@{ runId = $RunId; set = $Set; git = $git; dllHash = $dllHa
 $cat = Join-Path $runDir 'catalog.json'
 if (Test-Path -LiteralPath $cat) { Copy-Item -LiteralPath $cat -Destination (Join-Path $repo 'suite\catalog.json') -Force -ErrorAction SilentlyContinue }
 $md = Join-Path $runDir 'summary.md'
+# (V11) automatic PASS/FAIL verdict written by the game (summary.json); a FAIL makes the runner exit 1
+$verdict = 'unknown'
+$verdictReasons = ''
+try {
+    $sumPath = Join-Path $runDir 'summary.json'
+    if (Test-Path -LiteralPath $sumPath) {
+        $sum = Get-Content -LiteralPath $sumPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($sum.verdict) { $verdict = $sum.verdict }
+        if ($sum.verdictReasons) { $verdictReasons = (@($sum.verdictReasons) -join '; ') }
+    }
+} catch { }
 $top = @("> **Host: $status** (label $label, profile $($cfg.profile), total $([math]::Round($total)) s; phases s after launch: $(($phaseTimes.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '))")
+$top += "> **Verdict: $verdict**" + $(if ($verdictReasons) { " — $verdictReasons" } else { '' })
 if ($status -ne 'quit') { $top += "> **The run did not end with the suite's own quit: results after phase '$lastPhase' are missing.**" }
 $top += ''
 $body = if (Test-Path -LiteralPath $md) { Get-Content -LiteralPath $md -Raw -Encoding UTF8 } else { "# Game run $RunId`r`n(no summary written by the game)`r`n" }
@@ -506,6 +519,7 @@ else { Say "installed now: Mods/Placemaker/Placemaker.dll $label ($([math]::Roun
 # a queue session's pictures are published per request (each has its own contact sheet): no session-wide image
 if (-not $Queue) { try { & (Join-Path $PSScriptRoot 'Contact-Suite.ps1') -RunId $RunId -ResultsRoot $ResultsRoot } catch { Say "contact sheet image failed: $($_.Exception.Message)" } }
 if ($status -ne 'quit') { exit 1 }
+if ($verdict -eq 'FAIL') { Say "verdict: FAIL ($verdictReasons)"; exit 1 }
 exit 0
 }
 finally { Restore-UserBuild "host $RunId ended"; Release-Lock }

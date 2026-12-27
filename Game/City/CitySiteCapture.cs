@@ -54,9 +54,9 @@ namespace Placemaker.Game.City
 
     public sealed class CitySiteCaptureService
     {
-        // (V10) larger existing cities: capture many more net segments / obstacles before truncating
-        private const int SiteNetCap = 24000;
-        private const int ObstacleCap = 12000;
+        // (V11) very large existing cities: capture far more net segments / obstacles before truncating
+        private const int SiteNetCap = 200000;
+        private const int ObstacleCap = 100000;
         private const int BoxesPerAxis = 8;
 
         private readonly EntityManager _em;
@@ -97,7 +97,8 @@ namespace Placemaker.Game.City
             double t0 = UnityEngine.Time.realtimeSinceStartupAsDouble;
             var rect = scope.Bounds;
             float size = scope.SizeMeters;
-            float cell = math.max(8f, size / 512f);
+            // (V11) finer sampling grid: ~14 m on the 14 km whole map (was ~28 m), 8 m on small scopes
+            float cell = math.max(8f, size / 1024f);
             var site = CitySite.Create(rect.Min, rect.Max, cell);
             return new CityCaptureJob
             {
@@ -161,14 +162,25 @@ namespace Placemaker.Game.City
             const int slab = 64;
             try
             {
-                var surfaces = _water.GetSurfacesData(out var deps);
+                // (V11) full surface data carries depth and the water flow velocity (used to put intakes upstream
+                // and sewage outlets downstream); falls back to a depth-only read if flow is not available.
+                var surfaces = _water.GetSurfaceData(out var deps);
                 deps.Complete();
                 do
                 {
                     float z = job.RectMin.y + job.Row * job.Cell;
                     int end = Math.Min(site.NX, job.Col + slab);
                     for (int i = job.Col; i < end; i++)
-                        site.SetWater(i, job.Row, WaterUtils.SampleDepth(ref surfaces, new float3(job.RectMin.x + i * job.Cell, 0f, z)));
+                    {
+                        var pos = new float3(job.RectMin.x + i * job.Cell, 0f, z);
+                        float depth = WaterUtils.SampleDepth(ref surfaces, pos);
+                        site.SetWater(i, job.Row, depth);
+                        if (depth > 0.01f)
+                        {
+                            float2 vel = WaterUtils.SampleVelocity(ref surfaces, pos);
+                            if (math.lengthsq(vel) > 0.0001f) site.SetFlow(i, job.Row, vel);
+                        }
+                    }
                     job.Col = end;
                     if (job.Col >= site.NX) { job.Row++; job.Col = 0; }
                     job.Progress = 0.35f + 0.25f * (float)((job.Row * (double)site.NX + job.Col) / ((double)site.NZ * site.NX));

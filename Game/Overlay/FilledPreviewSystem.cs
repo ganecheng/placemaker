@@ -55,18 +55,33 @@ namespace Placemaker.Game.Overlay
             _terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
         }
 
+        private bool _loggedTemplateFail;
+        private bool _loggedFirst;
+
         private bool EnsureTemplate()
         {
             if (_template != null) return true;
-            if (_templateAttempts > 30) return false;
+            if (_templateAttempts > 30)
+            {
+                if (!_loggedTemplateFail && _templateAttempts > 900) { _loggedTemplateFail = true; Mod.Log.Warn("Placemaker: overlay template unavailable (30 tries) — filled previews off"); }
+                return false;
+            }
             _templateAttempts++;
             try
             {
                 var prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
                 var query = GetEntityQuery(ComponentType.ReadOnly<OverlayConfigurationData>());
-                if (query.IsEmptyIgnoreFilter) return false;
+                if (query.IsEmptyIgnoreFilter)
+                {
+                    if (_templateAttempts >= 30 && !_loggedTemplateFail) { _loggedTemplateFail = true; Mod.Log.Warn("Placemaker: overlay configuration singleton not found after 30 tries — filled previews off"); }
+                    return false;
+                }
                 var config = prefabs.GetSingletonPrefab<OverlayConfigurationPrefab>(query);
-                if (config == null || config.m_SolidObjectMaterial == null) return false;
+                if (config == null || config.m_SolidObjectMaterial == null)
+                {
+                    if (!_loggedTemplateFail) { _loggedTemplateFail = true; Mod.Log.Warn("Placemaker: overlay configuration prefab or material is null — filled previews off"); }
+                    return false;
+                }
                 _template = config.m_SolidObjectMaterial;
                 return true;
             }
@@ -100,6 +115,11 @@ namespace Placemaker.Game.Overlay
             }
             if (layer.Mesh == null) return;
             ApplyStyle(layer, color, priority);
+            if (!_loggedFirst)
+            {
+                _loggedFirst = true;
+                Mod.Log.Info($"Placemaker: first filled layer '{key}': {rings.Count} ring(s), {layer.Mesh.vertexCount} vertex(es), color {color}");
+            }
         }
 
         public void EndFrame()

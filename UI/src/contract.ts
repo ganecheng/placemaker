@@ -1,7 +1,7 @@
 // Placemaker — contract between the whole-city designer panel and C# (Game/UI/PlacemakerUISystem,
 // Game/City/CityDirectorSystem, Core/City/CityUi). Protocol 41: three steps — design, preview, build.
 
-export const PROTOCOL = 41;
+export const PROTOCOL = 42;
 
 export interface TemplateInfo {
     id: string;
@@ -50,6 +50,11 @@ export interface DesignState {
     garbage: number;
     deathcare: number;
     parks: number;
+    transit: number;
+    telecom: number;
+    landmarks: number;
+    policies: number;
+    terraform: number;
     water: number;
     power: number;
 
@@ -83,9 +88,16 @@ export interface PlanSummary {
     connected: boolean;
     components: number;
     tunnels: number;
+    tunnelsExtended: number;
     tunnelUnmet: number;
     tunnelSkipped: number;
     tunnelLengthM: number;
+    ramps: number;
+    demandFromSim: boolean;
+    demandRes: number;
+    demandCom: number;
+    demandInd: number;
+    demandOff: number;
     skippedCells: number;
     skippedWater: number;
     skippedSteep: number;
@@ -198,6 +210,7 @@ export interface CityState {
     plan: PlanView | null;
     error: ErrorView | null;
     build: BuildView | null;
+    overlayHeat: boolean;
 }
 
 export interface ElementsPatch {
@@ -222,6 +235,11 @@ export interface ElementsPatch {
     garbage?: number;
     deathcare?: number;
     parks?: number;
+    transit?: number;
+    telecom?: number;
+    landmarks?: number;
+    policies?: number;
+    terraform?: number;
     water?: number;
     power?: number;
 }

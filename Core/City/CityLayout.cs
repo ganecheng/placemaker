@@ -64,6 +64,10 @@ namespace Placemaker.Core.City
         public string TunnelWhy;
         public float2 StartXZ => A.xz;
         public float2 EndXZ => D.xz;
+        /// <summary>(V11) Shore access road role: 1 = upstream intake road, 2 = downstream sewage road, 0 = neutral.</summary>
+        public int ShoreRole;
+        /// <summary>(V11) Shore access road built by the planner (waterfront lots can face the water from it).</summary>
+        public bool ShoreAccess;
     }
 
     public sealed class CityBlock
@@ -102,9 +106,20 @@ namespace Placemaker.Core.City
         public int LandCells;
     }
 
+    /// <summary>(V11) Large building parcel (university campus 2×1, airport 4×2): adjacent grid cells merged
+    /// by leaving out their internal non-arterial streets (Row, Col = the top-left cell).</summary>
+    public sealed class CityCampus
+    {
+        public int Row, Col, W = 2, H = 1;
+        public int BlockA = -1, BlockB = -1;
+        public int[] Blocks = Array.Empty<int>();
+    }
+
     public sealed class CityLayoutStats
     {
         public double AreaM2;
+        /// <summary>Planning section timings, e.g. "layout 6200 / landuse 900 / utilities 700 / services 1400 / validate 150".</summary>
+        public string PhaseMs = "";
         public double RoadM;
         public double RoadMHighway, RoadMArterial, RoadMCollector, RoadMLocal;
         public int EdgesHighway, EdgesArterial, EdgesCollector, EdgesLocal;
@@ -113,10 +128,19 @@ namespace Placemaker.Core.City
         public int Junctions;
         public int Gates;
         public int GatesAttached;
+        /// <summary>(V11) Highway access ramps joining arterial / collector grid nodes to the highway chain.</summary>
+        public int HighwayRamps;
+        /// <summary>(V11) Upstream intake / downstream sewage 4-lane shore roads built by step 4d.</summary>
+        public int ShoreUpRoads, ShoreDownRoads;
+        /// <summary>(V11) Large merged parcels (university / airport campuses) kept reserved in the blocks.</summary>
+        public int Campuses;
         public bool Connected;
         public int ComponentsDropped;
         public int IsolatedEdgesDropped;
         public int SkippedWater, SkippedSteep, SkippedObstacle, SkippedIsolated, SkippedHighway;
+        /// <summary>(V11) Real simulation demand snapshot 0..100 used to bias the land-use mix (DemandFromSim = false when not read).</summary>
+        public bool DemandFromSim;
+        public int DemandRes, DemandCom, DemandInd, DemandOff;
         /// <summary>(V8) edge margin (m) reserved from the map / scope border; grid cells skipped by that margin.</summary>
         public float EdgeMarginM;
         public int SkippedMargin;
@@ -140,6 +164,7 @@ namespace Placemaker.Core.City
         public int UtilityOutfalls;
         public string UtilityNote = "";
         public int ServiceFire, ServicePolice, ServiceHealth, ServiceEducation, ServiceGarbage, ServiceDeathcare, ServicePark;
+        public int ServiceTransit, ServiceTelecom, ServiceLandmark;
         public int ServiceUnmet;
         /// <summary>Planned population / jobs the service demand is sized for.</summary>
         public int ServiceResidents, ServiceJobs;
@@ -151,6 +176,8 @@ namespace Placemaker.Core.City
         public string ValidationNote = "";
         // V9: underpasses (tunnel profiles) where roads cross the highway corridor.
         public int Tunnels, TunnelUnmet;
+        /// <summary>(V11) Tunnel profiles that only fitted by extending through a neighbouring edge (cross street cleared).</summary>
+        public int TunnelExtended;
         /// <summary>(V10) Grid edges dropped whole because a crossing of an existing road / rail track could not fit a tunnel.</summary>
         public int TunnelSkipped;
         public float TunnelLengthM;
@@ -215,6 +242,11 @@ namespace Placemaker.Core.City
         public float TunnelRailCover = 7.0f;
         /// <summary>(V10) Ground cover (m) over a road tunnel under an existing road.</summary>
         public float TunnelRoadCover = 8.0f;
+        /// <summary>(V11) Ground cover (m) over a road tunnel under a river / lake surface (below the bed).</summary>
+        public float TunnelWaterCover = 8.5f;
+        /// <summary>(V11) When a tunnel does not fit one grid edge, extend the profile through a collinear neighbour
+        /// edge and clear the local cross street at the shared node (keeps main roads connected under rail / river / highway).</summary>
+        public bool TunnelExtendAcrossNodes = true;
         /// <summary>(V9) Real half width source: the highway carriageway prefab width (m); the game replaces it with the prefab's width before planning.</summary>
         public float HighwayPrefabWidth = 20f;
         /// <summary>(V9) Cell size (m) of the crossing-safe highway route search.</summary>
@@ -258,8 +290,9 @@ namespace Placemaker.Core.City
         /// <summary>Stitch straight collector roads between non-highway road components up to this distance (0 = never).</summary>
         public float ConnectorMaxM = 1600f;
         public int ConnectorMax = 48;
-        /// <summary>Non-highway road components shorter than this are treated as tiny fragments and dropped.</summary>
-        public float MinComponentLengthM = 600f;
+        /// <summary>Non-highway road components shorter than this are treated as tiny fragments and dropped.
+        /// (V11) lowered from 600 m to 120 m so small street pockets cut off by terrain stay in the plan.</summary>
+        public float MinComponentLengthM = 120f;
         /// <summary>(V9) After the straight connectors: route up to this many longer collector connectors (A* on dry land
         /// around water / existing structures) joining the remaining significant grid components, since the highway
         /// no longer links the grid at grade (0 = never).</summary>
@@ -276,6 +309,8 @@ namespace Placemaker.Core.City
         public int ReserveMod = 4;
         /// <summary>The whole-city design this plan is generated from.</summary>
         public CityDesign Design = new CityDesign();
+        /// <summary>(V11) Real simulation demand snapshot 0..100 (residential / commercial / industrial / office). -1 = not provided: pure design weights.</summary>
+        public float DemandResidential = -1f, DemandCommercial = -1f, DemandIndustrial = -1f, DemandOffice = -1f;
 
         /// <summary>Whole-map layout settings for a city design (road density, seed, border margin, town density).</summary>
         public static CityLayoutSettings ForDesign(CityDesign design)
@@ -362,6 +397,10 @@ namespace Placemaker.Core.City
         public List<CityChunkInfo> Chunks = new List<CityChunkInfo>();
         /// <summary>(V6) Multi-centre towns of a whole-map plan (empty on single tiles / regions and when TownGrid &lt; 2).</summary>
         public List<CityTown> Towns = new List<CityTown>();
+        /// <summary>(V11) University campus parcels (two merged blocks each; empty unless a university is planned).</summary>
+        public List<CityCampus> Campuses = new List<CityCampus>();
+        /// <summary>Block indices that belong to a campus parcel (reserved, never zoned or used by other facilities).</summary>
+        public HashSet<int> CampusBlocks = new HashSet<int>();
         public CityLayoutStats Stats = new CityLayoutStats();
         /// <summary>Land use of the blocks and the zoning strips; filled by <see cref="LandUse.Apply"/>.</summary>
         public CityLandUse LandUse = new CityLandUse();
@@ -403,6 +442,8 @@ namespace Placemaker.Core.City
             public int BaseKind = -1, BaseI, BaseJ;
             public float Length;
             public bool MarginLink;
+            /// <summary>(V11) highway access ramp from a main-road grid node onto the highway chain.</summary>
+            public bool Ramp;
             /// <summary>(V8) gate connection ids covered via an existing road network component.</summary>
             public List<long> GateIds;
             public CityTunnelPiece[] TunnelProfile;
@@ -410,6 +451,8 @@ namespace Placemaker.Core.City
             public string TunnelWhy;
             /// <summary>Shoreline access road / leg: this component can host a surface pump or sewage outlet.</summary>
             public bool ShoreAccess;
+            /// <summary>(V11) 1 = upstream intake road, 2 = downstream sewage road, 0 = neutral.</summary>
+            public int ShoreRole;
         }
 
         private sealed class ChainSeg
@@ -459,6 +502,7 @@ namespace Placemaker.Core.City
             settings = settings ?? CityLayoutSettings.ForDesign(new CityDesign());
             var layout = new CityLayout { Site = site, Scope = scope, Settings = settings };
             var stats = layout.Stats;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             var rect = scope.Bounds;
             double side = scope.SizeMeters;
             stats.AreaM2 = side * side;
@@ -503,8 +547,11 @@ namespace Placemaker.Core.City
                 for (int k = 1; k < steps; k++)
                 {
                     float2 p = math.lerp(a, b, k / (float)steps);
-                    if (site.WaterAt(p) > settings.WaterDepth) return false;
-                    if (site.SlopeAt(p) > settings.MaxGrade) return false;
+                    float depth = site.WaterAt(p);
+                    // (V11) interior water (river / lake) is crossed by an underwater tunnel profile in step 3 and
+                    // its banks may be steeper than a surface road allows, so neither check applies over water.
+                    if (depth > settings.WaterDepth) continue;
+                    if (depth <= 0.05f && site.SlopeAt(p) > settings.MaxGrade) return false;
                     // (V10) existing roads / rail tracks are crossed with a tunnel profile in step 3;
                     // overhead lines and pipes are passed under at grade.
                     if (site.HardOccupied(p, half)) return false;
@@ -675,14 +722,288 @@ namespace Placemaker.Core.City
             if (scope.Kind == CityScopeKind.WholeMap && gateList.Count >= 2)
                 BuildHighway(site, scope, settings, cancel, gateList, nodes, AddNode, bases, chains, gateAccess, highwaySegments, out layout.HighwayNote);
 
+            // ── 2b. (V11) highway link ramps: arterial / collector grid nodes near the highway chain get a
+            //        short Collector ramp onto the nearest highway vertex, so every main road in the corridor
+            //        becomes an entry / exit to the highway (more city entrances and exits). ──
+            if (chains.Count > 0 && bases.Count > 0)
+            {
+                var chainVerts = new Dictionary<int, float2>();
+                var chainSegsAll = new List<(float2 A, float2 B)>();
+                foreach (var ch in chains)
+                    foreach (var seg in ch.Segs)
+                    {
+                        if (seg.NodeA >= 0) chainVerts[seg.NodeA] = seg.A;
+                        if (seg.NodeB >= 0) chainVerts[seg.NodeB] = seg.B;
+                        chainSegsAll.Add((seg.A, seg.B));
+                    }
+                var verts = new List<(float2 P, int Node)>(chainVerts.Count);
+                foreach (var kvp in chainVerts) verts.Add((kvp.Value, kvp.Key));
+                verts.Sort((a, b) => a.Node.CompareTo(b.Node));
+                if (verts.Count > 0)
+                {
+                    var mainNodes = new Dictionary<int, float2>();
+                    var mainDir = new Dictionary<int, List<float2>>();
+                    foreach (var b in bases)
+                    {
+                        if (b.Class != CityRoadClass.Arterial && b.Class != CityRoadClass.Collector) continue;
+                        float2 bd = math.normalize(b.P1 - b.P0);
+                        if (b.NodeA >= 0 && b.NodeA < nodes.Count)
+                        {
+                            mainNodes[b.NodeA] = b.P0;
+                            if (!mainDir.TryGetValue(b.NodeA, out var dl)) mainDir[b.NodeA] = dl = new List<float2>(2);
+                            dl.Add(bd);
+                        }
+                        if (b.NodeB >= 0 && b.NodeB < nodes.Count)
+                        {
+                            mainNodes[b.NodeB] = b.P1;
+                            if (!mainDir.TryGetValue(b.NodeB, out var dr)) mainDir[b.NodeB] = dr = new List<float2>(2);
+                            dr.Add(bd);
+                        }
+                    }
+                    var near = new List<(float Dist, int Node)>();
+                    foreach (var kvp in mainNodes)
+                    {
+                        float nearestD = float.MaxValue;
+                        foreach (var v in verts)
+                        {
+                            float d = math.distance(kvp.Value, v.P);
+                            if (d < nearestD) nearestD = d;
+                        }
+                        if (nearestD <= 320f) near.Add((nearestD, kvp.Key));
+                    }
+                    near.Sort((a, b) => a.Dist != b.Dist ? a.Dist.CompareTo(b.Dist) : a.Node.CompareTo(b.Node));
+                    var rampNodes = new HashSet<int>();
+                    var rampSegs = new List<(float2 A, float2 B)>();
+                    float rampHalf = settings.WidthOf(CityRoadClass.Collector) * 0.5f;
+                    int ramps = 0, tries = 0;
+                    const int MaxRamps = 48;
+                    var cand = new List<(float D, float2 P, int Node)>();
+                    foreach (var mn in near)
+                    {
+                        if (ramps >= MaxRamps || tries >= 500) break;
+                        int nodeId = mn.Node;
+                        if (rampNodes.Contains(nodeId)) continue;
+                        tries++;
+                        float2 p0 = mainNodes[nodeId];
+                        if (!mainDir.TryGetValue(nodeId, out var dirs) || dirs == null) continue;
+                        cand.Clear();
+                        foreach (var v in verts)
+                        {
+                            float d = math.distance(p0, v.P);
+                            if (d < 24f || d > 320f) continue;
+                            float2 u = (v.P - p0) / math.max(1e-3f, d);
+                            bool along = false;
+                            foreach (var dd in dirs) if (math.abs(math.dot(u, dd)) > 0.90f) { along = true; break; }
+                            if (along) continue;   // leave the main road at a real angle
+                            cand.Add((d, v.P, v.Node));
+                        }
+                        cand.Sort((a, b) => a.D != b.D ? a.D.CompareTo(b.D) : a.Node.CompareTo(b.Node));
+                        int chosen = -1;
+                        float2 chosenP = default;
+                        float chosenD = 0f;
+                        for (int ci = 0; ci < cand.Count && ci < 8; ci++)
+                        {
+                            var c = cand[ci];
+                            bool bad = false;
+                            int steps = math.max(2, (int)math.ceil(c.D / 6f));
+                            for (int k = 1; k < steps && !bad; k++)
+                            {
+                                float s = k / (float)steps;
+                                float2 p = math.lerp(p0, c.P, s);
+                                if (site.WaterAt(p) > settings.WaterDepth) { bad = true; break; }
+                                if (s > 0.10f && s < 0.90f)
+                                {
+                                    if (site.Occupied(p, rampHalf + 1.5f) || site.HardOccupied(p, rampHalf + 0.5f)) { bad = true; break; }
+                                    foreach (var rhs in rampSegs)
+                                        if (Out.SegmentSegmentDistance(p0, c.P, rhs.A, rhs.B) < rampHalf * 1.6f) { bad = true; break; }
+                                    if (bad) break;
+                                }
+                            }
+                            if (bad) continue;
+                            foreach (var sg in chainSegsAll)
+                                if (SegmentIntersect(p0, c.P, sg.A, sg.B, out _, out float cu)
+                                    && math.distance(math.lerp(sg.A, sg.B, cu), c.P) > 6f) { bad = true; break; }
+                            if (bad) continue;
+                            foreach (var ob in bases)
+                            {
+                                if (ob.NodeA == nodeId || ob.NodeB == nodeId) continue;
+                                if (SegmentIntersect(p0, c.P, ob.P0, ob.P1, out _, out _)) { bad = true; break; }
+                            }
+                            if (bad) continue;
+                            chosen = c.Node; chosenP = c.P; chosenD = c.D;
+                            break;
+                        }
+                        if (chosen < 0) continue;
+                        rampNodes.Add(nodeId);
+                        gateAccess.Add(new FinalEdge
+                        {
+                            A = p0, B = chosenP, Class = CityRoadClass.Collector, NodeA = nodeId, NodeB = chosen,
+                            AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1,
+                            Length = chosenD, Ramp = true, MarginLink = true,
+                        });
+                        rampSegs.Add((p0, chosenP));
+                        ramps++;
+                    }
+                    if (ramps > 0)
+                    {
+                        stats.HighwayRamps = ramps;
+                        layout.HighwayNote += (layout.HighwayNote.Length > 0 ? "; " : "") + $"{ramps} highway ramp(s)";
+                    }
+                }
+            }
+
             progress?.Invoke(0.55);
             cancel.ThrowIfCancellationRequested();
 
-            // ── 3. (V9/V10) underpasses: a grid road keeps its line across our highway corridor and across
-            //      existing roads / rail tracks; it dives under them (ground / ramp / tunnel / ramp / ground).
-            //      Overhead power lines, pipes and markers were already ignored at grade. ──
+            // ── 2c. (V11) large building parcels: a university campus (2×1 cells) and an airport (4×2 cells)
+            //        are merged out of adjacent grid cells by leaving out their internal streets (never
+            //        arterial), so the large lots of University01 / Airport01 fit; parcel blocks stay reserved. ──
+            var campusCells = new List<(int Row, int Col, int W, int H)>();
             {
-                var byEdge = new Dictionary<BaseEdge, (List<(float S, float Sin, float Half, float Cover)> Cross, bool Highway)>();
+                var cd = settings.Design;
+                bool wantsUni = false, wantsAirport = false;
+                if (cd != null && settings.Services != null)
+                {
+                    if (cd.Education >= 3)
+                        foreach (var sp in settings.Services)
+                            if (sp != null && sp.Kind == CityServiceKind.Education && sp.Role == "university" && sp.Capacity > 0) { wantsUni = true; break; }
+                    if (cd.Transit >= 3)
+                        foreach (var sp in settings.Services)
+                            if (sp != null && sp.Kind == CityServiceKind.Transit && sp.Role == "air" && sp.Capacity > 0) { wantsAirport = true; break; }
+                }
+                if ((wantsUni || wantsAirport) && n >= 4 && S2.x > 60f)
+                {
+                    long BKey(int kind, int i, int j) => ((long)kind << 40) | ((long)i << 20) | (uint)j;
+                    var baseMap = new Dictionary<long, BaseEdge>();
+                    foreach (var b in bases)
+                        if (b.BaseKind == 0 || b.BaseKind == 1) baseMap[BKey(b.BaseKind, b.BaseI, b.BaseJ)] = b;
+                    float clr = settings.Clearance;
+                    var cellOk = new bool[n * n];
+                    var cellFlat = new float[n * n];
+                    for (int j = 0; j < n; j++)
+                        for (int i = 0; i < n; i++)
+                        {
+                            float2 c0 = gMin + new float2(i * S2.x, j * S2.y);
+                            float2 center = c0 + S2 * 0.5f;
+                            bool ok = true;
+                            if (highwaySegments.Count > 0)
+                            {
+                                float lim = 0.6f * math.min(S2.x, S2.y);
+                                foreach (var seg in highwaySegments)
+                                {
+                                    float2 ab = seg.B - seg.A;
+                                    float t = math.clamp(math.dot(center - seg.A, ab) / math.max(1e-6f, math.dot(ab, ab)), 0f, 1f);
+                                    if (math.distance(center, seg.A + ab * t) < lim) { ok = false; break; }
+                                }
+                            }
+                            if (ok && (site.WaterAt(center) > settings.WaterDepth || site.SlopeAt(center) > settings.MaxGrade || site.Occupied(center, clr))) ok = false;
+                            for (int k = 0; k < 4 && ok; k++)
+                            {
+                                float2 p = center + new float2(((k & 1) == 0 ? -0.28f : 0.28f) * S2.x, ((k & 2) == 0 ? -0.28f : 0.28f) * S2.y);
+                                if (site.WaterAt(p) > settings.WaterDepth || site.SlopeAt(p) > settings.MaxGrade || site.Occupied(p, clr)) ok = false;
+                            }
+                            float hmin = float.MaxValue, hmax = float.MinValue;
+                            if (ok)
+                                for (int sz = 0; sz <= 2; sz++)
+                                    for (int sx = 0; sx <= 2; sx++)
+                                    {
+                                        float h = site.HeightAt(new float2(c0.x + sx * 0.5f * S2.x, c0.y + sz * 0.5f * S2.y));
+                                        hmin = Math.Min(hmin, h); hmax = Math.Max(hmax, h);
+                                    }
+                            cellOk[j * n + i] = ok;
+                            cellFlat[j * n + i] = ok ? hmax - hmin : float.MaxValue;
+                        }
+                    var townC = layout.Towns.Count > 0 ? layout.Towns[0].Center : (layout.BuildMin + layout.BuildMax) * 0.5f;
+                    float mapSpan = math.min(layout.BuildMax.x - layout.BuildMin.x, layout.BuildMax.y - layout.BuildMin.y);
+                    void TryReserve(int pw, int ph, int want, bool airport)
+                    {
+                        var picks = new List<(float Score, int Row, int Col, List<BaseEdge> Inner)>();
+                        for (int row = 0; row + ph <= n; row++)
+                            for (int col = 0; col + pw <= n; col++)
+                            {
+                                float flat = 0f;
+                                bool ok = true;
+                                for (int r = row; r < row + ph && ok; r++)
+                                    for (int c = col; c < col + pw; c++)
+                                    {
+                                        if (!cellOk[r * n + c]) { ok = false; break; }
+                                        flat = math.max(flat, cellFlat[r * n + c]);
+                                    }
+                                if (!ok) continue;
+                                foreach (var cc in campusCells)
+                                    if (col < cc.Col + cc.W && col + pw > cc.Col && row < cc.Row + cc.H && row + ph > cc.Row) { ok = false; break; }
+                                if (!ok) continue;
+                                for (int r = row; r < row + ph && ok; r++)
+                                    if (!baseMap.ContainsKey(BKey(0, col, r)) || !baseMap.ContainsKey(BKey(0, col + pw, r))) ok = false;
+                                for (int c = col; c < col + pw && ok; c++)
+                                    if (!baseMap.ContainsKey(BKey(1, c, row)) || !baseMap.ContainsKey(BKey(1, c, row + ph))) ok = false;
+                                if (!ok) continue;
+                                // (V11) the parcel interior must stay clear of the highway corridor (its chain is not a
+                                // block road, so check the segment distance to the parcel interior explicitly)
+                                {
+                                    float2 iMin = gMin + new float2(col * S2.x + settings.WidthOf(settings.LineClass(col)) * 0.5f,
+                                        row * S2.y + settings.WidthOf(settings.LineClass(row)) * 0.5f);
+                                    float2 iMax = gMin + new float2((col + pw) * S2.x - settings.WidthOf(settings.LineClass(col + pw)) * 0.5f,
+                                        (row + ph) * S2.y - settings.WidthOf(settings.LineClass(row + ph)) * 0.5f);
+                                    foreach (var seg in highwaySegments)
+                                        if (Out.SegmentRectDistance(seg.A, seg.B, iMin, iMax) < settings.WidthOf(CityRoadClass.Highway) * 0.5f + 6f) { ok = false; break; }
+                                }
+                                if (!ok) continue;
+                                var inner = new List<BaseEdge>();
+                                for (int r = row; r < row + ph && ok; r++)
+                                    for (int c = col + 1; c < col + pw && ok; c++)
+                                    {
+                                        if (!baseMap.TryGetValue(BKey(0, c, r), out var be)) { ok = false; break; }
+                                        if (!airport && be.Class != CityRoadClass.Local) { ok = false; break; }
+                                        inner.Add(be);
+                                    }
+                                for (int r = row + 1; r < row + ph && ok; r++)
+                                    for (int c = col; c < col + pw && ok; c++)
+                                    {
+                                        if (!baseMap.TryGetValue(BKey(1, c, r), out var be)) { ok = false; break; }
+                                        if (!airport && be.Class != CityRoadClass.Local) { ok = false; break; }
+                                        inner.Add(be);
+                                    }
+                                if (!ok) continue;
+                                float2 bc = gMin + new float2((col + pw * 0.5f) * S2.x, (row + ph * 0.5f) * S2.y);
+                                float dist = math.distance(bc, townC);
+                                float score = airport ? flat * 30f + math.abs(dist - 0.42f * mapSpan) : dist + flat * 30f;
+                                picks.Add((score, row, col, inner));
+                            }
+                        picks.Sort((a, b) =>
+                        {
+                            int sc = a.Score.CompareTo(b.Score);
+                            return sc != 0 ? sc : (a.Row * n + a.Col).CompareTo(b.Row * n + b.Col);
+                        });
+                        int taken = 0;
+                        foreach (var p in picks)
+                        {
+                            bool near = false;
+                            foreach (var cc in campusCells)
+                                if (p.Col < cc.Col + cc.W + 1 && p.Col + pw + 1 > cc.Col && p.Row < cc.Row + cc.H + 1 && p.Row + ph + 1 > cc.Row) { near = true; break; }
+                            if (near) continue;
+                            foreach (var be in p.Inner)
+                            {
+                                bases.Remove(be);
+                                baseMap.Remove(BKey(be.BaseKind, be.BaseI, be.BaseJ));
+                            }
+                            campusCells.Add((p.Row, p.Col, pw, ph));
+                            if (++taken >= want) break;
+                        }
+                    }
+                    if (wantsUni) TryReserve(2, 1, 2, false);
+                    if (wantsAirport) TryReserve(4, 2, 2, true);
+                }
+            }
+
+            // ── 3. (V9/V10/V11) underpasses: a grid road keeps its line across our highway corridor, across
+            //      existing roads / rail tracks and under interior river / lake spans; it dives under them
+            //      (ground / ramp / tunnel / ramp / ground). Overhead power lines, pipes and markers were
+            //      already ignored at grade. A profile that does not fit one edge is extended through a
+            //      collinear neighbour (clearing the local cross street at the shared node), so main roads
+            //      keep their tunnel connection wherever enough distance exists. ──
+            {
+                var byEdge = new Dictionary<BaseEdge, (List<(float S, float Sin, float Half, float Cover)> Cross, bool Highway, bool Water)>();
                 float hwyHalf = settings.WidthOf(CityRoadClass.Highway) * 0.5f + settings.Clearance;
                 var netCross = new List<CitySite.NetCrossing>();
                 foreach (var baseEdge in bases)
@@ -691,6 +1012,7 @@ namespace Placemaker.Core.City
                     if (len < 1e-3f) continue;
                     List<(float S, float Sin, float Half, float Cover)> list = null;
                     bool highwayCross = false;
+                    bool waterCross = false;
                     if (chains.Count > 0)
                     {
                         for (int ci = 0; ci < chains.Count; ci++)
@@ -714,13 +1036,153 @@ namespace Placemaker.Core.City
                         foreach (var nc in netCross)
                             list.Add((nc.S, math.max(0.05f, nc.Sin), nc.Half, nc.Rail ? settings.TunnelRailCover : settings.TunnelRoadCover));
                     }
-                    if (list != null) byEdge[baseEdge] = (list, highwayCross);
+                    // (V11) interior water span (river / lake): an underwater tunnel corridor below the bed
+                    {
+                        int ws = math.max(2, (int)math.ceil(len / 2f));
+                        int wetStart = -1;
+                        for (int k = 0; k <= ws; k++)
+                        {
+                            float t = k / (float)ws;
+                            bool wet = site.WaterAt(math.lerp(baseEdge.P0, baseEdge.P1, t)) > settings.WaterDepth;
+                            if (wet && wetStart < 0) wetStart = k;
+                            else if (!wet && wetStart >= 0)
+                            {
+                                if (wetStart > 0 && k < ws)
+                                {
+                                    float s0 = len * wetStart / ws, s1 = len * k / ws;
+                                    if (s1 - s0 >= 2f)
+                                    {
+                                        if (list == null) list = new List<(float, float, float, float)>();
+                                        list.Add(((s0 + s1) * 0.5f, 1f, (s1 - s0) * 0.5f + 1.5f, settings.TunnelWaterCover));
+                                        waterCross = true;
+                                    }
+                                }
+                                wetStart = -1;
+                            }
+                        }
+                    }
+                    if (list != null) byEdge[baseEdge] = (list, highwayCross, waterCross);
                 }
-                foreach (var kv in byEdge)
+
+                // (V11) neighbours / incident edges, used when a tunnel profile extends through a collinear node
+                Dictionary<int, List<BaseEdge>> nodeBase = null;
+                var baseByLine = new Dictionary<long, BaseEdge>();
+                if (settings.TunnelExtendAcrossNodes && byEdge.Count > 0)
+                {
+                    nodeBase = new Dictionary<int, List<BaseEdge>>();
+                    foreach (var b in bases)
+                    {
+                        if (b.BaseKind == 0 || b.BaseKind == 1)
+                            baseByLine[((long)b.BaseKind << 40) | ((long)b.BaseI << 20) | (uint)b.BaseJ] = b;
+                        if (b.NodeA >= 0)
+                        {
+                            if (!nodeBase.TryGetValue(b.NodeA, out var la)) nodeBase[b.NodeA] = la = new List<BaseEdge>();
+                            la.Add(b);
+                        }
+                        if (b.NodeB >= 0)
+                        {
+                            if (!nodeBase.TryGetValue(b.NodeB, out var lb)) nodeBase[b.NodeB] = lb = new List<BaseEdge>();
+                            lb.Add(b);
+                        }
+                    }
+                }
+
+                CityTunnelPiece[] SliceProfile(CityTunnelPiece[] prof, float tA, float tB)
+                {
+                    if (prof == null || tB - tA < 1e-5f) return null;
+                    var res = new List<CityTunnelPiece>(prof.Length);
+                    foreach (var pc in prof)
+                    {
+                        float a = math.max(pc.T0, tA), b = math.min(pc.T1, tB);
+                        if (b - a < 1e-4f) continue;
+                        float u0 = (a - tA) / (tB - tA), u1 = (b - tA) / (tB - tA);
+                        float y0 = 0f, y1 = 0f;
+                        if (pc.Tunnel)
+                        {
+                            float span = math.max(1e-5f, pc.T1 - pc.T0);
+                            y0 = math.lerp(pc.Y0, pc.Y1, (a - pc.T0) / span);
+                            y1 = math.lerp(pc.Y0, pc.Y1, (b - pc.T0) / span);
+                        }
+                        res.Add(new CityTunnelPiece { T0 = u0, T1 = u1, Tunnel = pc.Tunnel, Deep = pc.Deep, MinCover = pc.MinCover, Y0 = y0, Y1 = y1 });
+                    }
+                    return res.Count > 0 ? res.ToArray() : null;
+                }
+
+                bool TryExtendProfile(BaseEdge edge, List<(float S, float Sin, float Half, float Cover)> crossingList, bool shallow,
+                    out CityTunnelPiece[] edgeProfile, out string why)
+                {
+                    edgeProfile = null;
+                    why = "no extended profile";
+                    if (shallow || !settings.TunnelExtendAcrossNodes || nodeBase == null || edge.BaseKind < 0) return false;
+                    for (int dir = -1; dir <= 1; dir += 2)
+                    {
+                        int ni = edge.BaseKind == 1 ? edge.BaseI + dir : edge.BaseI;
+                        int nj = edge.BaseKind == 0 ? edge.BaseJ + dir : edge.BaseJ;
+                        long nkey = ((long)edge.BaseKind << 40) | ((long)ni << 20) | (uint)nj;
+                        if (!baseByLine.TryGetValue(nkey, out var other)) continue;
+                        if (ReferenceEquals(other, edge) || other.Class != edge.Class) continue;
+                        if (other.TunnelProfile != null || other.Cuts != null || other.Splits != null || byEdge.ContainsKey(other)) continue;
+                        int sharedNode = dir < 0 ? edge.NodeA : edge.NodeB;
+                        int otherShared = dir < 0 ? other.NodeB : other.NodeA;
+                        if (sharedNode != otherShared) continue;
+                        if (!nodeBase.TryGetValue(sharedNode, out var incident)) continue;
+                        var perp = new List<BaseEdge>();
+                        bool okNode = true;
+                        foreach (var b in incident)
+                        {
+                            if (ReferenceEquals(b, edge) || ReferenceEquals(b, other)) continue;
+                            if (b.Class != CityRoadClass.Local || b.TunnelProfile != null || b.Cuts != null || b.Splits != null
+                                || byEdge.ContainsKey(b)) { okNode = false; break; }
+                            perp.Add(b);
+                        }
+                        if (!okNode) continue;
+                        // the combined straight run: other before edge (dir < 0) or after edge (dir > 0)
+                        float2 runStart = dir < 0 ? other.P0 : edge.P0;
+                        float2 runEnd = dir < 0 ? edge.P1 : other.P1;
+                        float combinedLen = math.distance(runStart, runEnd);
+                        if (combinedLen < 2f) continue;
+                        float offset = dir < 0 ? other.Length : 0f;
+                        var terrainC = CityEdgeTerrain.Build(runStart, runEnd, site.HeightAt);
+                        var listC = new List<CityUnderpass.Crossing>(crossingList.Count);
+                        bool anyShallow = false;
+                        foreach (var c in crossingList)
+                        {
+                            if (c.Sin < 0.15f) { anyShallow = true; break; }
+                            listC.Add(new CityUnderpass.Crossing(c.S + offset, c.Sin, c.Half, c.Cover));
+                        }
+                        if (anyShallow) continue;
+                        if (!CityUnderpass.TryBuild(settings.WidthOf(edge.Class), terrainC, listC, settings, out var cprof, out why, out _)) continue;
+                        float tb = (dir < 0 ? other.Length : edge.Length) / combinedLen;
+                        CityTunnelPiece[] edgePart, otherPart;
+                        if (dir < 0) { otherPart = SliceProfile(cprof, 0f, tb); edgePart = SliceProfile(cprof, tb, 1f); }
+                        else { edgePart = SliceProfile(cprof, 0f, tb); otherPart = SliceProfile(cprof, tb, 1f); }
+                        if (edgePart == null || otherPart == null) continue;
+                        other.TunnelProfile = otherPart;
+                        edgeProfile = edgePart;
+                        foreach (var b in perp)
+                        {
+                            bases.Remove(b);
+                            baseByLine.Remove(((long)b.BaseKind << 40) | ((long)b.BaseI << 20) | (uint)b.BaseJ);
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+
+                var ordered = new List<KeyValuePair<BaseEdge, (List<(float S, float Sin, float Half, float Cover)> Cross, bool Highway, bool Water)>>(byEdge);
+                ordered.Sort((a, b) =>
+                {
+                    int c = a.Key.BaseKind.CompareTo(b.Key.BaseKind);
+                    if (c != 0) return c;
+                    c = a.Key.BaseI.CompareTo(b.Key.BaseI);
+                    return c != 0 ? c : a.Key.BaseJ.CompareTo(b.Key.BaseJ);
+                });
+                foreach (var kv in ordered)
                 {
                     var edge = kv.Key;
                     var crossingList = kv.Value.Cross;
                     bool highwayCross = kv.Value.Highway;
+                    bool waterCross = kv.Value.Water;
                     float edgeHalf = settings.WidthOf(edge.Class) * 0.5f;
                     var terrain = CityEdgeTerrain.Build(edge.P0, edge.P1, site.HeightAt);
                     var list = new List<CityUnderpass.Crossing>(crossingList.Count);
@@ -736,8 +1198,16 @@ namespace Placemaker.Core.City
                     if (fits)
                     {
                         edge.TunnelProfile = profile;
+                        continue;
                     }
-                    else if (highwayCross)
+                    // (V11) extend the profile through a collinear neighbour edge instead of dropping the crossing
+                    if (TryExtendProfile(edge, crossingList, shallow, out var extProfile, out _))
+                    {
+                        edge.TunnelProfile = extProfile;
+                        stats.TunnelExtended++;
+                        continue;
+                    }
+                    if (highwayCross)
                     {
                         // a highway crossing without a fit: fall back to a corridor cut and report it (never a silent overlap)
                         edge.TunnelUnmet = true;
@@ -751,7 +1221,7 @@ namespace Placemaker.Core.City
                     }
                     else
                     {
-                        // (V10) an optional grid crossing of an existing road / rail track that cannot fit a tunnel:
+                        // an optional grid crossing (existing road / rail / water) that cannot fit a tunnel:
                         // drop the whole edge instead of leaving dead-end stubs against the obstacle.
                         (edge.Cuts ?? (edge.Cuts = new List<double2>())).Add(new double2(0.0, 1.0));
                         stats.TunnelSkipped++;
@@ -759,7 +1229,7 @@ namespace Placemaker.Core.City
                         {
                             float sMin = float.MaxValue, sMax = float.MinValue;
                             foreach (var c in crossingList) { sMin = math.min(sMin, c.S); sMax = math.max(sMax, c.S); }
-                            layout.HighwayNote += (layout.HighwayNote.Length > 0 ? "; " : "") + $"skip {edge.Class} L {edge.Length:F0} x{crossingList.Count} S {sMin:F0}..{sMax:F0} half {crossingList[0].Half:F1} ({why})";
+                            layout.HighwayNote += (layout.HighwayNote.Length > 0 ? "; " : "") + $"skip {(waterCross ? "Water " : "")}{edge.Class} L {edge.Length:F0} x{crossingList.Count} S {sMin:F0}..{sMax:F0} half {crossingList[0].Half:F1} ({why})";
                         }
                     }
                 }
@@ -1160,11 +1630,11 @@ namespace Placemaker.Core.City
                     }
                     return false;
                 }
-                bool ClearOfObstacles(float2 a, float2 b)
+                bool ClearOfObstacles(float2 a, float2 b, float radius = 0f)
                 {
                     float len = math.distance(a, b);
                     int steps = math.max(1, (int)math.ceil(len / 6f));
-                    float r = settings.WidthOf(CityRoadClass.Local) * 0.5f + 0.75f;
+                    float r = radius > 0f ? radius : settings.WidthOf(CityRoadClass.Local) * 0.5f + 0.75f;
                     for (int k = 0; k <= steps; k++)
                         if (site.Occupied(math.lerp(a, b, k / (float)steps), r)) return false;
                     return true;
@@ -1174,9 +1644,15 @@ namespace Placemaker.Core.City
                 {
                     var list = compNodes[root];
                     var usedShore = new List<float2>();
+                    var shoreCands = new List<(FinalEdge Access, FinalEdge Leg, float Level, float2 Flow, float2 Shore)>();
                     int made = 0;
-                    for (int attempt = 0; attempt < 4; attempt++)
+                    for (int attempt = 0; attempt < 6; attempt++)
                     {
+                        // (V11) shore roads to the water are 4-lane two-way roads (Medium Road, Collector) for the
+                        // first four attempts — the first two that fit become the upstream intake road and the
+                        // downstream sewage road — with a Local fallback if the wide road cannot fit anywhere.
+                        var shoreClass = attempt < 4 ? CityRoadClass.Collector : CityRoadClass.Local;
+                        float shoreHalf = settings.WidthOf(shoreClass) * 0.5f + 0.75f;
                         float bestLen = float.MaxValue;
                         int bestNode = -1;
                         float2 bestEnd = float2.zero;
@@ -1315,9 +1791,12 @@ namespace Placemaker.Core.City
                         float2 tangent = new float2(bestDir.y, -bestDir.x);
                         float bestLeg = 0f;
                         float2 bestLegDir = float2.zero;
+                        // (V11) keep the shore road centre far enough from the water line that the lot front
+                        // (road edge + 0.5 m, then the water side) starts on dry land for a 4-lane road.
+                        float back0 = settings.WidthOf(shoreClass) * 0.5f + 8f;
                         for (int off = 0; off < 4; off++)
                         {
-                            float back = 12f + off * 4f;
+                            float back = back0 + off * 4f;
                             if (bestLen - back < 2f) continue;
                             float2 candBend = math.clamp(startPt + bestDir * (bestLen - back), gMin, gMax);
                             if (site.WaterAt(candBend) > settings.WaterDepth) continue;
@@ -1325,7 +1804,7 @@ namespace Placemaker.Core.City
                             {
                                 float2 ld = tangent * sgn;
                                 float run = 0f;
-                                for (int k = 1; k <= 12; k++)
+                                for (int k = 1; k <= 20; k++)
                                 {
                                     float2 p = candBend + ld * (k * 20f);
                                     if (p.x < gMin.x || p.y < gMin.y || p.x > gMax.x || p.y > gMax.y) break;
@@ -1347,28 +1826,68 @@ namespace Placemaker.Core.City
                         }
                         float2 legEnd = math.clamp(bend + bestLegDir * bestLeg, gMin, gMax);
                         if (HitsSiteNet(startPt, bend) || HitsSiteNet(bend, legEnd)
-                            || !ClearOfObstacles(startPt, bend) || !ClearOfObstacles(bend, legEnd))
+                            || !ClearOfObstacles(startPt, bend, shoreHalf) || !ClearOfObstacles(bend, legEnd, shoreHalf))
                         {
                             usedShore.Add(bestEnd);
                             continue;
                         }
                         int bendNode = AddNode(bend);
-                        final.Add(new FinalEdge
+                        var accessEdge = new FinalEdge
                         {
-                            A = startPt, B = bend, Class = CityRoadClass.Local, NodeA = bestNode, NodeB = bendNode,
+                            A = startPt, B = bend, Class = shoreClass, NodeA = bestNode, NodeB = bendNode,
                             AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1,
                             Length = math.max(2f, math.distance(startPt, bend)), ShoreAccess = true,
-                        });
-                        final.Add(new FinalEdge
+                        };
+                        var legEdge = new FinalEdge
                         {
-                            A = bend, B = legEnd, Class = CityRoadClass.Local, NodeA = bendNode, NodeB = -1,
+                            A = bend, B = legEnd, Class = shoreClass, NodeA = bendNode, NodeB = -1,
                             AttachA = -1, AttachB = -1, BaseKind = -1, BaseI = -1, BaseJ = -1, Length = bestLeg,
                             ShoreAccess = true,
-                        });
+                        };
+                        final.Add(accessEdge);
+                        final.Add(legEdge);
+                        {
+                            float2 wetPt = bestEnd + bestDir * 14f;
+                            float level = site.HeightAt(wetPt) + site.WaterAt(wetPt);
+                            shoreCands.Add((accessEdge, legEdge, level, site.FlowAt(wetPt), bestEnd));
+                        }
                         usedShore.Add(bestEnd);
                         outfalls++;
                         made++;
                         if (made >= 4) break;
+                    }
+                    // (V11) the shore roads of the component become the upstream intake road (1) and the downstream
+                    // sewage road (2): prefer the 4-lane ones, order them by the water flow direction (else by the
+                    // water surface height; a flat lake splits its banks in ray order).
+                    if (shoreCands.Count >= 2)
+                    {
+                        var fourLane = new List<(FinalEdge Access, FinalEdge Leg, float Level, float2 Flow, float2 Shore)>();
+                        foreach (var c in shoreCands) if (c.Access.Class == CityRoadClass.Collector) fourLane.Add(c);
+                        if (fourLane.Count < 2)
+                            foreach (var c in shoreCands) if (c.Access.Class != CityRoadClass.Collector) fourLane.Add(c);
+                        var a = fourLane[0];
+                        var b = fourLane[1];
+                        float2 avgFlow = a.Flow + b.Flow;
+                        bool firstUp;
+                        if (math.length(avgFlow) > 0.03f)
+                        {
+                            float2 f = math.normalize(avgFlow);
+                            firstUp = math.dot(a.Shore, f) < math.dot(b.Shore, f);
+                        }
+                        else if (math.abs(a.Level - b.Level) > 0.05f) firstUp = a.Level > b.Level;
+                        else firstUp = true;
+                        var up = firstUp ? a : b;
+                        var down = firstUp ? b : a;
+                        up.Access.ShoreRole = 1; up.Leg.ShoreRole = 1;
+                        down.Access.ShoreRole = 2; down.Leg.ShoreRole = 2;
+                        stats.ShoreUpRoads++;
+                        stats.ShoreDownRoads++;
+                    }
+                    else if (shoreCands.Count == 1)
+                    {
+                        shoreCands[0].Access.ShoreRole = 1;
+                        shoreCands[0].Leg.ShoreRole = 1;
+                        stats.ShoreUpRoads++;
                     }
                 }
                 stats.UtilityOutfalls = outfalls;
@@ -1570,6 +2089,8 @@ namespace Placemaker.Core.City
                     TunnelProfile = e.TunnelProfile,
                     TunnelUnmet = e.TunnelUnmet,
                     TunnelWhy = e.TunnelWhy,
+                    ShoreRole = e.ShoreRole,
+                    ShoreAccess = e.ShoreAccess,
                 };
                 int ck = ChunkCellAt(mid);
                 edge.Chunk = ck;
@@ -1683,6 +2204,28 @@ namespace Placemaker.Core.City
                     });
                 }
             stats.Blocks = layout.Blocks.Count;
+            if (campusCells.Count > 0)
+            {
+                var cellToBlock = new Dictionary<int, int>(layout.Blocks.Count);
+                foreach (var b in layout.Blocks) cellToBlock[b.Row * n + b.Col] = b.Index;
+                foreach (var cc in campusCells)
+                {
+                    var bl = new List<int>(cc.W * cc.H);
+                    bool all = true;
+                    for (int r = cc.Row; r < cc.Row + cc.H && all; r++)
+                        for (int c = cc.Col; c < cc.Col + cc.W; c++)
+                            if (cellToBlock.TryGetValue(r * n + c, out int bi)) bl.Add(bi);
+                            else { all = false; break; }
+                    if (!all || bl.Count == 0) continue;
+                    layout.Campuses.Add(new CityCampus
+                    {
+                        Row = cc.Row, Col = cc.Col, W = cc.W, H = cc.H,
+                        Blocks = bl.ToArray(), BlockA = bl[0], BlockB = bl.Count > 1 ? bl[1] : -1,
+                    });
+                    foreach (int bi in bl) layout.CampusBlocks.Add(bi);
+                }
+                stats.Campuses = layout.Campuses.Count;
+            }
             stats.SkippedWater = waterCells;
             stats.SkippedSteep = steepCells;
             stats.SkippedObstacle = obstacleCells;
@@ -1750,8 +2293,12 @@ namespace Placemaker.Core.City
             progress?.Invoke(0.94);
             cancel.ThrowIfCancellationRequested();
 
+            double tLayout = sw.Elapsed.TotalMilliseconds, tLand, tUtil, tServ, tVal;
+
             // ── 7. land use: element mixes per block and the zoning strips ──
             Placemaker.Core.City.LandUse.Apply(layout);
+            tLand = sw.Elapsed.TotalMilliseconds;
+            progress?.Invoke(0.95);
 
             // ── 8. utilities: water, sewage and power buildings on reserved blocks (V4) ──
             Placemaker.Core.City.Utilities.Apply(layout);
@@ -1764,13 +2311,19 @@ namespace Placemaker.Core.City
                 Placemaker.Core.City.LandUse.Apply(layout, skip);
                 Placemaker.Core.City.Utilities.Apply(layout);
             }
+            tUtil = sw.Elapsed.TotalMilliseconds;
+            progress?.Invoke(0.97);
 
             // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──
             Placemaker.Core.City.Services.Apply(layout);
+            tServ = sw.Elapsed.TotalMilliseconds;
+            progress?.Invoke(0.99);
 
             // ── 10. planning-stage validation baseline: report overlaps / invalid shapes honestly. ──
             Placemaker.Core.City.CityPlanValidator.Run(layout, stats);
+            tVal = sw.Elapsed.TotalMilliseconds;
 
+            stats.PhaseMs = $"layout {tLayout:F0} / landuse {tLand - tLayout:F0} / utilities {tUtil - tLand:F0} / services {tServ - tUtil:F0} / validate {tVal - tServ:F0}";
             progress?.Invoke(1.0);
             return layout;
         }

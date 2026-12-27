@@ -155,19 +155,25 @@ namespace Placemaker.Tests
             Assert.DoesNotContain(l0.Services.Buildings, b => b.Kind == CityServiceKind.Park);
             double Demand(CityLayout layout, CityServiceKind kind, Func<CityServiceLine, bool> filter = null) =>
                 layout.Services.Lines.Where(l => l.Kind == kind && (filter == null || filter(l))).Sum(l => (double)l.Demand);
-            bool BaseEducation(CityServiceLine l) => l.Role != "college";
+            bool BaseEducation(CityServiceLine l) => l.Role != "college" && l.Role != "university";
             double e1 = Demand(l1, CityServiceKind.Education, BaseEducation), e3 = Demand(l3, CityServiceKind.Education, BaseEducation);
             Assert.True(e1 > 0, "education demand should exist with residents");
             Assert.True(e3 > e1, $"{e3} should exceed {e1}");
             Assert.Equal(1.6 / 1.0, e3 / e1, 2);
-            // premium education adds higher education (college); lower levels do not
+            // premium education adds higher education (college + university); lower levels do not
             Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "college");
+            Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "university");
             Assert.Contains(l3.Services.Lines, l => l.Role == "college" && l.Prefab == "College01");
-            // standard parks add a small plaza; premium parks upgrade it to the fountain plaza
-            double p1 = Demand(l1, CityServiceKind.Park, l => l.Role != "plaza"), p3 = Demand(l3, CityServiceKind.Park, l => l.Role != "plaza");
+            Assert.Contains(l3.Services.Lines, l => l.Role == "university" && l.Prefab == "University01");
+            // standard parks add a small plaza; premium parks upgrade it to the sunken plaza and add large parks
+            bool BasicPark(CityServiceLine l) => l.Role != "plaza" && l.Role != "largepark" && l.Role != "grandpark";
+            double p1 = Demand(l1, CityServiceKind.Park, BasicPark), p3 = Demand(l3, CityServiceKind.Park, BasicPark);
             if (p1 > 0) Assert.Equal(1.6 / 1.0, p3 / p1, 2);
             Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "plaza");
             Assert.Contains(l3.Services.Lines, l => l.Role == "plaza" && l.Prefab == "SunkenPlaza01");
+            Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "largepark");
+            Assert.Contains(l3.Services.Lines, l => l.Role == "largepark" && l.Prefab == "CityPark07");
+            Assert.Contains(l3.Services.Lines, l => l.Role == "grandpark" && l.Prefab == "CityPark11");
             // utilities keep planning and utility levels never remove facilities
             Assert.True(l1.Utilities.Buildings.Count >= 0);
             Assert.True(l3.Stats.UtilityWaterCapacity >= 0);

@@ -115,7 +115,7 @@ namespace Placemaker.Tests
             Assert.Equal(CityDesign.Get(design, CityElementIds.Agriculture), agri["weight"].AsNumber());
 
             var services = plan["services"].Items;
-            Assert.Equal(7, services.Count);
+            Assert.Equal(CityElementIds.ServiceOrder.Length, services.Count);
             Assert.Equal(CityElementIds.ServiceOrder, services.Select(s => s["id"].AsString()).ToArray());
             foreach (var svc in services)
             {

@@ -32,6 +32,9 @@ namespace Placemaker.Game.UI
 
             updateSystem.UpdateAt<PlacemakerUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<PlacemakerOverlaySystem>(SystemUpdatePhase.Rendering);
+            // (V11) the filled block / lot / heat-map meshes are drawn by FilledPreviewSystem; it must be
+            // registered in the rendering phase (after the overlay sets its layers each frame) or nothing fills.
+            updateSystem.UpdateAt<FilledPreviewSystem>(SystemUpdatePhase.Rendering);
             Mod.Log.Info("Placemaker UI registered (hotkey Ctrl+Shift+A opens the city designer)");
         }
 

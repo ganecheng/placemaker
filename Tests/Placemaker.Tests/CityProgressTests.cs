@@ -32,7 +32,8 @@ namespace Placemaker.Tests
             var planned = new Dictionary<string, int> { ["roads"] = 3, ["zoning"] = 20 };
             var p = new CityProgress(planned);
             Assert.Equal(CityBuildOrder.StageIds, p.Stages.Select(s => s.Id).ToArray());
-            Assert.Equal(12, p.Stages.Count);
+            Assert.Equal(15, p.Stages.Count);
+            Assert.Equal(15, CityBuildOrder.StageIds.Length);
             Assert.Equal(23, p.Total);
             Assert.Equal(0, p.Done);
             Assert.Equal(23, p.Remaining);

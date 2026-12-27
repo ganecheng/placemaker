@@ -339,6 +339,10 @@ namespace Placemaker.Core.City
                     }
                 }
             }
+            // (V11) university campus blocks are reserved (never zoned) and handled by the campus placement
+            if (layout.CampusBlocks != null)
+                foreach (int k in layout.CampusBlocks)
+                    if (k >= 0 && k < reserved.Length && !undeveloped.Contains(k)) reserved[k] = true;
             for (int k = 0; k < blocks.Count; k++)
             {
                 if (reserved[k]) lu.ReservedBlocks++;
@@ -351,13 +355,60 @@ namespace Placemaker.Core.City
             if (totalWeight <= 0) { weights = new CityDesign(); totalWeight = weights.LandWeightTotal; }
 
             int availCount = available.Count;
+            // (V11) real simulation demand (0..100 per group): a higher demand shifts the element mix toward
+            // that group (0.5×..1.5× weight); with no demand snapshot the design weights are used as-is.
+            bool haveDemand = settings.DemandResidential >= 0f || settings.DemandCommercial >= 0f
+                || settings.DemandIndustrial >= 0f || settings.DemandOffice >= 0f;
+            float DemandOf(string id)
+            {
+                switch (id)
+                {
+                    case CityElementIds.ResidentialLow:
+                    case CityElementIds.ResidentialMedium:
+                    case CityElementIds.ResidentialHigh: return settings.DemandResidential;
+                    case CityElementIds.Commercial: return settings.DemandCommercial;
+                    case CityElementIds.Office: return settings.DemandOffice;
+                    case CityElementIds.Industrial:
+                    case CityElementIds.Agriculture:
+                    case CityElementIds.Forestry:
+                    case CityElementIds.Ore:
+                    case CityElementIds.Oil: return settings.DemandIndustrial;
+                    default: return -1f;
+                }
+            }
+            if (haveDemand && layout?.Stats != null)
+            {
+                var st0 = layout.Stats;
+                st0.DemandFromSim = true;
+                st0.DemandRes = (int)Math.Round(Math.Max(0f, settings.DemandResidential));
+                st0.DemandCom = (int)Math.Round(Math.Max(0f, settings.DemandCommercial));
+                st0.DemandInd = (int)Math.Round(Math.Max(0f, settings.DemandIndustrial));
+                st0.DemandOff = (int)Math.Round(Math.Max(0f, settings.DemandOffice));
+            }
+            var eff = new Dictionary<string, double>(StringComparer.Ordinal);
+            double totalEff = 0;
+            foreach (var id in Order)
+            {
+                double w = Math.Max(0, CityDesign.Get(weights, id));
+                if (haveDemand && w > 0)
+                {
+                    float d = DemandOf(id);
+                    if (d >= 0f) w *= 0.5 + math.clamp(d, 0f, 100f) / 100.0;
+                }
+                eff[id] = w;
+                totalEff += w;
+            }
+            if (totalEff <= 0)
+            {
+                totalEff = 0;
+                foreach (var id in Order) { eff[id] = Math.Max(0, CityDesign.Get(weights, id)); totalEff += eff[id]; }
+            }
             var target = new Dictionary<string, int>(StringComparer.Ordinal);
             var fraction = new List<(string id, double frac)>();
             int assignedTargets = 0;
             foreach (var id in Order)
             {
-                int w = Math.Max(0, CityDesign.Get(weights, id));
-                double exact = w / (double)totalWeight * availCount;
+                double exact = totalEff > 0 ? eff[id] / totalEff * availCount : 0;
                 int floor = (int)Math.Floor(exact);
                 target[id] = floor;
                 assignedTargets += floor;

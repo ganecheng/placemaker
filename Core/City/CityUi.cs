@@ -38,11 +38,14 @@ namespace Placemaker.Core.City
         public object[] ErrorArgs;
 
         public CityProgress Build;
+
+        /// <summary>(V11) Overlay mode: blocks coloured by service coverage instead of land use.</summary>
+        public bool OverlayHeat;
     }
 
     public static class CityUi
     {
-        public const int Protocol = 41;
+        public const int Protocol = 42;
 
         public static string StateJson(CityUiInput input) => BuildState(input).Write(false);
 
@@ -54,7 +57,8 @@ namespace Placemaker.Core.City
                 .Set("view", input.View)
                 .Set("stage", string.IsNullOrEmpty(input.Stage) ? "design" : input.Stage)
                 .Set("templates", TemplatesJson(input.Templates))
-                .Set("design", DesignJson(input));
+                .Set("design", DesignJson(input))
+                .Set("overlayHeat", input.OverlayHeat);
 
             if (input.PlanningProgress.HasValue)
             {
@@ -141,9 +145,16 @@ namespace Placemaker.Core.City
                 .Set("connected", st.Connected)
                 .Set("components", st.ComponentCount)
                 .Set("tunnels", st.Tunnels)
+                .Set("tunnelsExtended", st.TunnelExtended)
                 .Set("tunnelUnmet", st.TunnelUnmet)
                 .Set("tunnelSkipped", st.TunnelSkipped)
                 .Set("tunnelLengthM", Round(st.TunnelLengthM, 0))
+                .Set("ramps", st.HighwayRamps)
+                .Set("demandFromSim", st.DemandFromSim)
+                .Set("demandRes", st.DemandRes)
+                .Set("demandCom", st.DemandCom)
+                .Set("demandInd", st.DemandInd)
+                .Set("demandOff", st.DemandOff)
                 .Set("skippedCells", st.SkippedCells)
                 .Set("skippedWater", st.SkippedWater)
                 .Set("skippedSteep", st.SkippedSteep)
@@ -201,6 +212,20 @@ namespace Placemaker.Core.City
             var warnings = JsonValue.Arr();
             foreach (var id in CityElementIds.ServiceOrder)
             {
+                if (id == CityElementIds.Policies)
+                {
+                    // (V11) policies have no buildings: the parts list the policy prefabs enabled by the build
+                    int lvl = CityDesign.Get(design, id);
+                    var pol = CityPolicies.ForLevel(lvl);
+                    var polParts = JsonValue.Arr();
+                    foreach (var pn in pol)
+                        polParts.Add(JsonValue.Obj().Set("role", "policy").Set("prefab", pn).Set("count", 1).Set("need", 1)
+                            .Set("unmet", 0).Set("capacity", 0).Set("range", 0));
+                    services.Add(JsonValue.Obj()
+                        .Set("id", id).Set("level", lvl).Set("count", pol.Length).Set("demand", 0).Set("covered", 0)
+                        .Set("capacity", 0).Set("need", pol.Length).Set("unmet", 0).Set("inRange", true).Set("parts", polParts));
+                    continue;
+                }
                 agg.TryGetValue(id, out var a);
                 int level = CityDesign.Get(design, id);
                 bool ok = a.inRange && a.unmet <= 0;
@@ -281,6 +306,9 @@ namespace Placemaker.Core.City
                 case CityServiceKind.Garbage: return CityElementIds.Garbage;
                 case CityServiceKind.Deathcare: return CityElementIds.Deathcare;
                 case CityServiceKind.Park: return CityElementIds.Parks;
+                case CityServiceKind.Transit: return CityElementIds.Transit;
+                case CityServiceKind.Telecom: return CityElementIds.Telecom;
+                case CityServiceKind.Landmark: return CityElementIds.Landmarks;
                 default: return "";
             }
         }

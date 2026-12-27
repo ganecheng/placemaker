@@ -13,9 +13,12 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
+using Placemaker.Core;
 using Placemaker.Core.City;
 using Placemaker.Core.Common;
 using Placemaker.Game.City;
+using Game.Prefabs;
+using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -152,6 +155,11 @@ namespace Placemaker.Game.Suite
                     yield return UiAct(st, rec, "city close", null, "cityView", new object[] { false },
                         () => !CityDir.ViewOpen, () => CityDir.SetView(false));
                     break;
+                case "heat":
+                    CityDir.ToggleOverlayHeat();
+                    yield return Frames(3);
+                    rec["overlayHeat"] = CityStateObj(CityDir.StateJson())["overlayHeat"];
+                    break;
                 case "template":
                 {
                     string id = CityStr(step["template"]);
@@ -264,11 +272,120 @@ namespace Placemaker.Game.Suite
                     Say("city facts: " + rec["facts"].ToString(Newtonsoft.Json.Formatting.None));
                     Mod.Log.Info("Placemaker suite city facts: " + rec["facts"].ToString(Newtonsoft.Json.Formatting.None));
                     break;
+                case "prefab":
+                    rec["prefab"] = PrefabProbe(step);
+                    Say("city prefab: " + rec["prefab"].ToString(Newtonsoft.Json.Formatting.None));
+                    Mod.Log.Info("Placemaker suite city prefab: " + rec["prefab"].ToString(Newtonsoft.Json.Formatting.None));
+                    break;
                 default:
                     rec["error"] = "city: unknown action '" + action + "'";
                     break;
             }
             yield return Frames(2);
+        }
+
+        // Diagnostic: read real prefab data (lot size, geometry bounds, service components) for the given
+        // building prefab names, and list every policy prefab with its components.
+        private JObject PrefabProbe(JObject step)
+        {
+            var result = new JObject();
+            var em = _world.EntityManager;
+            var prefabs = _world.GetOrCreateSystemManaged<PrefabSystem>();
+            var buildings = new JObject();
+            var names = (step["names"] as JArray)?.Select(t => (string)t).ToArray() ?? new string[0];
+            foreach (var name in names)
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                var row = new JObject();
+                Entity ent = Entity.Null;
+                try
+                {
+                    ent = Placemaker.Game.Services.Assets?.Resolve(new AssetRef(name), AssetCategories.Building) ?? Entity.Null;
+                }
+                catch (Exception e) { row["resolveError"] = e.Message; }
+                if (ent == Entity.Null)
+                {
+                    row["found"] = false;
+                    buildings[name] = row;
+                    continue;
+                }
+                row["found"] = true;
+                try
+                {
+                    if (em.HasComponent<BuildingData>(ent))
+                    {
+                        var lot = em.GetComponentData<BuildingData>(ent).m_LotSize;
+                        row["lot"] = new JArray(lot.x, lot.y);
+                    }
+                    if (em.HasComponent<ObjectGeometryData>(ent))
+                    {
+                        var g = em.GetComponentData<ObjectGeometryData>(ent);
+                        row["size"] = new JArray(Math.Round(g.m_Size.x, 2), Math.Round(g.m_Size.y, 2), Math.Round(g.m_Size.z, 2));
+                        row["bounds"] = new JArray(Math.Round(g.m_Bounds.min.x, 1), Math.Round(g.m_Bounds.min.z, 1), Math.Round(g.m_Bounds.max.x, 1), Math.Round(g.m_Bounds.max.z, 1));
+                        row["geomFlags"] = g.m_Flags.ToString();
+                    }
+                    if (em.HasComponent<CoverageData>(ent))
+                    {
+                        var c = em.GetComponentData<CoverageData>(ent);
+                        row["coverage"] = new JArray(Math.Round(c.m_Capacity, 1), Math.Round(c.m_Range, 1));
+                    }
+                    if (em.HasComponent<SchoolData>(ent))
+                    {
+                        var sc = em.GetComponentData<SchoolData>(ent);
+                        row["school"] = new JArray(sc.m_StudentCapacity, sc.m_EducationLevel);
+                    }
+                    if (em.HasComponent<TelecomFacilityData>(ent))
+                    {
+                        var tc = em.GetComponentData<TelecomFacilityData>(ent);
+                        row["telecom"] = new JArray(Math.Round(tc.m_Range, 1), Math.Round(tc.m_NetworkCapacity, 1), tc.m_PenetrateTerrain);
+                    }
+                    if (em.HasComponent<TransportStationData>(ent)) row["transportStation"] = true;
+                    if (em.HasComponent<TransportDepotData>(ent))
+                    {
+                        var td = em.GetComponentData<TransportDepotData>(ent);
+                        row["depot"] = new JArray(td.m_TransportType.ToString(), td.m_VehicleCapacity, td.m_SizeClass.ToString());
+                    }
+                    if (em.HasComponent<ParkData>(ent)) row["park"] = true;
+                    if (em.HasComponent<UniqueObjectData>(ent)) row["unique"] = true;
+                    if (em.HasComponent<SignatureBuildingData>(ent)) row["signature"] = true;
+                    if (em.HasComponent<PlaceableObjectData>(ent)) row["placeableFlags"] = em.GetComponentData<PlaceableObjectData>(ent).m_Flags.ToString();
+                    if (em.HasBuffer<SubObject>(ent)) row["subObjects"] = em.GetBuffer<SubObject>(ent, true).Length;
+                }
+                catch (Exception e) { row["error"] = e.Message; }
+                buildings[name] = row;
+            }
+            result["buildings"] = buildings;
+
+            // policy prefabs: every entity carrying PolicyData (prefab entities)
+            var policies = new JArray();
+            try
+            {
+                using (var q = em.CreateEntityQuery(ComponentType.ReadOnly<PolicyData>()))
+                using (var ents = q.ToEntityArray(Unity.Collections.Allocator.Temp))
+                {
+                    for (int i = 0; i < ents.Length; i++)
+                    {
+                        var e = ents[i];
+                        string pn = "";
+                        try { pn = prefabs.GetPrefabName(e); } catch (Exception) { }
+                        if (string.IsNullOrEmpty(pn))
+                            try { var pb = prefabs.GetPrefab<PrefabBase>(e); if (pb != null) pn = pb.name; } catch (Exception) { }
+                        var pr = new JObject
+                        {
+                            ["name"] = pn,
+                            ["cityOption"] = em.HasComponent<CityOptionData>(e),
+                            ["cityModifier"] = em.HasComponent<CityModifierData>(e),
+                            ["slider"] = em.HasComponent<PolicySliderData>(e),
+                            ["exclusive"] = em.HasComponent<ExclusivePolicyData>(e),
+                            ["locked"] = em.HasComponent<Locked>(e),
+                        };
+                        policies.Add(pr);
+                    }
+                }
+            }
+            catch (Exception e) { result["policiesError"] = e.Message; }
+            result["policies"] = policies;
+            return result;
         }
 
         private IEnumerator CityRead(JObject rec)

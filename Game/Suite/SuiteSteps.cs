@@ -144,6 +144,31 @@ namespace Placemaker.Game.Suite
             res["errors"] = ErrorsSince(errMark);
             if ((string)res["status"] == "running") res["status"] = st.Deleted ? "deleted" : st.Built ? "built" : "designed";
             Totals(res);
+            // (V11) automatic verdict: a scenario passes when it reached a valid end state with no step/shot
+            // errors and no Placemaker error/exception lines in the log during the scenario.
+            {
+                var reasons = new JArray();
+                string status = (string)res["status"] ?? "";
+                if (status == "error" || status == "refused" || status == "no-block" || status == "tool-not-idle")
+                    reasons.Add("status " + status);
+                int stepErrors = 0, shotErrors = 0;
+                if (res["steps"] is JArray stArr)
+                    foreach (var x in stArr.OfType<JObject>())
+                    {
+                        if (x["error"] != null) stepErrors++;
+                        if (x["shotError"] != null) shotErrors++;
+                    }
+                if (stepErrors > 0) reasons.Add($"{stepErrors} step error(s)");
+                if (shotErrors > 0) reasons.Add($"{shotErrors} shot error(s)");
+                var errs = res["errors"] as JObject;
+                int hard = (errs?["errors"]?.Value<int>() ?? 0) + (errs?["exceptions"]?.Value<int>() ?? 0);
+                if (hard > 0) reasons.Add($"{hard} game error line(s)");
+                res["verdict"] = reasons.Count == 0 ? "PASS" : "FAIL";
+                res["verdictReasons"] = reasons;
+                Say(reasons.Count == 0
+                    ? $"scenario {s.Id} verdict: PASS"
+                    : $"scenario {s.Id} verdict: FAIL — {string.Join("; ", reasons.Select(r => (string)r))}");
+            }
         }
 
         private static bool IsHard(string what) => what == "city";

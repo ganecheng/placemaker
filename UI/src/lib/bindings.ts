@@ -38,6 +38,11 @@ const DEFAULT_DESIGN: DesignState = {
     garbage: 2,
     deathcare: 2,
     parks: 2,
+    transit: 0,
+    telecom: 0,
+    landmarks: 0,
+    policies: 0,
+    terraform: 0,
     water: 2,
     power: 2,
 };
@@ -52,6 +57,7 @@ export const DEFAULT_CITY_STATE: CityState = {
     plan: null,
     error: null,
     build: null,
+    overlayHeat: false,
 };
 
 const NULL_BINDING: ValueBinding<unknown> = {
@@ -99,7 +105,8 @@ function normalizeDesign(v: unknown): DesignState {
     for (const key of [
         "seed", "edgeMarginM", "roads", "density", "residentialLow", "residentialMedium", "residentialHigh",
         "commercial", "industrial", "office", "agriculture", "forestry", "ore", "oil",
-        "education", "healthcare", "fire", "police", "garbage", "deathcare", "parks", "water", "power",
+        "education", "healthcare", "fire", "police", "garbage", "deathcare", "parks",
+        "transit", "telecom", "landmarks", "policies", "terraform", "water", "power",
     ] as const) {
         out[key] = num(v[key], DEFAULT_DESIGN[key] as number);
     }
@@ -144,7 +151,8 @@ function normalizePlan(v: unknown): PlanView | null {
         roadKm: num(sm.roadKm), highwayKm: num(sm.highwayKm), arterialKm: num(sm.arterialKm),
         collectorKm: num(sm.collectorKm), localKm: num(sm.localKm), roadItems: num(sm.roadItems),
         zoneCells: num(sm.zoneCells), zoningQuads: num(sm.zoningQuads), gates: num(sm.gates),
-        gatesAttached: num(sm.gatesAttached), connected: sm.connected === true, components: num(sm.components), tunnels: num(sm.tunnels), tunnelUnmet: num(sm.tunnelUnmet), tunnelSkipped: num(sm.tunnelSkipped), tunnelLengthM: num(sm.tunnelLengthM),
+        gatesAttached: num(sm.gatesAttached), connected: sm.connected === true, components: num(sm.components), tunnels: num(sm.tunnels), tunnelsExtended: num(sm.tunnelsExtended), tunnelUnmet: num(sm.tunnelUnmet), tunnelSkipped: num(sm.tunnelSkipped), tunnelLengthM: num(sm.tunnelLengthM),
+        ramps: num(sm.ramps), demandFromSim: sm.demandFromSim === true, demandRes: num(sm.demandRes), demandCom: num(sm.demandCom), demandInd: num(sm.demandInd), demandOff: num(sm.demandOff),
         skippedCells: num(sm.skippedCells), skippedWater: num(sm.skippedWater), skippedSteep: num(sm.skippedSteep),
         skippedObstacle: num(sm.skippedObstacle), skippedMargin: num(sm.skippedMargin),
         serviceRegions: num(sm.serviceRegions), residents: num(sm.residents), jobs: num(sm.jobs),
@@ -228,6 +236,7 @@ export function normalizeCity(raw: unknown): CityState {
         plan: normalizePlan(v.plan),
         error: error as CityState["error"],
         build: normalizeBuild(v.build),
+        overlayHeat: v.overlayHeat === true,
     };
 }
 
@@ -260,6 +269,7 @@ export const act = {
     build: () => fire("cityBuild"),
     cancelBuild: () => fire("cityBuildCancel"),
     toDesign: () => fire("cityToDesign"),
+    toggleHeat: () => fire("cityHeat"),
 };
 
 /** Vanilla UI sound through the game's audio binding; silently ignored where it doesn't exist. */

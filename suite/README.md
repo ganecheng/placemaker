@@ -1,7 +1,9 @@
 # Placemaker 游戏内套件（2026-12-27 整城设计器版）
 
-套件启动真实游戏、执行场景步骤、按步骤截图并收集 `Placemaker.log` / `Player.log`；它不做 PASS/FAIL 判定，
-人（或 Agent）读日志与图片。旧的区域工具场景已随 `original` 分支归档；当前场景都在 `suite/scenarios/`：
+套件启动真实游戏、执行场景步骤、按步骤截图并收集 `Placemaker.log` / `Player.log`；每个场景与整次运行会写入
+自动判定 `verdict`（`summary.json` / `summary.md`：步骤或截图报错、Placemaker 错误/异常日志、场景状态异常即 FAIL，
+`Run-Suite.ps1` 在 FAIL 时退出码 1），人（或 Agent）仍应读日志与图片确认画面。旧的区域工具场景已随 `original` 分支归档；
+当前场景都在 `suite/scenarios/`：
 
 | 场景集 | 内容 |
 | --- | --- |

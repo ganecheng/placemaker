@@ -33,6 +33,16 @@ namespace Placemaker.Core.City
         public const string Garbage = "garbage";
         public const string Deathcare = "deathcare";
         public const string Parks = "parks";
+        /// <summary>(V11) Public transport: bus / subway / train stations, harbour and airport.</summary>
+        public const string Transit = "transit";
+        /// <summary>(V11) Telecom network (cell towers).</summary>
+        public const string Telecom = "telecom";
+        /// <summary>(V11) Landmark buildings (observation tower, bell tower, grand plaza).</summary>
+        public const string Landmarks = "landmarks";
+        /// <summary>(V11) City policies enabled after the build (no buildings of their own).</summary>
+        public const string Policies = "policies";
+        /// <summary>(V11) Terrain pad levelling for facility lots (0 = off, 1 = on).</summary>
+        public const string Terraform = "terraform";
 
         // Utility levels 1..3 (capacity margin 0 % / 25 % / 50 % over demand)
         public const string Water = "water";
@@ -46,7 +56,7 @@ namespace Placemaker.Core.City
 
         public static readonly string[] ServiceOrder =
         {
-            Education, Healthcare, Fire, Police, Garbage, Deathcare, Parks,
+            Education, Healthcare, Fire, Police, Garbage, Deathcare, Parks, Transit, Telecom, Landmarks, Policies,
         };
 
         public static readonly string[] UtilityOrder = { Water, Power };
@@ -103,6 +113,13 @@ namespace Placemaker.Core.City
         public int Garbage = 2;
         public int Deathcare = 2;
         public int Parks = 2;
+        // (V11) new service-like elements (0 = not planned, 1..3 = level; templates turn them on).
+        public int Transit = 0;
+        public int Telecom = 0;
+        public int Landmarks = 0;
+        public int Policies = 0;
+        /// <summary>(V11) 1 = flatten terrain pads under planned facility lots during the build.</summary>
+        public int Terraform = 0;
 
         // Utility levels 1..3 (capacity margin).
         public int Water = 2;
@@ -134,6 +151,11 @@ namespace Placemaker.Core.City
             Garbage = Clamp(Garbage, 0, 3);
             Deathcare = Clamp(Deathcare, 0, 3);
             Parks = Clamp(Parks, 0, 3);
+            Transit = Clamp(Transit, 0, 3);
+            Telecom = Clamp(Telecom, 0, 3);
+            Landmarks = Clamp(Landmarks, 0, 3);
+            Policies = Clamp(Policies, 0, 3);
+            Terraform = Clamp(Terraform, 0, 1);
             Water = Clamp(Water, 1, 3);
             Power = Clamp(Power, 1, 3);
             return this;
@@ -173,6 +195,11 @@ namespace Placemaker.Core.City
                 case CityElementIds.Garbage: return d.Garbage;
                 case CityElementIds.Deathcare: return d.Deathcare;
                 case CityElementIds.Parks: return d.Parks;
+                case CityElementIds.Transit: return d.Transit;
+                case CityElementIds.Telecom: return d.Telecom;
+                case CityElementIds.Landmarks: return d.Landmarks;
+                case CityElementIds.Policies: return d.Policies;
+                case CityElementIds.Terraform: return d.Terraform;
                 case CityElementIds.Water: return d.Water;
                 case CityElementIds.Power: return d.Power;
                 default: return 0;
@@ -201,6 +228,11 @@ namespace Placemaker.Core.City
                 case CityElementIds.Garbage: d.Garbage = value; break;
                 case CityElementIds.Deathcare: d.Deathcare = value; break;
                 case CityElementIds.Parks: d.Parks = value; break;
+                case CityElementIds.Transit: d.Transit = value; break;
+                case CityElementIds.Telecom: d.Telecom = value; break;
+                case CityElementIds.Landmarks: d.Landmarks = value; break;
+                case CityElementIds.Policies: d.Policies = value; break;
+                case CityElementIds.Terraform: d.Terraform = value; break;
                 case CityElementIds.Water: d.Water = value; break;
                 case CityElementIds.Power: d.Power = value; break;
             }
@@ -240,6 +272,10 @@ namespace Placemaker.Core.City
                 case CityElementIds.Garbage: return ServiceScale(Garbage);
                 case CityElementIds.Deathcare: return ServiceScale(Deathcare);
                 case CityElementIds.Parks: return ServiceScale(Parks);
+                case CityElementIds.Transit: return ServiceScale(Transit);
+                case CityElementIds.Telecom: return ServiceScale(Telecom);
+                case CityElementIds.Landmarks: return ServiceScale(Landmarks);
+                case CityElementIds.Policies: return ServiceScale(Policies);
                 default: return 0f;
             }
         }
@@ -272,6 +308,11 @@ namespace Placemaker.Core.City
                 .Set(CityElementIds.Garbage, Garbage)
                 .Set(CityElementIds.Deathcare, Deathcare)
                 .Set(CityElementIds.Parks, Parks)
+                .Set(CityElementIds.Transit, Transit)
+                .Set(CityElementIds.Telecom, Telecom)
+                .Set(CityElementIds.Landmarks, Landmarks)
+                .Set(CityElementIds.Policies, Policies)
+                .Set(CityElementIds.Terraform, Terraform)
                 .Set(CityElementIds.Water, Water)
                 .Set(CityElementIds.Power, Power);
         }
@@ -303,6 +344,11 @@ namespace Placemaker.Core.City
             d.Garbage = Int(CityElementIds.Garbage, d.Garbage);
             d.Deathcare = Int(CityElementIds.Deathcare, d.Deathcare);
             d.Parks = Int(CityElementIds.Parks, d.Parks);
+            d.Transit = Int(CityElementIds.Transit, d.Transit);
+            d.Telecom = Int(CityElementIds.Telecom, d.Telecom);
+            d.Landmarks = Int(CityElementIds.Landmarks, d.Landmarks);
+            d.Policies = Int(CityElementIds.Policies, d.Policies);
+            d.Terraform = Int(CityElementIds.Terraform, d.Terraform);
             d.Water = Int(CityElementIds.Water, d.Water);
             d.Power = Int(CityElementIds.Power, d.Power);
             return d.Sanitize();
@@ -351,19 +397,19 @@ namespace Placemaker.Core.City
         public static List<CityTemplate> BuiltIn() => new List<CityTemplate>
         {
             Make(TechShenzhen, "tech", "Tech city · Shenzhen", "Offices and higher education first; a dense, high-rise core with strong power and water.",
-                D(101, 3, 3, 800, 4, 14, 22, 16, 8, 28, 4, 4, 0, 0, 3, 3, 2, 2, 2, 2, 2, 3, 3)),
+                D(101, 3, 3, 800, 4, 14, 22, 16, 8, 28, 4, 4, 0, 0, 3, 3, 2, 2, 2, 2, 2, 3, 3, 3, 3, 2, 3, 1)),
             Make(IndustrySuzhou, "industry", "Industrial city · Suzhou", "Large manufacturing and mining belts with full power, water and garbage services.",
-                D(202, 3, 2, 800, 4, 12, 8, 12, 36, 8, 4, 4, 6, 6, 2, 2, 3, 2, 3, 2, 1, 3, 3)),
+                D(202, 3, 2, 800, 4, 12, 8, 12, 36, 8, 4, 4, 6, 6, 2, 2, 3, 2, 3, 2, 1, 3, 3, 2, 2, 1, 2, 1)),
             Make(TourismSanya, "tourism", "Tourism city · Sanya", "Coastal shops, hotels and many parks; light industry, much forest and clean water.",
-                D(303, 2, 2, 800, 10, 18, 8, 30, 2, 4, 6, 22, 0, 0, 2, 2, 2, 2, 2, 2, 3, 3, 2)),
+                D(303, 2, 2, 800, 10, 18, 8, 30, 2, 4, 6, 22, 0, 0, 2, 2, 2, 2, 2, 2, 3, 3, 2, 2, 2, 3, 2, 0)),
             Make(AgriXinyang, "agri", "Agricultural eco city · Xinyang", "Farms, forestry and low-rise homes across a green, low-density landscape.",
-                D(404, 1, 1, 800, 22, 8, 0, 6, 2, 0, 38, 22, 0, 2, 2, 1, 1, 1, 2, 1, 3, 2, 2)),
+                D(404, 1, 1, 800, 22, 8, 0, 6, 2, 0, 38, 22, 0, 2, 2, 1, 1, 1, 2, 1, 3, 2, 2, 1, 1, 1, 1, 0)),
             Make(TransitZhengzhou, "transit", "Transport hub city · Zhengzhou", "Dense roads and shops, a large rail-like logistics industry and strong public safety.",
-                D(505, 3, 3, 800, 4, 18, 14, 26, 12, 12, 8, 2, 2, 2, 2, 2, 2, 3, 2, 2, 1, 3, 3)),
+                D(505, 3, 3, 800, 4, 18, 14, 26, 12, 12, 8, 2, 2, 2, 2, 2, 2, 3, 2, 2, 1, 3, 3, 3, 2, 1, 3, 1)),
             Make(WaterWuhan, "water", "Water city · Wuhan", "A dense river-city mix of flats, shops and offices with ample water, sewage and education.",
-                D(606, 2, 2, 800, 4, 20, 18, 24, 8, 12, 6, 6, 0, 2, 3, 2, 2, 2, 2, 2, 2, 3, 2)),
+                D(606, 2, 2, 800, 4, 20, 18, 24, 8, 12, 6, 6, 0, 2, 3, 2, 2, 2, 2, 2, 2, 3, 2, 2, 2, 2, 2, 1)),
             Make(PortShanghai, "port", "Port city · Shanghai", "A very dense core of shops, offices and high-rises with a working industrial waterfront.",
-                D(707, 3, 3, 800, 2, 12, 24, 28, 12, 18, 0, 2, 0, 2, 3, 3, 2, 2, 3, 2, 2, 3, 3)),
+                D(707, 3, 3, 800, 2, 12, 24, 28, 12, 18, 0, 2, 0, 2, 3, 3, 2, 2, 3, 2, 2, 3, 3, 3, 3, 3, 3, 1)),
         };
 
         public static CityTemplate Find(string id)
@@ -453,7 +499,8 @@ namespace Placemaker.Core.City
 
         private static CityDesign D(int seed, int roads, int density, int edgeMargin,
             int resLow, int resMed, int resHigh, int commercial, int industrial, int office, int agriculture, int forestry, int ore, int oil,
-            int education, int healthcare, int fire, int police, int garbage, int deathcare, int parks, int water, int power) =>
+            int education, int healthcare, int fire, int police, int garbage, int deathcare, int parks, int water, int power,
+            int transit = 2, int telecom = 2, int landmarks = 1, int policies = 2, int terraform = 0) =>
             new CityDesign
             {
                 Seed = seed,
@@ -477,6 +524,11 @@ namespace Placemaker.Core.City
                 Garbage = garbage,
                 Deathcare = deathcare,
                 Parks = parks,
+                Transit = transit,
+                Telecom = telecom,
+                Landmarks = landmarks,
+                Policies = policies,
+                Terraform = terraform,
                 Water = water,
                 Power = power,
             };

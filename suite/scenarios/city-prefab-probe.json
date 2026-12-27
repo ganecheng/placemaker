@@ -1,0 +1,23 @@
+{
+  "set": "city-prefab-probe",
+  "description": "Read real prefab data (lot size, geometry bounds, service components) for transit, telecom, campus, landmark and large-park prefabs, and list policy prefabs.",
+  "scenarios": [
+    {
+      "id": "city-prefab-probe",
+      "site": "flat",
+      "pace": "settled",
+      "steps": [
+        { "do": "city", "action": "open" },
+        { "do": "city", "action": "prefab", "names": [
+          "BusStation01", "BusStation02", "BusStation03", "BusDepot01", "TaxiDepot01",
+          "SubwayStation01", "SubwayStation02", "SubwayStation03", "SubwayStationElevated01",
+          "TrainStation01", "TrainStation02", "TrainStation03", "TrainStationTerminus01", "CargoTrainTerminal01",
+          "Harbor01", "CargoHarbor01", "Airport01", "InternationalAirport01",
+          "TelecomTower01", "University01", "TechnicalUniversity01", "MedicalUniversity01",
+          "ObservationTower01", "XianBellTower", "FountainPlaza01", "NotreDame",
+          "CityPark11", "CityPark03", "CityPark07", "BotanicalGarden01", "SunkenPlaza01", "CityPark02", "College01"
+        ] }
+      ]
+    }
+  ]
+}

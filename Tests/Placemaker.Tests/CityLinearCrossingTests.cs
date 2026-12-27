@@ -125,6 +125,74 @@ namespace Placemaker.Tests
         }
 
         [Fact]
+        public void RiverSpanGetsAnUnderwaterTunnelProfile()
+        {
+            // a straight river band x in [-80, -30] crossing every horizontal grid road mid-edge
+            var site = FlatSite(null);
+            for (int j = 0; j < site.NZ; j++)
+                for (int i = 0; i < site.NX; i++)
+                {
+                    float x = site.Min.x + i * site.Cell;
+                    if (x >= -82f && x <= -28f) site.SetWater(i, j, 6f);
+                }
+            var riverSettings = GridSettings(new CityDesign());
+            riverSettings.CollectorEvery = 99;
+            riverSettings.ArterialEvery = 99;   // local cross streets may be cleared for an extended tunnel profile
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero), riverSettings);
+            var st = layout.Stats;
+            Assert.True(st.Tunnels > 0, $"tunnels {st.Tunnels} skipped {st.TunnelSkipped} note {layout.HighwayNote}");
+            Assert.True(st.ValidationOverlaps == 0, "overlaps " + st.ValidationOverlaps + " " + st.ValidationNote);
+            Assert.True(st.ValidationInvalidShapes == 0, "invalid " + st.ValidationInvalidShapes + " " + st.ValidationNote);
+            var tunnels = layout.Roads.Where(e => e.TunnelProfile != null).ToList();
+            Assert.NotEmpty(tunnels);
+            Assert.All(tunnels, e => Assert.True(e.GridKind >= 0));
+            var deep = tunnels.SelectMany(e => e.TunnelProfile).Where(x => x.Deep).ToList();
+            Assert.NotEmpty(deep);
+            Assert.All(deep, x => Assert.True(x.MinCover >= 8.4f));
+            Assert.Contains(tunnels, e =>
+            {
+                float xa = Math.Min(e.StartXZ.x, e.EndXZ.x), xb = Math.Max(e.StartXZ.x, e.EndXZ.x);
+                return xa < -82f && xb > -28f;
+            });
+        }
+
+        [Fact]
+        public void TunnelProfileExtendsThroughNeighbourEdgeWhenCrossingIsNearANode()
+        {
+            // rail 30 m left of the grid node x = 0: the edge ending at that node has no room for a right ramp
+            var site = FlatSite(new[] { Net(-30f, -400f, -30f, 400f, 12f, rail: true) });
+            var settings = GridSettings(new CityDesign());
+            settings.ArterialEvery = 99;
+            settings.CollectorEvery = 99;   // every line is a local street so the shared node may be cleared
+            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero), settings);
+            var st = layout.Stats;
+            Assert.True(st.TunnelExtended > 0, $"extended {st.TunnelExtended} tunnels {st.Tunnels} skipped {st.TunnelSkipped} note {layout.HighwayNote}");
+            Assert.True(st.ValidationOverlaps == 0, "overlaps " + st.ValidationOverlaps + " " + st.ValidationNote);
+            Assert.True(st.ValidationInvalidShapes == 0, "invalid " + st.ValidationInvalidShapes + " " + st.ValidationNote);
+            // collinear horizontal edges around the cleared node carry the two halves of each extended tunnel profile
+            Assert.Contains(layout.Roads, e => e.GridKind == 1 && e.TunnelProfile != null && e.StartXZ.x < -30f && e.EndXZ.x > -30f);
+            Assert.Contains(layout.Roads, e => e.GridKind == 1 && e.TunnelProfile != null && e.StartXZ.x >= -1f && e.EndXZ.x > 50f);
+        }
+
+        [Fact]
+        public void NewElementSpecsAndPoliciesAreDefined()
+        {
+            Assert.Equal(8, CityPolicies.ForLevel(3).Length);
+            Assert.Empty(CityPolicies.ForLevel(0));
+            var specs = CityServiceSpec.Defaults();
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Education && s.Prefab == "University01" && s.Tier == 3);
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Transit && s.Role == "air" && s.Prefab == "Airport01");
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Transit && s.Role == "ferry" && s.Prefab == "Harbor01");
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Telecom && s.Prefab == "TelecomTower01");
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Landmark && s.Prefab == "NotreDame");
+            Assert.Contains(specs, s => s.Kind == CityServiceKind.Park && s.Role == "largepark");
+            Assert.All(CityTemplates.BuiltIn(), t =>
+            {
+                Assert.True(t.Design.Transit >= 1 && t.Design.Telecom >= 1 && t.Design.Landmarks >= 1 && t.Design.Policies >= 1, t.Id);
+            });
+        }
+
+        [Fact]
         public void GridRoadsPassUnderPowerLinesAtGradeWithoutTunnels()
         {
             var site = FlatSite(new[] { Net(-72f, -330f, -72f, 330f, 30f, power: true) });

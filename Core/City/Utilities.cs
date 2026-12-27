@@ -199,9 +199,10 @@ namespace Placemaker.Core.City
             var blockRoads = CityObstacles.RoadsNearBlocks(layout);
             var nonGridRoads = new List<CityRoadEdge>();
             foreach (var e in layout.Roads) if (e.GridKind < 0) nonGridRoads.Add(e);
+            var campusBlocks = layout.CampusBlocks ?? new HashSet<int>();
             var reserved = new List<CityBlock>();
             foreach (var b in blocks)
-                if (layout.LandUse.IsReserved(b.Index)
+                if (layout.LandUse.IsReserved(b.Index) && !campusBlocks.Contains(b.Index)
                     && (b.Index >= roadBlocked.Length || !roadBlocked[b.Index])) reserved.Add(b);
 
             var design = settings.Design ?? new CityDesign();
@@ -385,7 +386,7 @@ namespace Placemaker.Core.City
             // 2b. a shoreline lot: the water side of a kept grid road of service region `comp` whose other side has no block.
             //     Front edge dry (the road side), back edge in water; the front sits up to
             //     UtilityShoreOffsetMax from the road edge (the game finds the road within 8.4 m).
-            CityUtilityBuilding TryPlaceShore(CityUtilitySpec spec, bool isPump, int comp, bool relaxed = false)
+            CityUtilityBuilding TryPlaceShore(CityUtilitySpec spec, bool isPump, int comp, bool relaxed = false, int roleFilter = 0)
             {
                 if (spec == null || spec.Capacity <= 0) return null;
                 float W = spec.LotX * LotCell, D = spec.LotY * LotCell;
@@ -419,7 +420,7 @@ namespace Placemaker.Core.City
                     return d;
                 }
 
-                for (int i = 0; i <= n && !done; i++)
+                for (int i = 0; i <= n && !done && roleFilter == 0; i++)
                 {
                     float hw = settings.WidthOf(settings.LineClass(i)) * 0.5f;
                     float lineX = gMin.x + i * S2.x;
@@ -498,7 +499,7 @@ namespace Placemaker.Core.City
                     }
                 }
 
-                for (int j = 0; j <= n && !done; j++)
+                for (int j = 0; j <= n && !done && roleFilter == 0; j++)
                 {
                     float hw = settings.WidthOf(settings.LineClass(j)) * 0.5f;
                     float lineZ = gMin.y + j * S2.y;
@@ -587,6 +588,7 @@ namespace Placemaker.Core.City
                 {
                     if (done) break;
                     if (e.Class == CityRoadClass.Highway || e.GridKind >= 0) continue;
+                    if (roleFilter != 0 && e.ShoreRole != roleFilter) continue;
                                     if (e.Index < 0 || e.Index >= compOfEdge.Length || compOfEdge[e.Index] != comp) continue;
                                         float2 dir = new float2(e.D.x - e.A.x, e.D.z - e.A.z);
                     float len = math.length(dir);
@@ -681,6 +683,16 @@ namespace Placemaker.Core.City
                 int wNeed = maxWaterCap > 0 ? math.max(1, (int)Math.Ceiling(wDem / maxWaterCap)) : 0;
                 int sNeed = maxSewCap > 0 ? math.max(1, (int)Math.Ceiling(wDem / maxSewCap)) : 0;
                 powerNeedAll += pNeed; waterNeedAll += wNeed; sewageNeedAll += sNeed;
+                // (V11) dedicated 4-lane shore roads of this region: one upstream (intake) and one downstream (sewage)
+                int upEdges = 0, downEdges = 0;
+                foreach (var re in layout.Roads)
+                {
+                    if (re.GridKind >= 0 || re.Index < 0 || re.Index >= compOfEdge.Length || compOfEdge[re.Index] != comp) continue;
+                    if (re.ShoreRole == 1) upEdges++;
+                    else if (re.ShoreRole == 2) downEdges++;
+                }
+                int upWant = (upEdges + 1) / 2;     // access edge + shore leg edge = one 4-lane shore road
+                int downWant = (downEdges + 1) / 2;
                 bool avoidRes = resCount[comp] > 0;
                 float2 away = avoidRes ? resSum[comp] / resCount[comp] : default;
                 {
@@ -701,13 +713,16 @@ namespace Placemaker.Core.City
                 }
                 {
                     float cap = 0f; int count = 0;
-                    while (count < MaxPerKind && (count < wNeed || cap + 1e-3f < wDem))
+                    // (V11) build as many surface intakes as the upstream 4-lane shore roads can take (at least one
+                    // per upstream road), on top of covering the region demand; groundwater is the fallback.
+                    while (count < MaxPerKind && (count < wNeed || cap + 1e-3f < wDem || count < upWant))
                     {
                         bool premiumSurface = !ReferenceEquals(surfaceSpec, settings.UtilityWaterSurface);
                         CityUtilityBuilding b = null;
-                        // Ample water (level 3) prefers the large desalination plant at a shoreline when one fits;
-                        // groundwater pumps remain the workhorse for inland regions and the fallback everywhere.
-                        if (premiumSurface)
+                        // upstream river intake road first (4-lane shore road built by CityLayout step 4d)
+                        b = TryPlaceShore(surfaceSpec, true, comp, false, 1);
+                        if (b == null) b = TryPlaceShore(surfaceSpec, true, comp, true, 1);
+                        if (b == null && premiumSurface)
                         {
                             b = TryPlaceShore(surfaceSpec, true, comp);
                             if (b == null) b = TryPlaceShore(surfaceSpec, true, comp, true);
@@ -744,12 +759,19 @@ namespace Placemaker.Core.City
                 }
                 {
                     float cap = 0f; int count = 0;
-                    while (count < MaxPerKind && (count < sNeed || cap + 1e-3f < wDem))
+                    // (V11) downstream sewage road first, and as many outlets as the downstream 4-lane shore roads
+                    // can take (at least one per road), on top of covering the region demand.
+                    while (count < MaxPerKind && (count < sNeed || cap + 1e-3f < wDem || count < downWant))
                     {
                         bool premiumSewage = !ReferenceEquals(sewageSpec, settings.UtilitySewage);
-                        CityUtilityBuilding b = sewageSpec.Shoreline
-                            ? TryPlaceShore(sewageSpec, false, comp)
-                            : TryPlaceBlock(sewageSpec, false, comp);
+                        CityUtilityBuilding b = null;
+                        if (sewageSpec.Shoreline) b = TryPlaceShore(sewageSpec, false, comp, false, 2);
+                        if (b == null && premiumSewage && settings.UtilitySewage.Shoreline)
+                            b = TryPlaceShore(settings.UtilitySewage, false, comp, false, 2);
+                        if (b == null)
+                            b = sewageSpec.Shoreline
+                                ? TryPlaceShore(sewageSpec, false, comp)
+                                : TryPlaceBlock(sewageSpec, false, comp);
                         if (b == null && premiumSewage)
                             b = settings.UtilitySewage.Shoreline
                                 ? TryPlaceShore(settings.UtilitySewage, false, comp)

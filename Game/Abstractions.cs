@@ -162,6 +162,8 @@ namespace Placemaker.Game
         /// <summary>Planned whole-map layout drawn by the overlay in preview/build (null otherwise).</summary>
         CityLayout PreviewLayout { get; }
         int PreviewVersion { get; }
+        /// <summary>(V11) Overlay heat-map mode: blocks coloured by service coverage instead of land use.</summary>
+        bool OverlayHeat { get; }
     }
 
     // ───────────────────────── Service locator ─────────────────────────
