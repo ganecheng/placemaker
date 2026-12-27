@@ -1,6 +1,10 @@
-// Placemaker — recognising our temporaries, game validation, adoption into the group (GPL-3.0).
+// Placemaker — recognising our temporaries, game validation, adoption after Apply (GPL-3.0).
 // Error capture adapted from ParkManager's ParkBuildValidation (tomkpunkt, GPL-3.0). (s59) The error-to-piece
 // exclusion/retry loop is gone: BuildService.Verdicts decides once.
+//
+// (V12 cleanup) The whole-city build is a loose build: every part it creates becomes ordinary city
+// content (no group owner, no member tags, no receipts). The build only claims its temporaries for
+// counting and verification.
 
 using System;
 using System.Collections.Generic;
@@ -11,7 +15,6 @@ using Game.Prefabs;
 using Game.Tools;
 using Placemaker.Core;
 using Placemaker.Core.Build;
-using Placemaker.Game.Groups;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -87,7 +90,7 @@ namespace Placemaker.Game.Build
                 for (int i = 0; i < temps.Length; i++)
                 {
                     if (!IsOwnCandidate(temps[i], out _)) continue;
-                    if (TryMatch(temps[i], out long key, out _) && key != OwnerKey) matched.Add(key);
+                    if (TryMatch(temps[i], out long key, out _)) matched.Add(key);
                 }
             return new CensusResult { Expected = _itemByKey.Count, Matched = matched.Count };
         }
@@ -157,15 +160,13 @@ namespace Placemaker.Game.Build
             return false;
         }
 
-        private int _taggedBays;
-
         // ───────────────────────── adoption ─────────────────────────
 
         /// <summary>
-        /// Tags our temporaries with the group id right before Apply. Apply converts a Temp with no
-        /// original into the permanent entity in place, so the tag (and Owner/Attached of parking
-        /// decals) survives. Nodes are ours only when every temporary edge on them is ours — a node
-        /// splitting an existing road stays the city's.
+        /// Claims our temporaries right before Apply so the member count check knows what this build
+        /// created. Apply converts a Temp with no original into the permanent entity in place, so the
+        /// claimed entities stay valid. Edges are match-only: pieces of an existing road split by our
+        /// junctions are the city's.
         /// </summary>
         private int TagTemporaries()
         {
@@ -173,10 +174,6 @@ namespace Placemaker.Game.Build
             _tagged.Clear();
             int unmatched = 0, unmatchedEdges = 0;
             _taggedCounts = default;
-            _taggedBays = 0;
-            _carrierOwned = 0;
-            var nodeRefs = new Dictionary<Entity, int2>();   // x = all temp edges, y = our edges
-            bool carrier = _carrier != Entity.Null && EntityManager.Exists(_carrier);
             using var temps = _tempQuery.ToEntityArray(Allocator.Temp);
             for (int i = 0; i < temps.Length; i++)
             {
@@ -185,29 +182,16 @@ namespace Placemaker.Game.Build
                 bool own = IsOwnCandidate(e, out _);
                 long key = 0; WorkKind kind = WorkKind.Net;
                 bool matched = own && TryMatch(e, out key, out kind);
-                if (isEdge)
-                {
-                    // Nodes are grouped only when every edge on them is a GROUPED edge of ours (loose road edges are city roads).
-                    bool grouped = matched && _itemByKey.TryGetValue(key, out var ew) && !ew.Loose;
-                    var edge = EntityManager.GetComponentData<Edge>(e);
-                    CountNode(nodeRefs, edge.m_Start, grouped);
-                    CountNode(nodeRefs, edge.m_End, grouped);
-                }
-                if (matched && key == OwnerKey) { AdoptOwnerTemp(e); continue; }
                 if (!matched || !_itemByKey.TryGetValue(key, out var w))
                 {
-                    // Playtest 4b: an object/area of ours the plan index could not place (random
-                    // variant prefab, moved by the game, matched elsewhere) was applied UNTAGGED and
-                    // survived removal. While our tool is active every top-level temporary without an
-                    // original is created from our definitions, so it is ours. Edges stay match-only:
-                    // pieces of an existing road split by our junctions are the city's.
-                    if (own && !isEdge && IsAdoptable(e, out var adoptKind)) { Tag(e, adoptKind, MemberRole.Generic, LooseBuild); unmatched++; }
+                    // Playtest 4b: an object/area of ours the plan index could not place (random variant
+                    // prefab, moved by the game, matched elsewhere) would be applied unclaimed.
+                    if (own && !isEdge && IsAdoptable(e, out var adoptKind)) { Tag(e, adoptKind); unmatched++; }
                     else if (own && isEdge) unmatchedEdges++;
                     continue;
                 }
-                var role = RoleFor(w);
                 var memberKind = kind == WorkKind.Net ? MemberKind.Edge : kind == WorkKind.Area ? MemberKind.Area : MemberKind.Object;
-                Tag(e, memberKind, role, w.Loose);
+                Tag(e, memberKind);
                 // FEEDBACK-4: an overridable object (prop, plant, decal) that still overlaps something gets
                 // Override instead of Error; after Apply the game's OverrideSystem hides it ("Overridden").
                 // Never silent: count it (docs/RESEARCH-NOTES-ADDENDUM.md, object collisions).
@@ -217,65 +201,11 @@ namespace Placemaker.Game.Build
                         ? EntityManager.GetComponentData<global::Game.Objects.Transform>(e).m_Position : (float3?)null;
                     NoteSkip("Placemaker.Build.Hidden.Object", at);
                 }
-                if (role == MemberRole.ParkingAisle && carrier)
-                    EntityManager.GetBuffer<global::Game.Net.SubNet>(_carrier).Add(new global::Game.Net.SubNet(e));
-                if (role == MemberRole.ParkingBay) _taggedBays++;
-                if (carrier && memberKind == MemberKind.Object && role != MemberRole.ParkingBay) ShareCarrierOwner(e);
-                if (role == MemberRole.ParkingBay && carrier)
-                {
-                    // Bare carrier owner (PLT): LaneConnectionSystem walks Owner/Attached to find the
-                    // aisles in the carrier's SubNet; an area owner would scatter the decals and an
-                    // edge owner would cull them (RESEARCH-NOTES 13).
-                    EntityManager.AddComponentData(e, new Owner(_carrier));
-                    EntityManager.AddComponentData(e, new global::Game.Objects.Attached(_carrier, Entity.Null, 0f));
-                }
             }
-            foreach (var kv in nodeRefs)
-            {
-                var node = kv.Key;
-                if (kv.Value.y == 0 || kv.Value.x != kv.Value.y) continue;
-                if (!EntityManager.Exists(node) || !EntityManager.HasComponent<Temp>(node) || !IsOwnCandidate(node, out _)) continue;
-                Tag(node, MemberKind.Node, MemberRole.Generic);
-            }
-            if (_carrierOwned > 0) Mod.Log.Info($"Placemaker: {_carrierOwned} props/trees/chargers share the parking carrier owner (the game does not pair them with the markings).");
-            Mod.Log.Info($"Placemaker tagged {_tagged.Count} temporary parts for group {_groupId}"
+            Mod.Log.Info($"Placemaker claimed {_tagged.Count} temporary parts"
                 + (unmatched > 0 ? $" ({unmatched} objects/areas adopted without a plan match)" : "")
                 + (unmatchedEdges > 0 ? $"; {unmatchedEdges} unmatched new edges left to the city" : "") + ".");
-            int markings = PlanWork.StallMarkings(_request?.Plan);
-            if (markings > 0)
-            {
-                string msg = $"Placemaker parking: {_taggedBays} of {markings} stall markings built" + (carrier ? "" : " (no carrier)") + (_keptDespite > 0 ? $"; {_keptDespite} piece(s) built despite game errors" : "") + ".";
-                if (_taggedBays < markings) Mod.Log.Warn(msg); else Mod.Log.Info(msg);
-            }
             return _tagged.Count;
-        }
-
-        private int _carrierOwned;
-
-        /// <summary>
-        /// (s55) Playtest 89/90: a lot built "successfully" had no island trees, bushes, lamps or chargers. OverrideSystem (decompiled
-        /// 1.6.2f1) hides (Overridden) every overridable object that meets another overridable one (the entity with the higher index
-        /// loses), and the stall markings are not sunk any more, so every prop that touches a marking box vanished. The game skips an
-        /// object whose top-level owner is the same (ObjectIterator: m_TopLevelEntity == entity), which is how the markings already
-        /// coexist with each other. Props, trees, lamps and chargers get the parking carrier as Owner as well (no SubObject entry:
-        /// the group removal owns their lifetime, exactly like the bays), so the game never pairs them with the markings or each other.
-        /// Only plain overridable objects: buildings and anything already owned or attached stay untouched.
-        /// </summary>
-        private void ShareCarrierOwner(Entity e)
-        {
-            try
-            {
-                if (EntityManager.HasComponent<Owner>(e) || EntityManager.HasComponent<global::Game.Objects.Attached>(e)
-                    || EntityManager.HasComponent<global::Game.Buildings.Building>(e) || !EntityManager.HasComponent<PrefabRef>(e)) return;
-                var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
-                if (!EntityManager.HasComponent<ObjectGeometryData>(prefab)) return;
-                var flags = EntityManager.GetComponentData<ObjectGeometryData>(prefab).m_Flags;
-                const global::Game.Objects.GeometryFlags mask = global::Game.Objects.GeometryFlags.Overridable | global::Game.Objects.GeometryFlags.DeleteOverridden;
-                if ((flags & mask) != global::Game.Objects.GeometryFlags.Overridable) return;
-                EntityManager.AddComponentData(e, new Owner(_carrier));
-                _carrierOwned++;
-            }
-            catch (Exception ex) { Mod.Log.Warn("Placemaker: carrier owner failed: " + ex.Message); }
         }
 
         /// <summary>Top-level object or area (sub-elements go with their owner; nodes are decided by their edges).</summary>
@@ -290,8 +220,8 @@ namespace Placemaker.Game.Build
         }
 
         /// <summary>
-        /// Apply frame: tags temporaries that appeared or changed after validation (an optional
-        /// object whose collision cleared, a late CourseSplit piece) so nothing is applied untagged.
+        /// Apply frame: claims temporaries that appeared or changed after validation (an optional
+        /// object whose collision cleared, a late CourseSplit piece) so the count check sees them.
         /// </summary>
         private int TagLateTemporaries()
         {
@@ -300,85 +230,21 @@ namespace Placemaker.Game.Build
             for (int i = 0; i < temps.Length; i++)
             {
                 var e = temps[i];
-                if (EntityManager.HasComponent<PlacemakerMember>(e) || !IsOwnCandidate(e, out _)) continue;
+                if (!IsOwnCandidate(e, out _)) continue;
                 if (EntityManager.HasComponent<Edge>(e))
                 {
-                    if (TryMatch(e, out long key, out _) && key != OwnerKey && _itemByKey.TryGetValue(key, out var lw)) { Tag(e, MemberKind.Edge, MemberRole.Generic, lw.Loose); late++; }
+                    if (TryMatch(e, out long key, out _) && _itemByKey.ContainsKey(key)) { Tag(e, MemberKind.Edge); late++; }
                     continue;
                 }
-                if (IsAdoptable(e, out var kind)) { Tag(e, kind, MemberRole.Generic, LooseBuild); late++; }
+                if (IsAdoptable(e, out var kind)) { Tag(e, kind); late++; }
             }
-            if (late > 0) Mod.Log.Info($"Placemaker tagged {late} late temporary parts on the Apply frame.");
+            if (late > 0) Mod.Log.Info($"Placemaker claimed {late} late temporary parts on the Apply frame.");
             return late;
         }
 
-        // ───────────────────────── strays and verification ─────────────────────────
+        // ───────────────────────── verification ─────────────────────────
 
-        private readonly HashSet<Entity> _preexisting = new HashSet<Entity>();
-        private EntityQuery _strayQuery;
-        private float2[] _strayOutline;
-
-        private EntityQuery StrayQuery()
-        {
-            if (_strayQuery == default)
-                _strayQuery = GetEntityQuery(new EntityQueryDesc
-                {
-                    All = new[] { ComponentType.ReadOnly<global::Game.Objects.Object>(), ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = new[] { ComponentType.ReadOnly<Owner>(), ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() },
-                });
-            return _strayQuery;
-        }
-
-        /// <summary>Remembers every top-level object inside the outline before the build touches anything.</summary>
-        private void SnapshotPreexisting()
-        {
-            _preexisting.Clear();
-            _strayOutline = BuildOutline();
-            if (_strayOutline == null) return;
-            ForObjectsInOutline((e, _) => _preexisting.Add(e));
-        }
-
-        private void ForObjectsInOutline(Action<Entity, Entity> visit)
-        {
-            var outline = _strayOutline;
-            if (outline == null) return;
-            float2 min = outline[0], max = outline[0];
-            foreach (var p in outline) { min = math.min(min, p); max = math.max(max, p); }
-            min -= 2f; max += 2f;
-            var q = StrayQuery();
-            using var entities = q.ToEntityArray(Allocator.Temp);
-            using var transforms = q.ToComponentDataArray<global::Game.Objects.Transform>(Allocator.Temp);
-            using var prefabs = q.ToComponentDataArray<PrefabRef>(Allocator.Temp);
-            for (int i = 0; i < entities.Length; i++)
-            {
-                var p = transforms[i].m_Position.xz;
-                if (p.x < min.x || p.y < min.y || p.x > max.x || p.y > max.y) continue;
-                if (!ReservedSpace.PointInPolygon(p, outline) && TerraformDabs.DistanceToBoundary(outline, p) > 2f) continue;
-                visit(entities[i], prefabs[i].m_Prefab);
-            }
-        }
-
-        /// <summary>
-        /// After Apply: a permanent, untagged, top-level object inside the outline that did not exist
-        /// before the build and uses one of the prefabs this build placed was created by this build
-        /// (e.g. a temporary the game replaced on Apply). Adopt it so removal deletes it too.
-        /// </summary>
-        private int AdoptStrays()
-        {
-            if (LooseBuild) return 0;
-            if (_strayOutline == null || _usedPrefabs.Count == 0) return 0;
-            var strays = new List<Entity>();
-            ForObjectsInOutline((e, prefab) =>
-            {
-                if (_preexisting.Contains(e) || !_usedPrefabs.Contains(prefab) || EntityManager.HasComponent<PlacemakerMember>(e)) return;
-                strays.Add(e);
-            });
-            foreach (var e in strays) Tag(e, MemberKind.Object, MemberRole.Generic);
-            if (strays.Count > 0) Mod.Log.Warn($"Placemaker adopted {strays.Count} untagged objects this build created (tag lost on Apply).");
-            return strays.Count;
-        }
-
-        /// <summary>Counts permanent members per kind and logs mismatches against the plan.</summary>
+        private readonly HashSet<Entity> _claimed = new HashSet<Entity>();
         private MemberCounts _taggedCounts;
         private bool _dupRetried;
 
@@ -398,17 +264,15 @@ namespace Placemaker.Game.Build
             return true;
         }
 
-        /// <summary>Post-Apply check. Returns true when the built group is a duplicate set and must be rolled back.</summary>
+        /// <summary>Post-Apply check: compares what Apply kept against what the plan emitted.</summary>
         private bool VerifyMembers()
         {
             try
             {
-                // Everything this build claimed (grouped members AND loose city parts) that survived Apply.
                 var counts = new MemberCounts();
                 foreach (var e in _tagged)
                 {
                     if (!EntityManager.Exists(e) || EntityManager.HasComponent<Deleted>(e) || EntityManager.HasComponent<Temp>(e)) continue;
-                    if (e == _ownerTemp) continue;
                     MemberKind kind;
                     if (EntityManager.HasComponent<Edge>(e)) kind = MemberKind.Edge;
                     else if (EntityManager.HasComponent<global::Game.Net.Node>(e)) kind = MemberKind.Node;
@@ -418,68 +282,22 @@ namespace Placemaker.Game.Build
                     counts.Add(kind);
                 }
                 var planned = PlannedNow();
-                var issues = BuildVerification.Compare(planned, counts, looseNets: _work != null && !_work.AnyGrouped);
-                if (issues.Count == 0) Mod.Log.Info($"Placemaker verified group {_groupId}: {counts}.");
-                else Mod.Log.Warn($"Placemaker group {_groupId} member check ({counts}): {string.Join("; ", issues)}.");
+                var issues = BuildVerification.Compare(planned, counts, looseNets: true);
+                if (issues.Count == 0) Mod.Log.Info($"Placemaker verified build parts: {counts}.");
+                else Mod.Log.Warn($"Placemaker part check ({counts}): {string.Join("; ", issues)}.");
                 if (BuildVerification.Duplicated(planned, counts, out var why))
                 {
-                    if (LooseBuild)
-                    {
-                        // Loose parts are city content without a group to roll back; the pre-Apply check is the guard.
-                        Mod.Log.Warn($"Placemaker loose build came out doubled ({why}); parts are ordinary city roads now.");
-                        return false;
-                    }
-                    Mod.Log.Warn($"Placemaker group {_groupId} was built twice ({why}); rolling it back.");
-                    return true;
+                    Mod.Log.Warn($"Placemaker loose build came out doubled ({why}); parts are ordinary city roads now.");
                 }
             }
-            catch (Exception e) { Mod.Log.Warn("Placemaker member verification failed: " + e.Message); }
+            catch (Exception e) { Mod.Log.Warn("Placemaker part verification failed: " + e.Message); }
             return false;
         }
 
-        private static void CountNode(Dictionary<Entity, int2> refs, Entity node, bool own)
+        /// <summary>Claims a temporary for this build: counted (exactly-once/duplicate checks).</summary>
+        private void Tag(Entity e, MemberKind kind)
         {
-            if (node == Entity.Null) return;
-            refs.TryGetValue(node, out var v);
-            v.x++;
-            if (own) v.y++;
-            refs[node] = v;
-        }
-
-        private MemberRole RoleFor(WorkItem w)
-        {
-            var layer = _request.Plan.Layers[w.Layer];
-            switch (w.Kind)
-            {
-                case WorkKind.Net:
-                    var role = layer.Nets[w.Index].Role;
-                    return w.GeneratorId == "parking" && (role == NetRole.DriveAisle || role == NetRole.DriveConnector)
-                        ? MemberRole.ParkingAisle : MemberRole.Generic;
-                case WorkKind.Object:
-                    return layer.Objects[w.Index].Role == ObjectRole.ParkingBay ? MemberRole.ParkingBay : MemberRole.Generic;
-                case WorkKind.Surface: return MemberRole.Surface;
-                default: return MemberRole.Generic;
-            }
-        }
-
-        /// <summary>True when the whole build is loose (only [AreaGenerator(Loose = true)] layers, e.g. a road grid).</summary>
-        private readonly HashSet<Entity> _claimed = new HashSet<Entity>();
-
-        private bool LooseBuild => _work != null && _work.AllLoose;
-
-        /// <summary>
-        /// Claims a temporary for this build: counted (exactly-once/duplicate checks, costs) and, unless it
-        /// comes from a loose layer, tagged as a group member. Loose parts become ordinary city content.
-        /// </summary>
-        private void Tag(Entity e, MemberKind kind, MemberRole role, bool loose = false)
-        {
-            if (!_claimed.Add(e)) return;   // exactly once per entity (late passes revisit untagged loose parts)
-            if (!loose && _groupId != 0)
-            {
-                var tag = new PlacemakerMember { GroupId = _groupId, Kind = kind, Role = role };
-                if (EntityManager.HasComponent<PlacemakerMember>(e)) EntityManager.SetComponentData(e, tag);
-                else EntityManager.AddComponentData(e, tag);
-            }
+            if (!_claimed.Add(e)) return;   // exactly once per entity (late passes revisit the same parts)
             _tagged.Add(e);
             _taggedCounts.Add(kind);
         }
@@ -499,115 +317,6 @@ namespace Placemaker.Game.Build
             foreach (var e in _tagged)
                 if (EntityManager.Exists(e) && EntityManager.HasComponent<Temp>(e) && !EntityManager.HasComponent<Deleted>(e)) n++;
             return n;
-        }
-
-        // ───────────────────────── record ─────────────────────────
-
-        private void CreateRecord()
-        {
-            if (LooseBuild)
-            {
-                // A road grid is just roads: no record, no owner lot, no tags (user request).
-                _groupId = 0;
-                _record = Entity.Null;
-                return;
-            }
-            SnapshotPreexisting();
-            _groupId = _registry.AllocateId();
-            var rec = new GroupRecord
-            {
-                GroupId = _groupId,
-                RecipeId = _request.Recipe?.Id ?? "",
-                RecipeNameKey = _request.Recipe?.NameKey ?? "",
-                CustomName = _request.CustomName ?? "",
-                BuiltAtTicks = DateTime.UtcNow.Ticks,
-            };
-            _record = _registry.CreateRecord(rec, true);
-
-            // Carrier for parking decals; s58: every build gets one, it is the shared owner of the build's overridable objects
-            // (so the game's OverrideSystem never hides our own pieces against each other), stall markings or not.
-            Entity decal = Entity.Null;
-            foreach (var w in _work.Objects)
-                if (w.Category == AssetCategories.ParkingDecal && (decal = PrefabOf(w)) != Entity.Null) break;
-            if (decal == Entity.Null)
-                foreach (var w in _work.Objects)
-                    if ((decal = PrefabOf(w)) != Entity.Null) break;
-            if (decal == Entity.Null) return;
-            _carrier = EntityManager.CreateEntity();
-            // A PrefabRef is required: validation jobs walk Owner chains and read PrefabRef unchecked.
-            EntityManager.AddComponentData(_carrier, new PrefabRef { m_Prefab = decal });
-            // Owner buffers must exist even when empty (Sub*ReferencesSystem index them unchecked).
-            EntityManager.AddBuffer<global::Game.Objects.SubObject>(_carrier);
-            EntityManager.AddBuffer<global::Game.Net.SubNet>(_carrier);
-            EntityManager.AddBuffer<global::Game.Areas.SubArea>(_carrier);
-            EntityManager.AddComponentData(_carrier, new PlacemakerMember { GroupId = _groupId, Kind = MemberKind.Auxiliary, Role = MemberRole.Carrier });
-            // Deliberately no Created/Updated: CS2 would try to regenerate the bare carrier (PLT).
-            var g = EntityManager.GetComponentData<PlacemakerGroup>(_record);
-            g.Carrier = _carrier;
-            EntityManager.SetComponentData(_record, g);
-        }
-
-        private void ClearCarrierSubNets()
-        {
-            if (_carrier == Entity.Null || !EntityManager.Exists(_carrier) || !EntityManager.HasBuffer<global::Game.Net.SubNet>(_carrier)) return;
-            var buffer = EntityManager.GetBuffer<global::Game.Net.SubNet>(_carrier);
-            for (int i = buffer.Length - 1; i >= 0; i--)
-            {
-                var s = buffer[i].m_SubNet;
-                if (!EntityManager.Exists(s) || EntityManager.HasComponent<Temp>(s) || EntityManager.HasComponent<Deleted>(s)) buffer.RemoveAt(i);
-            }
-        }
-
-        private void RemoveUnderConstruction()
-        {
-            if (_record != Entity.Null && EntityManager.Exists(_record) && EntityManager.HasComponent<PlacemakerUnderConstruction>(_record))
-                EntityManager.RemoveComponent<PlacemakerUnderConstruction>(_record);
-        }
-
-        private void DeleteRecordAndCarrier()
-        {
-            if (_carrier != Entity.Null && EntityManager.Exists(_carrier) && !EntityManager.HasComponent<Deleted>(_carrier))
-                EntityManager.AddComponent<Deleted>(_carrier);
-            if (_record != Entity.Null && EntityManager.Exists(_record) && !EntityManager.HasComponent<Deleted>(_record))
-                EntityManager.AddComponent<Deleted>(_record);
-            _registry.MarkDirty();
-        }
-
-        private void FinishRecord()
-        {
-            var rec = _registry.GetRecord(_groupId) ?? new GroupRecord { GroupId = _groupId };
-            var plan = _request.Plan;
-            rec.Stats = plan.MergedStats();
-            rec.Facts.Clear();
-            foreach (var l in plan.Layers)
-                foreach (var kv in l.Facts)
-                    rec.Facts[kv.Key] = (rec.Facts.TryGetValue(kv.Key, out var v) ? v : 0) + kv.Value;
-            var estimate = Pricing.Of(plan, _catalog.InfoMap());
-            rec.Cost = estimate.Cost;
-            rec.Upkeep = estimate.Upkeep;
-            rec.PrefabNames = new List<string>(_usedPrefabNames);
-            rec.PrefabNames.Sort(StringComparer.Ordinal);
-            if (_work.HasPermanentTerrain || HasPaint()) rec.Flags |= GroupFlags.PermanentTerrain;   // terraform and paint are never undone
-            if (_work.HasParking && _carrier != Entity.Null) rec.Flags |= GroupFlags.ParkingEconomy;
-            if (_request.Recipe != null) rec.Recipe = _request.Recipe.Clone();
-            if (_request.Area != null)
-            {
-                rec.Area = new AreaShape
-                {
-                    Ring = (float3[])_request.Area.Ring.Clone(),
-                    Source = _request.Area.Source,
-                    Attachments = new List<BoundaryAttachment>(_request.Area.Attachments ?? new List<BoundaryAttachment>()),
-                };
-            }
-            if (EntityManager.Exists(_record))
-            {
-                _registry.WriteRecord(_record, rec);
-                var g = EntityManager.GetComponentData<PlacemakerGroup>(_record);
-                g.BuiltMembers = _registry.CountMembers(_groupId, false);
-                EntityManager.SetComponentData(_record, g);
-            }
-            RemoveUnderConstruction();
-            _registry.MarkDirty();
         }
     }
 }

@@ -98,9 +98,15 @@ namespace Placemaker.Tests
             {
                 Assert.True(e.GridKind >= 0);
                 var p = e.TunnelProfile;
-                Assert.True(p.Length >= 5 && p.Any(x => x.Deep) && !p[0].Tunnel && !p[p.Length - 1].Tunnel);
-                Assert.All(p.Where(x => x.Deep), x => Assert.True(x.MinCover > 0f && x.MinCover <= 8.5f));
+                // (V12) a profile is sliced onto every edge of a multi-edge run: each edge's slice covers the
+                // edge in order; ramp / deep / ramp pieces can sit on different edges around the rail.
+                Assert.True(p.Length >= 1);
+                Assert.Equal(0f, p[0].T0, 3);
+                Assert.Equal(1f, p[p.Length - 1].T1, 3);
+                for (int k = 1; k < p.Length; k++) Assert.True(p[k].T0 >= p[k - 1].T1 - 1e-4f && p[k].T1 > p[k].T0);
+                Assert.All(p.Where(x => x.Deep), x => Assert.True(x.MinCover > 0f && x.MinCover <= 13f));
             });
+            Assert.Contains(tunnels.SelectMany(e => e.TunnelProfile), x => x.Deep);
             Assert.True(tunnels.Any(e =>
             {
                 float x0 = e.StartXZ.x, x1 = e.EndXZ.x;

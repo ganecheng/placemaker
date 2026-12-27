@@ -28,7 +28,7 @@ namespace Placemaker.Tests
             var sw = Stopwatch.StartNew();
             var layout = CityLayout.Plan(site, CityScope.WholeMap(), settings);
             sw.Stop();
-            var msgs = $"total {sw.Elapsed.TotalMilliseconds:F0} ms; {layout.Stats.PhaseMs}; tunnels {layout.Stats.Tunnels}/{layout.Stats.TunnelExtended}/{layout.Stats.TunnelSkipped}; campuses {layout.Campuses.Count}; services {layout.Stats.ServiceNote}";
+            var msgs = $"total {sw.Elapsed.TotalMilliseconds:F0} ms; {layout.Stats.PhaseMs}; tunnels {layout.Stats.Tunnels}/{layout.Stats.TunnelExtended}/{layout.Stats.TunnelSkipped} unmet {layout.Stats.TunnelUnmet} len {layout.Stats.TunnelLengthM:F0} m; connected {layout.Stats.Connected} comps {layout.Stats.ComponentCount} kept {layout.Stats.ComponentsKept} ramps {layout.Stats.HighwayRamps} gates {layout.Stats.GatesAttached}/{layout.Stats.Gates}; valid {layout.Stats.ValidationOverlaps}/{layout.Stats.ValidationInvalidShapes} {layout.Stats.ValidationNote}; campuses {layout.Campuses.Count}; services {layout.Stats.ServiceNote}";
             try { File.WriteAllText(@"D:\GitHub\placemaker\.qwen\tmp\perf.txt", msgs); } catch (Exception) { }
             Assert.True(sw.Elapsed.TotalSeconds < 60, msgs);
             Assert.True(layout.Stats.ValidationOverlaps == 0 || layout.Stats.ValidationOverlaps < 25, msgs);

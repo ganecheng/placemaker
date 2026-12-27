@@ -17,7 +17,7 @@
     top: 64rem;
     right: 12rem;
     bottom: 112rem;
-    width: 540rem;
+    width: 640rem;
     pointer-events: auto;
     border-radius: $radius-l;
     background-color: rgba(12, 18, 23, 0.9);
@@ -409,10 +409,11 @@
 }
 
 .elShare {
-    width: 34rem;
+    width: 38rem;
     font-size: 11.5rem;
     color: $c-text-dim;
     text-align: right;
+    white-space: nowrap;
     margin-right: 8rem;
     flex-shrink: 0;
 }
@@ -424,10 +425,11 @@
 }
 
 .elNum {
-    width: 20rem;
+    width: 24rem;
     font-size: 11.5rem;
     color: $c-text-dim;
     text-align: right;
+    white-space: nowrap;
     margin-right: 6rem;
     flex-shrink: 0;
 }
@@ -871,6 +873,8 @@
     color: var(--menuText1Normal);
     line-height: 1.4;
     flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
 }
 
 .countRow {
@@ -894,17 +898,16 @@
 
 .partList {
     display: flex;
-    flex-wrap: wrap;
-    padding: 0 0 3rem 16rem;
+    flex-direction: column;
+    padding: 0 0 4rem 16rem;
     margin-top: -2rem;
 }
 
 .partItem {
-    font-size: 10rem;
+    font-size: 10.5rem;
     color: $c-text-dim;
     white-space: nowrap;
-    margin-right: 8rem;
-    margin-bottom: 3rem;
+    margin-bottom: 2rem;
 }
 
 .partBad {
@@ -923,23 +926,22 @@
 }
 
 .countVal {
-    width: 70rem;
+    flex: 0 0 auto;
+    min-width: 76rem;
     text-align: right;
     font-size: 12.5rem;
     font-weight: 600;
     color: var(--menuText1Normal);
-    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .countSub {
-    width: 180rem;
+    flex: 0 0 auto;
+    max-width: 68%;
     text-align: right;
     font-size: 10.5rem;
     color: $c-text-dim;
-    flex-shrink: 0;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .badText {
@@ -970,8 +972,6 @@
     font-size: 10rem;
     color: $c-text-dim;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .kvVal {
@@ -980,8 +980,6 @@
     color: var(--menuText1Normal);
     margin-top: 2rem;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .miniRow {
@@ -997,7 +995,7 @@
 }
 
 .miniLabel {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
@@ -1007,12 +1005,8 @@
 }
 
 .miniVal {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 72%;
+    flex: 0 0 auto;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     font-size: 11.5rem;
     color: var(--menuText1Normal);
     text-align: right;
@@ -1073,6 +1067,7 @@
     color: $c-text-dim;
     line-height: 1.4;
     margin-top: 4rem;
+    white-space: nowrap;
 }
 
 .buildNow {
@@ -1143,6 +1138,7 @@
     font-size: 18rem;
     font-weight: 600;
     color: var(--menuText1Normal);
+    white-space: nowrap;
 }
 
 .statOk {
@@ -1172,6 +1168,7 @@
     margin-bottom: 12rem;
     font-size: 11.5rem;
     color: $c-text-dim;
+    white-space: nowrap;
 }
 
 .stageRow {
@@ -1214,15 +1211,17 @@
     color: $c-text-dim;
     margin-left: 8rem;
     flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .stageStatus {
-    width: 60rem;
+    width: 64rem;
     text-align: right;
     font-size: 10.5rem;
     color: $c-text-dim;
     margin-left: 6rem;
     flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .stageRunning .stageStatus {
@@ -1251,4 +1250,5 @@
     font-size: 10.5rem;
     color: $c-warning;
     margin-top: 4rem;
+    white-space: nowrap;
 }

@@ -17,7 +17,6 @@ using Game.Tools;
 using Placemaker.Core;
 using Placemaker.Core.Build;
 using Placemaker.Core.Geometry;
-using Placemaker.Game.Groups;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -69,9 +68,6 @@ namespace Placemaker.Game.Build
             DiscardTerraformBrushes();
             DestroyTerraformTextures();
             _dabs.Clear();
-            _paintDabs.Clear();
-            _paintCursor = 0;
-            ResetPaint();
             _dabCursor = 0;
             _tfRaster = null;
             _tfVerified = false;
@@ -539,7 +535,6 @@ namespace Placemaker.Game.Build
             EntityManager.AddComponentData(e, new global::Game.Objects.Transform { m_Position = position, m_Rotation = quaternion.identity });
             EntityManager.AddComponent<Created>(e);
             EntityManager.AddComponent<Updated>(e);
-            EntityManager.AddComponentData(e, new PlacemakerMember { GroupId = _groupId, Kind = MemberKind.Auxiliary, Role = MemberRole.WaterSource });
         }
 
         // ───────────────────────── zoning ─────────────────────────
@@ -782,8 +777,7 @@ namespace Placemaker.Game.Build
                     var ring = new float2[nodes.Length];
                     for (int j = 0; j < ring.Length; j++) ring[j] = nodes[j].m_Position.xz;
                     if (!ObstacleCut.Overlaps(sq, ring)) continue;
-                    bool ours = EntityManager.HasComponent<PlacemakerMember>(a);
-                    return (ours ? "our lot " : "lot ") + _prefabs.GetPrefabName(prefab);
+                    return "lot " + _prefabs.GetPrefabName(prefab);
                 }
             return null;
         }

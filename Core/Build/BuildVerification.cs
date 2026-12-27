@@ -9,6 +9,13 @@ using System.Collections.Generic;
 
 namespace Placemaker.Core.Build
 {
+    /// <summary>What kind of entity a build part is (for the post-build count check).</summary>
+    public enum MemberKind : byte
+    {
+        Other = 0, Object = 1, Area = 2, Edge = 3, Node = 4,
+        Auxiliary = 5,
+    }
+
     public struct MemberCounts
     {
         public int Objects, Areas, Edges, Nodes, Auxiliary;

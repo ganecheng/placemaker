@@ -68,7 +68,8 @@ namespace Placemaker.Tests
         public void UnderpassProfileOnAFlatEdgeIsOrderedAndRespectsTheConstants()
         {
             var st = CityLayoutSettings.ForDesign(new CityDesign());
-            const float len = 185.2f;
+            // (V12) 12 m cover at an 11 % grade needs ~110 m of ramp on each side of the crossing corridor.
+            const float len = 320f;
             var terrain = FlatEdge(len);
             var cr = TwoCarriageways(len * 0.5f, 1f);
             bool ok = CityUnderpass.TryBuild(st.WidthOf(CityRoadClass.Local), terrain, cr, st, out var pieces, out string why, out float coverMin);
@@ -143,7 +144,13 @@ namespace Placemaker.Tests
                 Assert.True(e.GridKind >= 0);
                 Assert.True(e.Class != CityRoadClass.Highway);
                 var t = e.TunnelProfile;
-                Assert.True(t.Length >= 5 && t.Any(p => p.Tunnel) && !t[0].Tunnel && !t[t.Length - 1].Tunnel, "profile shape");
+                // (V12) a profile is sliced onto each edge of a multi-edge run, so an edge may be fully tunnel
+                // (ramp / deep / ramp / ground pieces come from the whole run); it must cover the edge in order.
+                Assert.True(t.Length >= 1, "profile shape");
+                Assert.Equal(0f, t[0].T0, 3);
+                Assert.Equal(1f, t[t.Length - 1].T1, 3);
+                for (int k = 1; k < t.Length; k++)
+                    Assert.True(t[k].T0 >= t[k - 1].T1 - 1e-4f && t[k].T1 > t[k].T0, "profile ordered");
             }
             // the highway is no longer split at crossings and no grid road is cut short around it
             var highway = layout.Roads.Where(e => e.Class == CityRoadClass.Highway).ToList();
@@ -175,7 +182,9 @@ namespace Placemaker.Tests
             var first = tunnels[0];
             var saved = first.TunnelProfile;
             var bad = (CityTunnelPiece[])saved.Clone();
-            bad[1].Y0 = 1000f; bad[1].Y1 = 1000f;
+            int ti = Array.FindIndex(saved, pc => pc.Tunnel);
+            Assert.True(ti >= 0, "a tunnel edge has a tunnel piece");
+            bad[ti].Y0 = 1000f; bad[ti].Y1 = 1000f;
             first.TunnelProfile = bad;
             var second = new CityLayoutStats();
             CityPlanValidator.Run(layout, second);
@@ -209,7 +218,7 @@ namespace Placemaker.Tests
             }
             int expected = profileEdges.Sum(e => e.TunnelProfile.Count(p => p.Tunnel));
             Assert.Equal(expected, tunnelNets);
-            Assert.True(tunnelNets >= profileEdges.Count * 3, "ramp/tunnel/ramp each get a tunnel piece");
+            Assert.True(tunnelNets >= 2, "each crossing road gets tunnel pieces");
         }
     }
 }

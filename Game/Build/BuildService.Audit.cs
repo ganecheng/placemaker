@@ -13,7 +13,6 @@ using Placemaker.Game.Settings;
 using Placemaker.Core;
 using Placemaker.Core.Build;
 using Placemaker.Core.Geometry;
-using Placemaker.Game.Groups;
 using Placemaker.Game.Selection;
 using Unity.Collections;
 using Unity.Entities;
@@ -122,67 +121,10 @@ namespace Placemaker.Game.Build
         /// </summary>
         private void AuditSurvivors()
         {
-            try
-            {
-                if (_groupId == 0 || LooseBuild || _request?.Plan == null) return;
-                var q = GetEntityQuery(ComponentType.ReadOnly<PlacemakerMember>(), ComponentType.ReadOnly<global::Game.Common.Overridden>(),
-                    ComponentType.ReadOnly<global::Game.Objects.Transform>(), ComponentType.ReadOnly<PrefabRef>(),
-                    ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
-                int hiddenNow = 0, restored = 0, unmasked = 0;
-                var byPrefab = new Dictionary<string, int>(StringComparer.Ordinal);
-                if (!q.IsEmptyIgnoreFilter)
-                {
-                    var assets = SafeAssetInfo();
-                    var buildings = ExistingBuildingPolys();
-                    using var entities = q.ToEntityArray(Allocator.Temp);
-                    for (int i = 0; i < entities.Length; i++)
-                    {
-                        var e = entities[i];
-                        var tag = EntityManager.GetComponentData<PlacemakerMember>(e);
-                        if (tag.GroupId != _groupId || tag.Kind != MemberKind.Object) continue;
-                        var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
-                        var pos = EntityManager.GetComponentData<global::Game.Objects.Transform>(e).m_Position;
-                        string name = null;
-                        try { name = _catalog?.NameOf(prefab); } catch (Exception) { }
-                        if (string.IsNullOrEmpty(name)) name = "?";
-                        // (s59) Anarchy: every planned piece of ours that the game hid after Apply is shown again unless it touches an existing building.
-                        bool own = false;
-                        if (IgnoreOwnCollisions && _objectIndex != null && _objectIndex.TryMatch(pos.xz, PrefabId(prefab), ObjectMatchTolerance, out long key, out _)
-                            && _itemByKey.TryGetValue(key, out var w) && w.Kind == WorkKind.Object)
-                        {
-                            var obj = ItemObject(_request.Plan, w);
-                            own = obj != null && !TouchesBuilding(obj, assets, buildings);
-                        }
-                        hiddenNow++;
-                        byPrefab[name] = (byPrefab.TryGetValue(name, out int n) ? n : 0) + 1;
-                        if (own)
-                        {
-                            // Only our own pieces are in the way: show it again (no Updated: that would re-run the override check).
-                            // (core) OverrideSystem also zeroed the object's mask in the static search tree (UpdateObjectOverrideJob:
-                            // m_Mask = 0), and the renderer culls through that tree: removing Overridden alone left about 300 of 650
-                            // parking pieces "shown again" but never drawn. The mask goes back exactly as OverrideSystem restores it.
-                            EntityManager.RemoveComponent<global::Game.Common.Overridden>(e);
-                            EntityManager.AddComponent<global::Game.Common.BatchesUpdated>(e);
-                            if (RestoreSearchMask(e, prefab)) unmasked++;
-                            restored++;
-                        }
-                        else Audit.Add("object", name, pos, AuditReason.Hidden);
-                    }
-                }
-                if (hiddenNow > 0)
-                {
-                    var top = new List<KeyValuePair<string, int>>(byPrefab);
-                    top.Sort((a, b) => b.Value.CompareTo(a.Value));
-                    var parts = new List<string>();
-                    for (int i = 0; i < top.Count && i < 6; i++) parts.Add(top[i].Key + " x" + top[i].Value);
-                    Mod.Log.Warn($"Placemaker survivors: {hiddenNow} object(s) of group {_groupId} were hidden by the game (Overridden): {restored} shown again (anarchy: planned pieces stay visible; {unmasked} back in the render search tree), {hiddenNow - restored} stay hidden [{string.Join("; ", parts)}].");
-                }
-                else Mod.Log.Info($"Placemaker survivors: no object of group {_groupId} is hidden by the game (Overridden); {_carrierOwned} share the carrier owner.");
-            }
-            catch (Exception e) { Mod.Log.Warn("Placemaker: survivor check failed: " + e.Message); }
+            // Loose builds (whole-city) add ordinary city content, so there are no group-tagged objects to
+            // check for Overridden survivors here; the loss is reported through the build audit.
         }
 
-        /// <summary>
         /// (core) Puts an un-hidden object back into the static object search tree with the mask OverrideSystem gives a visible one
         /// (Game.Objects.OverrideSystem.GetBoundsMask: NotOverridden | the prefab's mesh layers). Without it the object stays culled.
         /// </summary>

@@ -127,7 +127,6 @@ namespace Placemaker.Core.Build
                 CutSurfaces(l, grown, height, report);
                 CutAreas(l, grown, height, report);
                 CutTerraform(l, grown, report);
-                CutPaint(l, grown, report);
                 FilterZoning(l, prot, report);
             }
 
@@ -374,34 +373,6 @@ namespace Placemaker.Core.Build
             }
             l.Terraform.Clear();
             l.Terraform.AddRange(result);
-        }
-
-        private static void CutPaint(AreaPlan l, List<float2[]> grown, Report r)
-        {
-            if (l.Paint == null || l.Paint.Count == 0) return;
-            var result = new List<PlannedPaint>(l.Paint.Count);
-            foreach (var p in l.Paint)
-            {
-                if (p?.Ring == null || p.Ring.Length < 3) { result.Add(p); continue; }
-                var pieces = HoleFreePieces(Poly.To2D(p.Ring), grown, out bool touched);
-                if (!touched) { result.Add(p); continue; }
-                if (pieces.Count == 0) { r.Paint++; continue; }
-                r.Cut++;
-                if (p.Shape != null)
-                {
-                    // (s33) A shape paint keeps its outline; the lots are cut out of its field.
-                    var holes = new List<Paint.PaintShape>();
-                    foreach (var g in grown) holes.Add(Paint.PaintShape.Polygon(g, 0.25f));
-                    var cut = p.WithRing(p.Ring);
-                    cut.Shape = p.Shape.Subtract(Paint.PaintShape.Union(holes));
-                    result.Add(cut);
-                    continue;
-                }
-                float y = p.Ring[0].y;
-                foreach (var q in pieces) result.Add(p.WithRing(Poly.To3D(q, _ => y)));
-            }
-            l.Paint.Clear();
-            l.Paint.AddRange(result);
         }
 
         private static void FilterZoning(AreaPlan l, IReadOnlyList<float2[]> prot, Report r)

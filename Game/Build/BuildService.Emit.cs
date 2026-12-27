@@ -124,6 +124,12 @@ namespace Placemaker.Game.Build
 
         // ───────────────────────── nets ─────────────────────────
 
+        /// <summary>(V12 cleanup) The ghost preview is gone: everything emitted is a real build (never an "optional" ghost object).</summary>
+        private const bool _gEmission = false;
+
+        private static uint UniformSeed(string category, uint salt) => (uint)Seeds.Mix(salt, category ?? "");
+        private static bool IsUniform(string category) => true;
+
         private void EmitNets()
         {
             _heightsValid = false;
@@ -194,7 +200,7 @@ namespace Placemaker.Game.Build
                     var def = NewDefinition();
                     // Fences: one random seed for the whole build, so lane objects / colour variations of the
                     // fence net are the same on every segment (FEEDBACK-2 #1: "every segment a different fence").
-                    int seed = net.Role == NetRole.Fence ? AutoAssets.UniformSeed(w.Category, (uint)_groupId) : random.NextInt();
+                    int seed = net.Role == NetRole.Fence ? (int)UniformSeed(w.Category, (uint)_groupId) : random.NextInt();
                     EntityManager.AddComponentData(def, new CreationDefinition { m_Prefab = prefab, m_RandomSeed = seed });
                     EntityManager.AddComponent<Updated>(def);
                     EntityManager.AddComponentData(def, new NetCourse
@@ -399,8 +405,8 @@ namespace Placemaker.Game.Build
             float len = c.LengthXZ();
             // FEEDBACK-4: never overlapping — the game cancels (ghost) or hides (build) one of every two
             // overlapping props, which left every other hedge piece missing. Small even gaps instead.
-            int count = Placemaker.Core.Layers.Common.Fences.SpacedPieceCount(len, piece);
-            int seed = AutoAssets.UniformSeed(w.Category, (uint)_groupId);   // one look for every piece
+            int count = math.max(1, (int)math.floor(len / (piece + Declutter.Gap) + 1e-4f));
+            int seed = (int)UniformSeed(w.Category, (uint)_groupId);   // one look for every piece
             // Pieces run along their longer local axis (fences usually X; vanilla hedge pieces are long in Z).
             bool alongZ = size.z > size.x;
             for (int i = 0; i < count; i++)
@@ -423,23 +429,11 @@ namespace Placemaker.Game.Build
             var prefab = PrefabOf(w);
             if (prefab == Entity.Null) return;
             var o = _request.Plan.Layers[w.Layer].Objects[w.Index];
-            // s23: decorative decals are built see-through (runtime clone per opacity tier; the original until it is ready).
-            if (o.Role == ObjectRole.Decal && _decalClones != null)
-            {
-                float opacity = Core.Decals.DecalLook.OpacityOf(o);
-                if (opacity < 0.995f)
-                {
-                    var used = _decalClones.CloneFor(prefab, opacity, out string why);
-                    if (used != prefab) _decalsSeeThrough++;
-                    else { _decalsFull++; _decalsFullWhy[why] = (_decalsFullWhy.TryGetValue(why, out var nWhy) ? nWhy : 0) + 1; }
-                    prefab = used;
-                }
-            }
             long key = PlanWork.Key(w);
             _itemByKey[key] = w;
             // Uniform categories (benches, lamps, bins…): one random seed per build, so colour/mesh
             // variations do not turn a row of one bench into a mix (FEEDBACK-2 #1).
-            int? seed = AutoAssets.IsUniform(w.Category) ? AutoAssets.UniformSeed(w.Category, (uint)_groupId) : (int?)null;
+            int? seed = IsUniform(w.Category) ? (int?)UniformSeed(w.Category, (uint)_groupId) : (int?)null;
             float elevation = SinkDecals && (o.Role == ObjectRole.Decal || SinkStallMarkings && PlanWork.SinkInBuild(o.Role)) ? DecalSink : 0f;
             EmitObjectDefinition(prefab, o.Position, o.Yaw, o.Scale, o.Age, o.Variation, key, true, seed, elevation, optional: !IgnoreOwnCollisions && !PlanWork.IsFunctional(o.Role));   // (s59) anarchy: the ghost shows what the build places — nothing is cancelled
             NoteUsed(prefab);
@@ -514,8 +508,6 @@ namespace Placemaker.Game.Build
         private bool VanillaIndustryLotRefused(Entity prefab, WorkItem w)
         {
             if (!EntityManager.HasComponent<ExtractorAreaData>(prefab) && !EntityManager.HasComponent<StorageAreaData>(prefab)) return false;
-            var group = GeneratorGroups.Of(GeneratorRegistry.Get(w.GeneratorId ?? ""));
-            if (group == "farms" || group == "industrial") return false;
             if (_refusedLots++ == 0)
                 Mod.Log.Warn($"Placemaker: left out the vanilla industry lot '{_prefabs.GetPrefabName(prefab)}' planned by '{w.GeneratorId}' (no farm or extractor lot outside farm and industry builds).");
             return true;

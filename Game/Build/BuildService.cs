@@ -26,7 +26,6 @@ using Game.Tools;
 using Placemaker.Core;
 using Placemaker.Core.Build;
 using Placemaker.Game.Assets;
-using Placemaker.Game.Groups;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -61,9 +60,8 @@ namespace Placemaker.Game.Build
 
         private enum Step
         {
-            Idle, Prepare, WaitReplaced, ActivateTool, Terraform, Paint, EmitNets, EmitRest, WaitTemps, Validate,
-            ResetForRetry, OwnerLot, Apply, Settle, ZoneRefresh, ZoneBlock, ZoningWait, ZoningEmit, ZoningApply, Finish, Cleanup,
-            RoadPreZone,
+            Idle, Prepare, ActivateTool, Terraform, EmitNets, EmitRest, WaitTemps, Validate,
+            ResetForRetry, Apply, Settle, ZoningWait, ZoningEmit, ZoningApply, Finish, Cleanup,
         }
 
         private ToolSystem _toolSystem;
@@ -72,12 +70,7 @@ namespace Placemaker.Game.Build
         private TerrainSystem _terrain;
         private WaterSystem _water;
         private AssetCatalogSystem _catalog;
-        private GroupRegistrySystem _registry;
         private SurfaceCloneSystem _clones;
-        private DecalOpacitySystem _decalClones;
-        // s28: per build, how many decorative decals were built see-through and why the others were not.
-        private int _decalsSeeThrough, _decalsFull;
-        private readonly Dictionary<string, int> _decalsFullWhy = new Dictionary<string, int>(StringComparer.Ordinal);
 
         private EntityQuery _tempQuery;
         private EntityQuery _errorQuery;
@@ -101,12 +94,14 @@ namespace Placemaker.Game.Build
         private bool _toolActivated;
         private bool _applied;
         private int _groupId;
-        private Entity _record;
-        private Entity _carrier;
         private BuildPhase _cleanupPhase;
         private string _cleanupKey;
         private object[] _cleanupArgs;
         private int _emitCursor;
+        // (V12 cleanup) The zone-refresh and zone-blocker passes were part of the old grouped build and
+        // never run for a loose build; the fields stay so the zoning diagnostics can read "none".
+        private List<Placemaker.Core.Build.ZoneGuard.ZoningQuad> _refreshedZoning;
+        private readonly List<float2[]> _blockerRings = new List<float2[]>();
         private int _lastMatched = -1;
         private int _stableSince;
         private int _dropped;
@@ -135,11 +130,7 @@ namespace Placemaker.Game.Build
             _terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
             _water = World.GetOrCreateSystemManaged<WaterSystem>();
             _catalog = World.GetOrCreateSystemManaged<AssetCatalogSystem>();
-            _registry = World.GetOrCreateSystemManaged<GroupRegistrySystem>();
             _clones = World.GetOrCreateSystemManaged<SurfaceCloneSystem>();
-            _decalClones = World.GetOrCreateSystemManaged<DecalOpacitySystem>();
-            InitOwner();
-            InitGhost();
             InitProtect();
             InitVerdicts();
             _tempQuery = GetEntityQuery(new EntityQueryDesc
@@ -170,7 +161,6 @@ namespace Placemaker.Game.Build
         protected override void OnDestroy()
         {
             if (ReferenceEquals(Services.Build, this)) Services.Build = null;
-            Placemaker.Game.Preview.GhostPreview.Unregister(this);
             base.OnDestroy();
         }
 
@@ -182,7 +172,6 @@ namespace Placemaker.Game.Build
             _toolActivated = false;
             _previousTool = null;
             ResetTransaction();
-            ResetGhost();   // the temporaries die with the old world
             _status = new BuildStatus { Phase = BuildPhase.Idle };
         }
 
@@ -210,18 +199,12 @@ namespace Placemaker.Game.Build
                 SetFailed("Placemaker.Build.CatalogNotReady");
                 return false;
             }
-            DropGhostForBuild();   // the build's first Clear frame removes the ghost's temporaries
             ResetTransaction();
             _request = request;
             _startFrame = UnityEngine.Time.frameCount;
-            DumpBegin();   // s30: "Debug: dump terrain after build" (ground before the build)
             _status = new BuildStatus { Phase = BuildPhase.Preparing, Progress = 0f, ErrorPositions = new List<float3>(), Warnings = new List<PlanIssue>() };
-            // US5: the same concrete assets as preview and price (idempotent if the tool already did it).
-            int auto = _catalog.ResolveAutomatic(request.Plan);
-            if (auto > 0) Mod.Log.Info($"Placemaker resolved {auto} automatic assets at build start (the tool should do this before preview/pricing).");
             Go(Step.Prepare);
             Mod.Log.Info($"Placemaker build started: {request.Plan.Layers.Count} layers, replace={request.ReplaceGroup}.");
-            _decalsSeeThrough = 0; _decalsFull = 0; _decalsFullWhy.Clear();
             return true;
         }
 
@@ -282,7 +265,7 @@ namespace Placemaker.Game.Build
         [Preserve]
         protected override void OnUpdate()
         {
-            if (_step == Step.Idle) { GhostWatchdog(); return; }
+            if (_step == Step.Idle) return;
             int frame = UnityEngine.Time.frameCount;
             _heightsValid = false;   // terrain data handles are only valid within the frame they were fetched
             if (_stepFresh) { _stepFresh = false; _stepFrame = frame; }
@@ -297,21 +280,15 @@ namespace Placemaker.Game.Build
                 switch (_step)
                 {
                     case Step.Prepare: DoPrepare(); break;
-                    case Step.WaitReplaced: DoWaitReplaced(frame); break;
                     case Step.ActivateTool: DoActivateTool(frame); break;
                     case Step.Terraform: DoTerraform(frame); break;
-                    case Step.Paint: DoPaint(frame); break;
                     case Step.EmitNets: DoEmitNets(); break;
                     case Step.EmitRest: DoEmitRest(); break;
                     case Step.WaitTemps: DoWaitTemps(frame); break;
                     case Step.Validate: DoValidate(frame); break;
                     case Step.ResetForRetry: DoResetForRetry(frame); break;
-                    case Step.OwnerLot: DoOwnerLot(frame); break;
                     case Step.Apply: DoApply(); break;
                     case Step.Settle: DoSettle(frame); break;
-                    case Step.ZoneRefresh: DoZoneRefresh(frame); break;
-                    case Step.RoadPreZone: DoRoadPreZone(frame); break;
-                    case Step.ZoneBlock: DoZoneBlock(frame); break;
                     case Step.ZoningWait: if (frame - _stepFrame >= ZoningWaitFrames) Go(Step.ZoningEmit); break;
                     case Step.ZoningEmit: DoZoningEmit(); break;
                     case Step.ZoningApply: DoZoningApply(frame); break;
@@ -338,33 +315,23 @@ namespace Placemaker.Game.Build
         {
             SnapshotPreviewZoning();
             _work = PlanWork.Flatten(_request.Plan);
-            if (_work.DefinitionCount == 0 && _work.Terraform.Count == 0 && _work.Zoning.Count == 0 && !HasPaint())
+            if (_work.DefinitionCount == 0 && _work.Terraform.Count == 0 && _work.Zoning.Count == 0)
             {
                 ForceIdle(BuildPhase.Failed, "Placemaker.Build.NothingToBuild");
                 return;
             }
             ResolvePrefabs();
-            if (_request.ReplaceGroup != 0 && _registry.TryGetRecordEntity(_request.ReplaceGroup, out _))
-            {
-                // Edit = remove the old group, then build the new one. The old receipt stays in the
-                // tool's hands (GetReceipt before Start) so a failed rebuild can be retried/restored.
-                if (!_registry.RequestRemove(_request.ReplaceGroup))
-                {
-                    ForceIdle(BuildPhase.Failed, "Placemaker.Build.ReplaceFailed");
-                    return;
-                }
-                Go(Step.WaitReplaced);
-                return;
-            }
             Go(Step.ActivateTool);
         }
 
-        private void DoWaitReplaced(int frame)
-        {
-            SetProgress(0.05f);
-            if (!_registry.TryGetRecordEntity(_request.ReplaceGroup, out _)) { Go(Step.ActivateTool); return; }
-            if (frame - _stepFrame > ReplaceTimeoutFrames) ForceIdle(BuildPhase.Failed, "Placemaker.Build.ReplaceFailed");
-        }
+        /// <summary>The step after terrain work: the whole-city build has no paint step.</summary>
+        private static Step AfterTerraform() => Step.EmitNets;
+
+        /// <summary>A loose build has no group record: every part is ordinary city content.</summary>
+        private void CreateRecord() => _groupId = 0;
+
+        /// <summary>After the main Apply settled: zone the planned cells (if any), then finish.</summary>
+        private void GoAfterApply() => Go(_work != null && _work.Zoning.Count > 0 ? Step.ZoningWait : Step.Finish);
 
         private void DoActivateTool(int frame)
         {
@@ -377,17 +344,6 @@ namespace Placemaker.Game.Build
                 return;
             }
             if (_toolSystem.activeTool != _tool) { BeginCleanup(BuildPhase.Failed, "Placemaker.Build.Interrupted"); return; }
-            if (_instant)
-            {
-                // Instant build: the ghost's temporaries ARE the build — no Clear, no re-emission.
-                if (frame - _stepFrame < ToolSwitchFrames + 1) return;
-                CreateRecord();   // the owner lot follows after validation (Step.OwnerLot)
-                _status.Phase = BuildPhase.Materializing;
-                SetProgress(0.4f);
-                _lastMatched = -1;
-                Go(Step.WaitTemps);
-                return;
-            }
             if (frame - _stepFrame == 1)
             {
                 // Clear leftovers of the previous tool so our single Apply never applies them.
@@ -413,12 +369,6 @@ namespace Placemaker.Game.Build
         private void DoEmitRest()
         {
             int total = _work.Surfaces.Count + _work.Areas.Count + _work.Objects.Count;
-            if (_emitCursor == 0)
-            {
-                // Same transaction as the build: old trees/props vanish on the one Apply, or not at all.
-                // The owner lot is emitted after validation (Step.OwnerLot) so its overlaps never reject the plan.
-                EmitClearDefinitions();
-            }
             int end = math.min(total, _emitCursor + DefinitionsPerFrame);
             for (int i = _emitCursor; i < end; i++)
             {
@@ -520,7 +470,7 @@ namespace Placemaker.Game.Build
             _status.ErrorPositions.Clear();   // transient errors seen while settling are not real
             _status.Phase = BuildPhase.Applying;
             SetProgress(0.65f);
-            Go(Step.OwnerLot);
+            Go(Step.Apply);
         }
 
         private void DoResetForRetry(int frame)
@@ -528,7 +478,6 @@ namespace Placemaker.Game.Build
             if (frame == _stepFrame)
             {
                 DestroyOwnDefinitions();
-                ClearCarrierSubNets();
                 _tool.Requested = ApplyMode.Clear;
                 return;
             }
@@ -565,10 +514,8 @@ namespace Placemaker.Game.Build
             int stillTemp = CountTaggedTemporaries();
             if (stillTemp > 0 && frame - _stepFrame < ApplyTimeoutFrames) return;
             if (stillTemp > 0) Mod.Log.Warn($"Placemaker: {stillTemp} parts stayed temporary after Apply; they are discarded.");
-            AdoptStrays();
-            _registry.MarkDirty();
-            // Loose builds (road grids) have no group: count what this build claimed and Apply kept.
-            int members = LooseBuild ? CountAppliedClaimed() : _registry.CountMembers(_groupId, false);
+            // Loose builds have no group: count what this build claimed and Apply kept.
+            int members = CountAppliedClaimed();
             if (members == 0)
             {
                 CollectErrors();
@@ -585,25 +532,14 @@ namespace Placemaker.Game.Build
 
         private void DoFinish()
         {
-            _registry.MarkDirty();
-            if (VerifyMembers())
-            {
-                // Built twice despite the pre-Apply check: roll the whole group back (Cleanup after Apply
-                // removes it through the phase-correct removal system) and report.
-                BeginCleanup(BuildPhase.Failed, "Placemaker.Build.Duplicated");
-                return;
-            }
-            if (LooseBuild) Mod.Log.Info($"Placemaker loose build: {CountAppliedClaimed()} parts are ordinary city content (no group).");
-            else FinishRecord();
+            VerifyMembers();
+            Mod.Log.Info($"Placemaker loose build: {CountAppliedClaimed()} parts are ordinary city content (no group).");
             RestoreTool();
             var groupId = _groupId;
             int dropped = _dropped;
-            if (_cleared > 0) NoteSkip("Placemaker.Build.Cleared", null, IssueSeverity.Info, _cleared);
             if (_buildingsProtected > 0) NoteSkip("Placemaker.Build.BuildingsKept", null, IssueSeverity.Info, _buildingsProtected);
-            if (_ownerTemp == Entity.Null) NoteSkip("Placemaker.Build.OwnerUnavailable", null, IssueSeverity.Info, 0);
             var issues = ComposeWarnings(dropped);
             var warnings = new List<string>(_warnings);
-            DumpFinish(groupId);   // s30: live ground, water, nets and objects to ModsData/Placemaker/debug (when enabled)
             VerifyLiveHollows();   // s55: a bowl in the built ground, with the target's height next to it
             ScanLivePits("after the build");
             LogSaggingEdges("after the build");   // (core) every bowl in the whole outline and its rim, with the nets standing at it
@@ -625,15 +561,8 @@ namespace Placemaker.Game.Build
                 Warnings = issues,
                 Audit = audit,
             };
-            Mod.Log.Info($"Placemaker build finished: group {groupId}, {_registry.CountMembers(groupId, true)} members, "
+            Mod.Log.Info($"Placemaker build finished: group {groupId}, {CountAppliedClaimed()} parts, "
                 + $"{issues.Count} notes, {UnityEngine.Time.frameCount - _startFrame} frames.");
-            if (_decalsSeeThrough + _decalsFull > 0)
-            {
-                var whys = new List<string>();
-                foreach (var kv in _decalsFullWhy) whys.Add(kv.Value + " " + kv.Key);
-                Mod.Log.Info($"Placemaker decal opacity: used {_decalsSeeThrough} see-through decals, {_decalsFull} at full strength"
-                    + (whys.Count > 0 ? " (" + string.Join(", ", whys) + ")" : "") + ".");
-            }
         }
 
         // ───────────────────────── failure / cleanup ─────────────────────────
@@ -656,19 +585,11 @@ namespace Placemaker.Game.Build
             if (frame == _stepFrame)
             {
                 DestroyOwnDefinitions();
-                ClearCarrierSubNets();
                 DiscardTerraformBrushes();
                 if (_toolActivated && _toolSystem.activeTool == _tool) _tool.Requested = ApplyMode.Clear;
-                if (_applied && _groupId != 0)
-                {
-                    RemoveUnderConstruction();
-                    _registry.MarkDirty();
-                    _registry.RemoveInternal(_groupId);   // bypasses the "being built" guard on purpose
-                }
                 return;
             }
             if (frame - _stepFrame < 2) return;
-            if (!_applied) DeleteRecordAndCarrier();
             ForceIdle(_cleanupPhase, _cleanupKey, _cleanupArgs);
         }
 
@@ -718,8 +639,6 @@ namespace Placemaker.Game.Build
             ResetVerdicts();
             _applied = false;
             _groupId = 0;
-            _record = Entity.Null;
-            _carrier = Entity.Null;
             _emitCursor = 0;
             _lastMatched = -1;
             _dropped = 0;
@@ -732,20 +651,15 @@ namespace Placemaker.Game.Build
             _claimed.Clear();
             _usedPrefabNames.Clear();
             _usedPrefabs.Clear();
-            _preexisting.Clear();
             ResetIndexes();
             _errorKey = BuildErrorKeys.Other;
             _errorArgs = Array.Empty<object>();
             _errorTypeName = "";
             ResetTerraform();
-            ResetOwner();
             ResetProtect();
-            ResetZoneBlock();
-            _ownerSuppressed = false;
             _skipped.Clear();
             _notedRings.Clear();
             _dupRetried = false;
-            _instant = false;
             if (_toolActivated) RestoreTool();
         }
 

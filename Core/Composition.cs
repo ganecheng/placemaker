@@ -64,21 +64,8 @@ namespace Placemaker.Core
         public string Icon = "";
         public int FormatVersion = 1;
         public RecipeStep Root = new RecipeStep();
-        /// <summary>
-        /// (s17) The player's park-stats choices for this build (overrides + "keep within vanilla range"). Null =
-        /// suggested values. Per build: saved in the receipt (ReceiptCodec v2), not in recipe JSON or presets, and
-        /// not part of the "modified" fingerprint.
-        /// </summary>
-        public Build.ParkStatsSettings ParkStats;
 
-        public Recipe Clone() => new Recipe { Id = Id, NameKey = NameKey, Name = Name, Icon = Icon, FormatVersion = FormatVersion, Root = Root.Clone(), ParkStats = ParkStats?.Clone() };
-
-        /// <summary>The simplest recipe: one layer with its defaults.</summary>
-        public static Recipe Single(IAreaGenerator g, uint seed) => new Recipe
-        {
-            Id = g.Id, NameKey = g.NameKey, Icon = g.Icon,
-            Root = new RecipeStep { Layer = g.Id, Settings = g.Defaults(), Seed = seed },
-        };
+        public Recipe Clone() => new Recipe { Id = Id, NameKey = NameKey, Name = Name, Icon = Icon, FormatVersion = FormatVersion, Root = Root.Clone() };
     }
 
     /// <summary>Result of running a recipe: one AreaPlan per executed step × region.</summary>
@@ -118,13 +105,6 @@ namespace Placemaker.Core
         public List<Build.ZoneCellMark> ZoneCells = new List<Build.ZoneCellMark>();
         /// <summary>(s26) The cutout quads before snapping (ZoneGuard.Refresh re-snaps them to the live blocks after Apply).</summary>
         public List<Build.ZoneQuad> ZoneQuads = new List<Build.ZoneQuad>();
-        /// <summary>(s22) Height change of the terraform as a heat map over the area (preview / legend). Set by Compose; null = none.</summary>
-        public Build.TerrainHeat TerrainHeat;
-        /// <summary>
-        /// (s31) The outline each fill/split step planned in (its AreaShape), by plan. Not persisted. Build/SiteHarmony grades
-        /// the land of the layers that take part (parks, leisure types) and leaves the rest alone.
-        /// </summary>
-        public Dictionary<AreaPlan, float2[]> FillRings = new Dictionary<AreaPlan, float2[]>();
 
         public bool HasErrors
         {
@@ -160,222 +140,9 @@ namespace Placemaker.Core
         }
     }
 
-    /// <summary>
-    /// Runs a recipe tree over an area. Pure and deterministic; safe on a worker thread.
-    /// Failure of one layer never kills the recipe: the failing step reports an Error issue and
-    /// its children are skipped.
-    /// </summary>
+    /// <summary>Bezier and default-width helpers shared by the city planner and the build engine.</summary>
     public static class Composer
     {
-        public const int MaxDepth = 6;
-        public const int MaxSteps = 512;
-
-        public static ComposedPlan Compose(Recipe recipe, AreaShape area, SiteContext site, CancellationToken cancel)
-        {
-            var result = new ComposedPlan();
-            var reserved = new ReservedSpace();
-            int budget = MaxSteps;
-            var dress = new Dictionary<AreaPlan, Decals.DressSettings>();
-            Run(recipe.Root, area, new[] { RegionTags.Root }, "root", site, reserved, null, "0", 0, result, ref budget, cancel, false, null, dress);
-            // CS2 joins paths only at identical nodes: split a path where a spur (often a feature's
-            // "path to it") ends on it (g5).
-            Layers.Common.PathJoins.JoinAll(result);
-            // s21: decals complement what was planned (leaves under trees, oil in bays, wear at junctions…). Before
-            // cutouts and building lots are enforced, so those rules apply to decals too.
-            Decals.Dressing.Apply(result, area, site, dress, cancel);
-            // (s33) Paint intents (1 dry, 2 lush, 3 dirt, 4 sand) → this map's material slots (identity on vanilla maps).
-            Paint.TerrainPalette.Remap(result, site?.Terrain);
-            // s14: zoning cutouts stay empty whatever a feature placed (Layers/Common/Cutouts.cs).
-            Layers.Common.Cutouts.Enforce(result, area?.Ring != null && area.Ring.Length >= 3 ? new[] { area.Ring2D() } : null);
-            // (s31) Site harmony: one graded ground for everything planned. Paths level across and smooth along, pads and hard
-            // surfaces flat, decorative mounds kept off them, all terraform merged into one smooth field (no curtains).
-            Build.SiteHarmony.Apply(result, area, site, cancel);
-            // (s15) Never build on existing buildings: drop / cut whatever would touch a building lot.
-            Build.SiteSafety.Apply(result, area, site);
-            // (core) Our roads zone only on the sides that hold the build's shops: the vanilla per-side "no zoning" flag elsewhere.
-            try { Build.LaneSides.Apply(result, site); } catch (Exception) { /* never fail a plan over it */ }
-            // (s19) Road zone cells under the build are blocked outside the zoning; the zoning snaps to the cells.
-            Build.ZoneGuard.Apply(result, site);
-            // (s22) Terraform preview: a heat map of the height change instead of dashed boxes.
-            try { result.TerrainHeat = Build.TerrainHeat.Build(result, area?.Ring2D(), site?.HeightAt); }
-            catch (Exception) { result.TerrainHeat = null; }
-            return result;
-        }
-
-        private static void Run(RecipeStep step, AreaShape shape, string[] tags, string regionKey, SiteContext site,
-            ReservedSpace reserved, List<float2[]> ownPlaces, string path, int depth, ComposedPlan result, ref int budget, CancellationToken cancel, bool covered,
-            Decals.DressSettings parentDress = null, Dictionary<AreaPlan, Decals.DressSettings> dress = null)
-        {
-            cancel.ThrowIfCancellationRequested();
-            if (!step.Enabled) return;
-            if (depth > MaxDepth || --budget < 0)
-            {
-                result.Issues.Add(new PlanIssue { Severity = IssueSeverity.Error, Key = "Placemaker.Issue.RecipeTooDeep" });
-                return;
-            }
-
-            var gen = GeneratorRegistry.Get(step.Layer);
-            if (gen == null)
-            {
-                result.Issues.Add(new PlanIssue { Severity = IssueSeverity.Error, Key = "Placemaker.Issue.UnknownLayer", Args = new object[] { step.Layer } });
-                return;
-            }
-
-            var input = new AreaInput
-            {
-                Shape = shape,
-                Site = site,
-                Settings = step.Settings,
-                Seed = Seeds.Mix(step.Seed, Seeds.Hash(path + "|" + regionKey)),
-                Markers = MarkersOn(step.Markers, shape.Ring),
-                RegionTags = tags,
-                Reserved = reserved.Clone(),
-                ChildLayers = EnabledChildren(step, true),
-                ChildTargets = EnabledChildren(step, false),
-            };
-            // Layers inside a place (the one filling it and its own children) must not see it as taken.
-            if (ownPlaces != null) foreach (var mine in ownPlaces) input.Reserved.Polygons.Remove(mine);
-
-            AreaPlan plan;
-            try
-            {
-                plan = gen.Plan(input, cancel) ?? new AreaPlan();
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception e)
-            {
-                result.Issues.Add(new PlanIssue
-                {
-                    Severity = IssueSeverity.Error, Key = "Placemaker.Issue.LayerFailed",
-                    Args = new object[] { gen.Id, e.GetType().Name + ": " + e.Message },
-                });
-                return;
-            }
-
-            plan.GeneratorId = gen.Id;
-            plan.StepPath = path + "@" + regionKey;
-            plan.Seed = input.Seed;
-            result.Layers.Add(plan);
-            if (gen.Kind != LayerKind.AddOn && shape?.Ring != null && shape.Ring.Length >= 3) result.FillRings[plan] = shape.Ring2D();
-            // (s19) The land this build occupies as one place: the region of the top-most non-loose fill/split.
-            if (!covered && gen.Kind != LayerKind.AddOn && !GeneratorRegistry.IsLoose(gen.Id) && shape?.Ring != null && shape.Ring.Length >= 3)
-            {
-                result.Footprints.Add(Geometry.Poly.EnsureCcw(Geometry.Poly.To2D(shape.Ring)));
-                covered = true;
-            }
-            // Dressing settings: a fill step with decal controls owns its own; features and children share their parent's.
-            var ownDress = Decals.DressingControls.Read(gen, step.Settings);
-            if (ownDress != null) ownDress.Ring = shape.Ring2D();
-            var stepDress = ownDress ?? parentDress;
-            if (dress != null && stepDress != null) dress[plan] = stepDress;
-            Reserve(plan, reserved);
-            var places = ReservePlaces(plan, reserved);
-            // Features of a terraforming layer plan on the NEW ground (g5: TerrainField).
-            var childSite = ChildSite(plan, site);
-
-            for (int ci = 0; ci < step.Children.Count; ci++)
-            {
-                var child = step.Children[ci];
-                string childPath = path + "/" + ci;
-                if (string.IsNullOrEmpty(child.Target))
-                {
-                    Run(child, shape, tags, regionKey, childSite, reserved, ownPlaces, childPath, depth + 1, result, ref budget, cancel, covered, stepDress, dress);
-                    continue;
-                }
-                foreach (var region in plan.Regions)
-                {
-                    if (!Matches(child.Target, region)) continue;
-                    var effective = step.RegionOverrides.TryGetValue(region.Key, out var ov) ? ov : child;
-                    var sub = new AreaShape { Ring = region.Ring, Source = shape.Source, Attachments = AttachmentsOn(shape.Attachments, region.Ring) };
-                    var inside = ownPlaces;
-                    if (places.TryGetValue(region, out var own)) inside = new List<float2[]>(ownPlaces ?? new List<float2[]>()) { own };
-                    Run(effective, sub, region.Tags, region.Key, childSite, reserved, inside, childPath, depth + 1, result, ref budget, cancel, covered, stepDress, dress);
-                }
-            }
-        }
-
-        /// <summary>
-        /// The site children of <paramref name="plan"/> see: the same snapshot with the ground after the
-        /// plan's terraform (AreaPlan.HeightAfter, else its terraform polygons), or <paramref name="site"/>
-        /// unchanged when the plan does not reshape the ground.
-        /// </summary>
-        public static SiteContext ChildSite(AreaPlan plan, SiteContext site)
-        {
-            if (plan == null || site == null) return site;
-            var after = plan.HeightAfter ?? Layers.Common.TerrainField.FromTerraform(plan.Terraform, site.HeightAt);
-            return after == null ? site : site.WithHeight(after);
-        }
-
-        /// <summary>Layer ids (or targets) of the enabled children of a step.</summary>
-        public static string[] EnabledChildren(RecipeStep step, bool layers)
-        {
-            var r = new List<string>();
-            foreach (var c in step.Children)
-                if (c != null && c.Enabled) r.Add(layers ? c.Layer ?? "" : c.Target ?? "");
-            return r.ToArray();
-        }
-
-        /// <summary>Region tag prefix of places a parent carved out for a feature ("place:plaza").</summary>
-        public const string PlacePrefix = "place:";
-
-        public static bool IsPlace(PlannedRegion region)
-        {
-            foreach (var t in region.Tags) if (t != null && t.StartsWith(PlacePrefix, StringComparison.Ordinal)) return true;
-            return false;
-        }
-
-        /// <summary>
-        /// Places (regions tagged "place:*") are fully claimed: siblings and later add-ons keep out of
-        /// them; only the layer that fills a place sees it as free (see ownPlace in Run).
-        /// </summary>
-        public static Dictionary<PlannedRegion, float2[]> ReservePlaces(AreaPlan plan, ReservedSpace reserved)
-        {
-            var map = new Dictionary<PlannedRegion, float2[]>();
-            foreach (var region in plan.Regions)
-            {
-                if (region?.Ring == null || region.Ring.Length < 3 || !IsPlace(region)) continue;
-                var ring = new float2[region.Ring.Length];
-                for (int i = 0; i < ring.Length; i++) ring[i] = region.Ring[i].xz;
-                reserved.Polygons.Add(ring);
-                map[region] = ring;
-            }
-            return map;
-        }
-
-        public static bool Matches(string target, PlannedRegion region)
-        {
-            if (target == region.Key) return true;
-            foreach (var t in region.Tags) if (t == target) return true;
-            return false;
-        }
-
-        /// <summary>Claims space for everything a plan builds so later layers avoid it.</summary>
-        public static void Reserve(AreaPlan plan, ReservedSpace reserved)
-        {
-            foreach (var n in plan.Nets)
-            {
-                float hw = DefaultHalfWidth(n.Role);
-                // Approximate the Bézier by 4 chords — enough for clearance checks.
-                float3 prev = n.A;
-                for (int i = 1; i <= 4; i++)
-                {
-                    float t = i / 4f;
-                    float3 p = Bezier(n.A, n.B, n.C, n.D, t);
-                    reserved.AddCorridor(prev.xz, p.xz, hw, n.Role.ToString());
-                    prev = p;
-                }
-            }
-            foreach (var o in plan.Objects)
-                if (o.Role != ObjectRole.Decal) reserved.AddDisc(o.Position.xz, DefaultRadius(o.Role), o.Role.ToString());
-            foreach (var a in plan.Areas)
-                if (a.Role == AreaRole.Lot)
-                {
-                    var r = new float2[a.Ring.Length];
-                    for (int i = 0; i < r.Length; i++) r[i] = a.Ring[i].xz;
-                    reserved.Polygons.Add(r);
-                }
-        }
-
         public static float DefaultHalfWidth(NetRole role)
         {
             switch (role)
@@ -384,7 +151,7 @@ namespace Placemaker.Core
                 case NetRole.Street: case NetRole.PerimeterRoad: case NetRole.Roundabout: return 8f;
                 case NetRole.CulDeSac: return 6f;
                 case NetRole.DriveAisle: case NetRole.DriveConnector: case NetRole.Alley: return 3.5f;
-                case NetRole.PathwayWide: return 4f;   // the automatic wide walk is the vanilla 8 m PedestrianPathWide01 (FEEDBACK-4: offsets use the real width)
+                case NetRole.PathwayWide: return 4f;
                 case NetRole.Pathway: return 1.5f;
                 case NetRole.Fence: return 0.3f;
                 default: return 2f;
@@ -398,8 +165,6 @@ namespace Placemaker.Core
                 case ObjectRole.Tree: return 2.5f;
                 case ObjectRole.Bush: return 1f;
                 case ObjectRole.Centerpiece: return 6f;
-                case ObjectRole.ParkingBay: return 1.5f;
-                case ObjectRole.Bench: case ObjectRole.Bin: case ObjectRole.Lamp: return 0.8f;
                 default: return 1f;
             }
         }
@@ -408,50 +173,6 @@ namespace Placemaker.Core
         {
             float u = 1 - t;
             return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
-        }
-
-        /// <summary>Keeps markers lying on (within 1.5 m of) the region outline, re-indexed to its segments.</summary>
-        public static List<EdgeMarker> MarkersOn(List<EdgeMarker> markers, float3[] ring)
-        {
-            var r = new List<EdgeMarker>();
-            if (markers == null || ring.Length < 2) return r;
-            foreach (var m in markers)
-            {
-                if (ClosestSegment(ring, m.Position.xz, out int seg, out float t, out float d) && d <= 1.5f)
-                {
-                    var mm = m; mm.RingSegment = seg; mm.RingT = t; r.Add(mm);
-                }
-            }
-            return r;
-        }
-
-        public static List<BoundaryAttachment> AttachmentsOn(List<BoundaryAttachment> atts, float3[] ring)
-        {
-            var r = new List<BoundaryAttachment>();
-            if (atts == null || ring.Length < 2) return r;
-            foreach (var a in atts)
-            {
-                if (ClosestSegment(ring, a.Position.xz, out int seg, out float t, out float d) && d <= 2f)
-                {
-                    var aa = a; aa.RingSegment = seg; aa.RingT = t; r.Add(aa);
-                }
-            }
-            return r;
-        }
-
-        public static bool ClosestSegment(float3[] ring, float2 p, out int seg, out float t, out float dist)
-        {
-            seg = -1; t = 0; dist = float.MaxValue;
-            for (int i = 0; i < ring.Length; i++)
-            {
-                float2 a = ring[i].xz, b = ring[(i + 1) % ring.Length].xz;
-                var ab = b - a;
-                float len = math.lengthsq(ab);
-                float tt = len > 1e-9f ? math.saturate(math.dot(p - a, ab) / len) : 0f;
-                float d = math.distance(p, a + ab * tt);
-                if (d < dist) { dist = d; seg = i; t = tt; }
-            }
-            return seg >= 0;
         }
     }
 

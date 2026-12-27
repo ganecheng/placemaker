@@ -376,9 +376,7 @@ function Q-Needs($doc, [string]$repo) {
     $r = [ordered]@{ scenarios = 0; land = 0; blocks = [ordered]@{ Flat = 0; Zoned = 0; Slope = 0; Rough = 0; Survive = 0 }; rowPics = @(); rowLand = @(); rowType = @() }
     if (-not $doc -or $doc.command) { return $r }
     $list = @(if ($doc.scenarios) { $doc.scenarios } else { $doc })
-    $types = @()
-    $cat = Join-Path $repo 'suite\catalog.json'
-    if (Test-Path -LiteralPath $cat) { try { $types = @((Get-Content -LiteralPath $cat -Raw -Encoding UTF8 | ConvertFrom-Json).types) } catch { } }
+    $types = @()   # (V12 cleanup) the old layer catalog is gone; scenarios are never expanded
     foreach ($sc in $list) {
         if (-not $sc) { continue }
         $n = 1

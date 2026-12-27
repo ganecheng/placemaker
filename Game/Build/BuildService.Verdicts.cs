@@ -88,7 +88,7 @@ namespace Placemaker.Game.Build
                 if (TryGetPosition(top, out var at) || TryGetPosition(e, out at)) p.At = at;
                 try { if (EntityManager.HasComponent<PrefabRef>(top)) p.Name = _catalog?.NameOf(EntityManager.GetComponentData<PrefabRef>(top).m_Prefab); } catch (Exception) { }
                 if (EntityManager.HasComponent<Temp>(top) && EntityManager.HasComponent<PrefabRef>(top) && IsOwnCandidate(top, out _)
-                    && TryMatch(top, out long key, out _) && key != OwnerKey && _itemByKey.TryGetValue(key, out var w))
+                    && TryMatch(top, out long key, out _) && _itemByKey.TryGetValue(key, out var w))
                 {
                     p.Key = key;
                     p.Ours = true;

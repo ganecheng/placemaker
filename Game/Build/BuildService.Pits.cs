@@ -15,7 +15,6 @@ using Game.Tools;
 using Placemaker.Core;
 using Placemaker.Core.Build;
 using Placemaker.Core.Geometry;
-using Placemaker.Game.Groups;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -41,7 +40,7 @@ namespace Placemaker.Game.Build
             _livePits.Clear();
             try
             {
-                if (LooseBuild || _request?.Plan == null) return _livePits;
+                if (_request?.Plan == null || true) return _livePits;   // loose builds have no grouped outline to scan
                 var outline = BuildOutline();
                 if (outline == null || outline.Length < 3) return _livePits;
                 float2 min = outline[0], max = outline[0];
@@ -80,38 +79,25 @@ namespace Placemaker.Game.Build
         /// </summary>
         private int PinMarkerNets(bool temporaries = false)
         {
-            int edges = 0, nodes = 0;
-            try
+            // The whole-city build is loose (no grouped member tags, no marker nets), so there is nothing to pin.
+            return 0;
+        }
+
+        /// <summary>Outline of the build in XZ (drawn area, else hull of everything planned). Null if none.</summary>
+        private float2[] BuildOutline()
+        {
+            if (_request?.Plan?.Layers == null) return null;
+            var pts = new List<float2>();
+            foreach (var l in _request.Plan.Layers)
             {
-                if (_groupId == 0) return 0;
-                using var q = EntityManager.CreateEntityQuery(new EntityQueryDesc
-                {
-                    All = temporaries
-                        ? new[] { ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<PlacemakerMember>(), ComponentType.ReadOnly<PrefabRef>(), ComponentType.ReadOnly<Temp>() }
-                        : new[] { ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<PlacemakerMember>(), ComponentType.ReadOnly<PrefabRef>() },
-                    None = temporaries ? new[] { ComponentType.ReadOnly<Deleted>() } : new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
-                });
-                using var list = q.ToEntityArray(Allocator.Temp);
-                for (int i = 0; i < list.Length; i++)
-                {
-                    var e = list[i];
-                    if (EntityManager.GetComponentData<PlacemakerMember>(e).GroupId != _groupId) continue;
-                    var prefab = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
-                    if (!EntityManager.HasComponent<NetGeometryData>(prefab)) continue;
-                    if ((EntityManager.GetComponentData<NetGeometryData>(prefab).m_Flags & global::Game.Net.GeometryFlags.FlattenTerrain) != 0) continue;
-                    if (!EntityManager.HasComponent<global::Game.Net.Elevation>(e)) { EntityManager.AddComponentData(e, new global::Game.Net.Elevation(float2.zero)); edges++; }
-                    var edge = EntityManager.GetComponentData<Edge>(e);
-                    foreach (var n in new[] { edge.m_Start, edge.m_End })
-                        if (n != Entity.Null && EntityManager.Exists(n) && !EntityManager.HasComponent<global::Game.Net.Elevation>(n))
-                        {
-                            EntityManager.AddComponentData(n, new global::Game.Net.Elevation(float2.zero));
-                            nodes++;
-                        }
-                }
-                if (edges + nodes > 0) Mod.Log.Info($"Placemaker: pinned {edges} marker edge(s) and {nodes} node(s) of group {_groupId}{(temporaries ? " (temporaries, Apply frame)" : "")} to their built heights (no terrain sag at lot entrances).");
+                foreach (var s in l.Surfaces) if (s?.Ring != null) foreach (var p in s.Ring) pts.Add(p.xz);
+                foreach (var a in l.Areas) if (a?.Ring != null) foreach (var p in a.Ring) pts.Add(p.xz);
+                foreach (var n in l.Nets) if (n != null) { pts.Add(n.A.xz); pts.Add(n.D.xz); }
+                foreach (var o in l.Objects) if (o != null) pts.Add(o.Position.xz);
             }
-            catch (Exception ex) { Mod.Log.Warn("Placemaker: pinning marker nets failed: " + ex.Message); }
-            return edges;
+            if (pts.Count < 3) return null;
+            var hull = AreaRings.ConvexHull(pts);
+            return hull.Length >= 3 ? hull : null;
         }
 
         /// <summary>
@@ -149,7 +135,7 @@ namespace Placemaker.Game.Build
                     }
                     if (math.abs(dev) <= 1f) continue;
                     n++;
-                    bool temp = EntityManager.HasComponent<Temp>(e), ours = EntityManager.HasComponent<PlacemakerMember>(e);
+                    bool temp = EntityManager.HasComponent<Temp>(e), ours = false;
                     var p = Colossal.Mathematics.MathUtils.Position(b, at);
                     Mod.Log.Warn($"Placemaker net sag ({when}): {(temp ? "temporary" : ours ? "our" : "city")} {_prefabs.GetPrefabName(EntityManager.GetComponentData<PrefabRef>(e).m_Prefab)} "
                         + $"{(dev < 0 ? "sags" : "humps")} {math.abs(dev):F1} m at ({p.x:F0}, {p.z:F0}): a {b.a.y:F1} b {b.b.y:F1} c {b.c.y:F1} d {b.d.y:F1}, "
@@ -233,7 +219,7 @@ namespace Placemaker.Game.Build
                     }
                     if (best > radius) continue;
                     var name = _prefabs.GetPrefabName(EntityManager.GetComponentData<PrefabRef>(e).m_Prefab);
-                    bool ours = EntityManager.HasComponent<PlacemakerMember>(e);
+                    bool ours = false;
                     var near = Colossal.Mathematics.MathUtils.Position(b, tBest);
                     string elev = "";
                     var edge = EntityManager.GetComponentData<Edge>(e);

@@ -95,8 +95,8 @@ namespace Placemaker.Core.City
             var raw = new List<(double2 Iv, float Cover)>(crossings.Count);
             foreach (var c in crossings)
             {
-                if (c.Sin < 0.15f) { why = "crossing too shallow"; return false; }
-                float sin = math.clamp(c.Sin, 0.2f, 1f);
+                if (c.Sin < 0.05f) { why = "crossing too shallow"; return false; }
+                float sin = math.clamp(c.Sin, 0.08f, 1f);
                 float half = (c.Half > 0f ? c.Half : stripHalf) / sin;
                 float a0 = c.S - half, a1 = c.S + half;
                 if (a1 <= 0f || a0 >= len) continue;

@@ -557,16 +557,6 @@ function D-Publish($a, $result, [string]$status, [string]$message) {
         Q-CopyShared $src (Join-Path $dir "logs\$n") $from | Out-Null
     }
     Q-CopyShared (Join-Path $sd 'suite.log') (Join-Path $dir 'suite.log') | Out-Null
-    $cat = Join-Path $sd 'catalog.json'
-    if (Test-Path -LiteralPath $cat) {
-        Copy-Item -LiteralPath $cat -Destination (Join-Path $dir 'catalog.json') -Force
-        # the requester's suite\catalog.json only when the types, styles or options changed (not for the assembly line)
-        $repoCat = Join-Path $req.repo 'suite\catalog.json'
-        if (Test-Path -LiteralPath (Split-Path $repoCat)) {
-            $new = Q-ReadJson $cat; $have = Q-ReadJson $repoCat
-            if ($new -and (-not $have -or (($new.types | ConvertTo-Json -Depth 10 -Compress) -ne ($have.types | ConvertTo-Json -Depth 10 -Compress)))) { Copy-Item -LiteralPath $cat -Destination $repoCat -Force -ErrorAction SilentlyContinue }
-        }
-    }
     $fedAt = (Q-Date $feed.fedAt)
     foreach ($ad in (Join-Path $script:QUserData 'ModsData\Placemaker\audit'), (Join-Path $sd 'audit')) {
         if (-not (Test-Path -LiteralPath $ad)) { continue }

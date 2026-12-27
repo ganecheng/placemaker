@@ -2,64 +2,40 @@
 	<!--Empty for the first upload. The publisher prints "Mod published with Id=NNNNNN": write it here, or the next upload makes a second listing-->
 	<ModId Value="" />
 	<DisplayName Value="Placemaker" />
-	<ShortDescription Value="Select an area and turn it into roads, a parking lot, a park, shops or about 30 other kinds of places. You see a preview first, then build it in one go." />
+	<ShortDescription Value="Design a whole city: pick a template and element levels, preview the full road network, utilities and services, then build it all in one go while paused in sandbox." />
 	<!--Same text as docs/publish/MOD-PAGE.md. Markdown; no leading spaces; &amp; for "and" signs-->
 	<LongDescription>
-Placemaker fills an area for you. Select some land, choose what you want there, check the preview and build it.
+Placemaker is a whole-city designer for Cities: Skylines II. Design the city, preview the complete plan, then build it from one button.
 
 It only uses the game's own assets, so no asset packs are needed.
 
 **How to use**
 
 1. Click the Placemaker button at the top left, or press Ctrl+Shift+A.
-2. Select an area: click a city block, click corners, brush it on, or click the road nodes around it.
-3. Choose a type and a style. The preview updates as you go.
-4. Press Build. Undo works if you don't like it.
+2. Pick one of the 7 built-in templates (or a saved template) and set the share and level of roads, zoning, water, sewage, power and services.
+3. Press Preview. The planner lays out the whole map: a connected road grid, deep underpasses across highways, railways, rivers and power lines, dozens of highway access ramps, water and sewage plants, power and city services, and lists every number and concrete facility before anything is built.
+4. Press Build. The game pauses in sandbox mode and builds element by element with live progress and a cancel button that keeps what is already built.
 
-**What's in it**
+**Features**
 
-- Roads: street grids connected to the roads around them
-- Parking: lots of any shape, with trees, lamps and fences
-- Parks: parks, gardens, memorial parks, playgrounds, amphitheatres
-- Beach: sand painted from the water's edge, quays and boardwalks
-- Shops &amp; squares: strip malls, mall districts, market squares, transit plazas
-- Nature: wetlands, reserves, lookout hills, hiking trails, campgrounds
-- Farms and Sports: farmsteads, animal parks, sports parks, golf, a skate spot
-
-Most types have a few styles. Settings are under Options &gt; Placemaker.
-
-**Early version**
-
-Roads, parking and parks are the most finished. Shops and squares still need work. Known issues:
-
-- The strict grid and superblock road presets build nothing yet
-- Big builds can freeze the game for a second or two
-- Shops in plazas and market squares face the city street
+- One connected street network across highways, rail, rivers and power lines, with no isolated pockets or dead ends.
+- Utilities and services placed from the game's real prefabs (lot sizes, coverage radii, levels): water pumps upstream and sewage outlets downstream with their own river roads, power plants, fire, police, health, schools, public transport, parks and more.
+- Policies, land-use demand bias, terraforming pads for buildings and a filled whole-city overlay on the terrain.
+- Simplified Chinese and English UI; templates can be saved and edited in the panel.
 
 If something looks wrong, please report it with a screenshot and your Placemaker.log (in the game's Logs folder).
 
 **Credits**
 
-Inspired by ParkingLotTool (KruemelGames), ParkManager (tomkpunkt) and Grid Road Generator. Includes Harmony by Andreas Pardeike (MIT). Licensed GPL-3.0.
+Inspired by ParkingLotTool (KruemelGames), ParkManager (tomkpunkt) and Grid Road Generator (Ti4goc). Licensed GPL-3.0.
 	</LongDescription>
 	<!--A missing picture is silently replaced by a default one: add it before uploading-->
 	<Thumbnail Value="Properties/Thumbnail.png" />
-	<!--Stills from the showcase video (v6)-->
-	<Screenshot Value="Properties/Screenshots/01-beach.jpg" />
-	<Screenshot Value="Properties/Screenshots/02-parking.jpg" />
-	<Screenshot Value="Properties/Screenshots/03-wetland.jpg" />
-	<Screenshot Value="Properties/Screenshots/04-roads.jpg" />
-	<Screenshot Value="Properties/Screenshots/05-sports-park.jpg" />
-	<Screenshot Value="Properties/Screenshots/06-amphitheatre.jpg" />
-	<Screenshot Value="Properties/Screenshots/07-strip-mall.jpg" />
-	<Screenshot Value="Properties/Screenshots/08-coast-farms.jpg" />
 	<!--"Code Mod" is added by the publisher itself-->
 	<Tag Value="Code Mod" />
 	<ForumLink Value="" />
-	<ModVersion Value="0.1.0" />
-	<GameVersion Value="1.6.*" />
-	<ChangeLog Value="First public version." />
-	<!--Add once the source is public: <ExternalLink Type="github" Url="https://github.com/..." />-->
-	<!--Public, Unlisted or Private, exactly as written (a typo falls back to Public). Private for the first test upload-->
+	<ModVersion Value="0.12.0" />
+	<GameVersion Value="1.7.*" />
+	<ChangeLog Value="Whole-city designer: deeper underpasses, one connected network, many highway ramps, UI readability and cleanup." />
 	<AccessLevel Value="Private" />
 </Publish>

@@ -147,7 +147,10 @@ namespace Placemaker.Core.City
                 var prof = e.TunnelProfile;
                 if (prof == null) continue;
                 float L = e.LengthM;
-                bool ok = prof.Length >= 3 && !prof[0].Tunnel && !prof[prof.Length - 1].Tunnel;
+                // (V12) profiles may be a slice of a multi-edge run (ramp / deep pieces only), so ground ends,
+                // a deep piece and the portal lead are validated on the whole run by the planner; here each
+                // edge's slice must cover the edge, stay ordered, stay below ground and respect grade / cover.
+                bool ok = prof.Length >= 1;
                 float prev = 0f, tunnelLen = 0f;
                 bool anyDeep = false;
                 int tunnelCount = 0;
@@ -188,7 +191,9 @@ namespace Placemaker.Core.City
                         float f = s / 4f;
                         float2 p = math.lerp(p0, p1, f);
                         float y = math.lerp(pc.Y0, pc.Y1, f);
-                        if (site != null && y > site.HeightAt(p) - 0.15f)
+                        // A ramp piece starts / ends exactly at ground level at its portal, so only a point
+                        // clearly above the terrain counts as coming out of the ground (cover is checked below).
+                        if (site != null && y > site.HeightAt(p) + 0.02f)
                         {
                             ok = false;
                             invalid++;
@@ -204,24 +209,15 @@ namespace Placemaker.Core.City
                     if (pc.Deep) anyDeep = true;
                 }
                 if (!ok) continue;
-                if (tunnelCount < 3 || !anyDeep)
+                if (prof[0].T0 > 1e-3f || prof[prof.Length - 1].T1 < 1f - 1e-3f || prof.Length == 0)
                 {
                     invalid++;
-                    Note($"underpass road {e.Index} lacks a covered tunnel section");
-                    continue;
+                    Note($"underpass road {e.Index} profile does not cover its edge");
                 }
-                float portalStart = 0f, portalEnd = L;
-                for (int k = 0; k < prof.Length; k++) if (prof[k].Tunnel) { portalStart = prof[k].T0 * L; break; }
-                for (int k = prof.Length - 1; k >= 0; k--) if (prof[k].Tunnel) { portalEnd = prof[k].T1 * L; break; }
-                if (portalStart < cfg.TunnelJunctionLead - 0.3f || portalEnd > L - cfg.TunnelJunctionLead + 0.3f)
+                else if (tunnelLen > cfg.TunnelMaxLength + 0.1f)
                 {
                     invalid++;
-                    Note($"underpass road {e.Index} portal too close to a junction ({portalStart:F0} / {L - portalEnd:F0} m)");
-                }
-                else if (tunnelLen < cfg.TunnelPortalSpacing - 0.1f || tunnelLen > cfg.TunnelMaxLength + 0.1f)
-                {
-                    invalid++;
-                    Note($"underpass road {e.Index} tunnel length {tunnelLen:F0} m outside [{cfg.TunnelPortalSpacing:F0}, {cfg.TunnelMaxLength:F0}] m");
+                    Note($"underpass road {e.Index} tunnel length {tunnelLen:F0} m exceeds {cfg.TunnelMaxLength:F0} m");
                 }
             }
 

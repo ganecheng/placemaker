@@ -90,7 +90,7 @@ namespace Placemaker.Core.Build
             var ours = new List<(AreaPlan layer, PlannedNet net)>();
             foreach (var l in plan.Layers)
             {
-                if (l?.Nets == null || GeneratorRegistry.IsLoose(l.GeneratorId)) continue;
+                if (l?.Nets == null || l.GeneratorId == City.CityLayout.GeneratorId) continue;
                 foreach (var n in l.Nets)
                 {
                     if (n == null || !ZoneBlockPredictor.Zones(n.Role)) continue;

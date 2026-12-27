@@ -220,21 +220,6 @@ namespace Placemaker.Core.Build
 
             // Zoned cells reaching past a cutout (a cell centre inside, its square partly outside; the front row
             // between the outline and the road) must be as empty as the cutout itself.
-            var cuts = Layers.Common.Cutouts.Of(plan);
-            var extra = new List<float2[]>();
-            foreach (var sq in r.ZonedSquares)
-            {
-                bool inside = false;
-                foreach (var c in cuts)
-                {
-                    bool all = true;
-                    foreach (var p in Shrink(sq, 0.3f)) if (!Poly.Contains(c, p)) { all = false; break; }
-                    if (all) { inside = true; break; }
-                }
-                if (!inside) extra.Add(sq);
-            }
-            if (extra.Count > 0) Layers.Common.Cutouts.Enforce(plan, extra, plan.Footprints);
-
             plan.ZoneBlockers.AddRange(r.Blockers);
             foreach (var c in r.Cells)
             {
@@ -374,11 +359,6 @@ namespace Placemaker.Core.Build
             if (site?.Assets != null)
                 foreach (var id in ids)
                     if (site.Assets.TryGetValue(id, out var ai) && ai.NetWidth > 0.5f) return ai.NetWidth;
-            foreach (var id in ids)
-            {
-                var k = Layers.Roads.RoadRoles.Find(id);
-                if (k != null) return k.Width;
-            }
             return Composer.DefaultHalfWidth(n.Role) * 2f;
         }
 

@@ -287,9 +287,8 @@ namespace Placemaker.Core.Build
             foreach (var l in plan.Layers)
             {
                 if (l == null) continue;
-                bool content = l.Nets.Count + l.Objects.Count + l.Surfaces.Count + l.Areas.Count + l.Terraform.Count + l.Zoning.Count > 0
-                    || (l.Paint != null && l.Paint.Count > 0);
-                if (content && !GeneratorRegistry.IsLoose(l.GeneratorId)) return true;
+                bool content = l.Nets.Count + l.Objects.Count + l.Surfaces.Count + l.Areas.Count + l.Terraform.Count + l.Zoning.Count > 0;
+                if (content && l.GeneratorId != City.CityLayout.GeneratorId) return true;
             }
             return false;
         }
@@ -299,7 +298,7 @@ namespace Placemaker.Core.Build
         private static void Add(List<WorkItem> list, ICollection<long> excluded, WorkItem item)
         {
             if (excluded != null && excluded.Contains(Key(item))) return;
-            item.Loose = GeneratorRegistry.IsLoose(item.GeneratorId);
+            item.Loose = item.GeneratorId == City.CityLayout.GeneratorId;
             list.Add(item);
         }
 

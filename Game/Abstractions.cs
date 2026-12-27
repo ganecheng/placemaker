@@ -18,11 +18,7 @@ namespace Placemaker.Game
     public sealed class BuildRequest
     {
         public ComposedPlan Plan;
-        public Recipe Recipe;              // stored in the receipt for Edit
-        public AreaShape Area;             // stored in the receipt for Edit
-        /// <summary>Existing group to replace (Edit). 0 = new build.</summary>
         public int ReplaceGroup;
-        public string CustomName = "";
     }
 
     public struct BuildStatus
@@ -59,40 +55,6 @@ namespace Placemaker.Game
         void ClearErrors();
     }
 
-    // ───────────────────────── Groups (built things) ─────────────────────────
-
-    public sealed class GroupInfo
-    {
-        public int Id;
-        public string RecipeId = "";
-        public string RecipeNameKey = "";
-        public string CustomName = "";
-        public List<PlanStat> Stats = new List<PlanStat>();
-        public double Upkeep;
-        public int MemberCount;
-    }
-
-    public sealed class GroupReceipt
-    {
-        public int FormatVersion;
-        public Recipe Recipe;
-        public AreaShape Area;
-    }
-
-    public interface IGroupRegistry
-    {
-        /// <summary>Group owning this entity (any member: net, object, area), 0 if none.</summary>
-        int GroupOf(Entity e);
-        GroupInfo Get(int groupId);
-        GroupReceipt GetReceipt(int groupId);
-        IReadOnlyCollection<int> AllGroups { get; }
-        /// <summary>Members for highlighting (nets, objects, areas).</summary>
-        void GetMembers(int groupId, List<Entity> into);
-        /// <summary>Remove the whole group safely (phase-correct cascade). Returns false if not found.</summary>
-        bool RequestRemove(int groupId);
-        void Rename(int groupId, string name);
-    }
-
     // ───────────────────────── Assets ─────────────────────────
 
     public sealed class CatalogItem
@@ -113,15 +75,8 @@ namespace Placemaker.Game
         IReadOnlyList<CatalogItem> Items(string category);
         /// <summary>Resolve an AssetRef to a prefab entity: Id → Fallbacks → category default for the role. Entity.Null if none.</summary>
         Entity Resolve(AssetRef asset, string category);
-        /// <summary>AssetInfo for every catalogued item (for SiteContext / pricing).</summary>
+        /// <summary>AssetInfo for every loaded prefab with geometry (footprints, costs, net width, zone blocks).</summary>
         Dictionary<string, AssetInfo> InfoMap();
-        /// <summary>
-        /// (gamebuild round 2, US5) Replaces every automatic AssetRef (empty Id) in the plan, in place,
-        /// with a concrete catalog prefab name — deterministic per (category, Variation / net index) —
-        /// so preview, Pricing.Of and the build use the same assets. Idempotent; explicit Ids are kept.
-        /// Call after Compose, before preview/pricing/Start. Returns the number of refs resolved.
-        /// </summary>
-        int ResolveAutomatic(ComposedPlan plan);
     }
 
     // ───────────────────────── City designer (design → preview → build) ─────────────────────────
@@ -175,10 +130,9 @@ namespace Placemaker.Game
     public static class Services
     {
         public static IBuildService Build;
-        public static IGroupRegistry Groups;
         public static IAssetCatalog Assets;
         public static ICityService City;
 
-        public static void Reset() { Build = null; Groups = null; Assets = null; City = null; }
+        public static void Reset() { Build = null; Assets = null; City = null; }
     }
 }

@@ -492,9 +492,6 @@ finally {
 $total = ((Get-Date) - $t0).TotalSeconds
 $hostInfo = [ordered]@{ runId = $RunId; set = $Set; git = $git; dllHash = $dllHash; label = $label; status = $status; launchedAt = $launchedAt.ToString('o'); totalSec = [math]::Round($total, 1); phaseAtSec = $phaseTimes; pid = $ourPid; profile = $cfg.profile }
 ($hostInfo | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $runDir 'host.json') -Encoding UTF8
-# the catalog of types, presets and options this build offers (for scenario writers)
-$cat = Join-Path $runDir 'catalog.json'
-if (Test-Path -LiteralPath $cat) { Copy-Item -LiteralPath $cat -Destination (Join-Path $repo 'suite\catalog.json') -Force -ErrorAction SilentlyContinue }
 $md = Join-Path $runDir 'summary.md'
 # (V11) automatic PASS/FAIL verdict written by the game (summary.json); a FAIL makes the runner exit 1
 $verdict = 'unknown'
