@@ -161,7 +161,7 @@ namespace Placemaker.Core.City
             return false;
         }
 
-        public static void Apply(CityLayout layout)
+        public static void Apply(CityLayout layout, ISet<int> skipBlocks = null)
         {
             var lu = new CityLandUse();
             layout.LandUse = lu;
@@ -265,6 +265,7 @@ namespace Placemaker.Core.City
             var componentGroups = new Dictionary<int, List<int>>();
             for (int k = 0; k < blocks.Count; k++)
             {
+                if (skipBlocks != null && skipBlocks.Contains(k)) continue;
                 int key = blocks[k].Component >= 0 ? blocks[k].Component : 0;
                 if (!componentGroups.TryGetValue(key, out var list)) componentGroups[key] = list = new List<int>();
                 list.Add(k);
@@ -310,7 +311,7 @@ namespace Placemaker.Core.City
             for (int k = 0; k < blocks.Count; k++)
             {
                 if (reserved[k]) lu.ReservedBlocks++;
-                else available.Add(k);
+                else if (skipBlocks == null || !skipBlocks.Contains(k)) available.Add(k);
             }
 
             // effective weights: all-zero design falls back to the default mix
@@ -412,6 +413,9 @@ namespace Placemaker.Core.City
 
             // Any unassigned block (should not happen) becomes low-density housing; reserved blocks stay blank.
             foreach (int k in remaining) element[k] = CityElementIds.ResidentialLow;
+            if (skipBlocks != null)
+                foreach (int k in skipBlocks)
+                    if (k >= 0 && k < element.Length) element[k] = "";
             for (int k = 0; k < element.Length; k++) if (element[k] == null) element[k] = "";
 
             var family = new CityBlockFamily[blocks.Count];

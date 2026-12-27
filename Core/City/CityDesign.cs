@@ -77,7 +77,7 @@ namespace Placemaker.Core.City
     {
         public int Seed = 1;
         /// <summary>Border margin in metres reserved as unbuilt land; 0 = none.</summary>
-        public int EdgeMarginM = 500;
+        public int EdgeMarginM = 800;
         /// <summary>Road density: 1 = sparse, 2 = standard, 3 = dense.</summary>
         public int Roads = 2;
         /// <summary>City density: 1 = low, 2 = balanced, 3 = high.</summary>
@@ -351,19 +351,19 @@ namespace Placemaker.Core.City
         public static List<CityTemplate> BuiltIn() => new List<CityTemplate>
         {
             Make(TechShenzhen, "tech", "Tech city · Shenzhen", "Offices and higher education first; a dense, high-rise core with strong power and water.",
-                D(101, 3, 3, 500, 4, 14, 22, 16, 8, 28, 4, 4, 0, 0, 3, 3, 2, 2, 2, 2, 2, 3, 3)),
+                D(101, 3, 3, 800, 4, 14, 22, 16, 8, 28, 4, 4, 0, 0, 3, 3, 2, 2, 2, 2, 2, 3, 3)),
             Make(IndustrySuzhou, "industry", "Industrial city · Suzhou", "Large manufacturing and mining belts with full power, water and garbage services.",
-                D(202, 3, 2, 500, 4, 12, 8, 12, 36, 8, 4, 4, 6, 6, 2, 2, 3, 2, 3, 2, 1, 3, 3)),
+                D(202, 3, 2, 800, 4, 12, 8, 12, 36, 8, 4, 4, 6, 6, 2, 2, 3, 2, 3, 2, 1, 3, 3)),
             Make(TourismSanya, "tourism", "Tourism city · Sanya", "Coastal shops, hotels and many parks; light industry, much forest and clean water.",
-                D(303, 2, 2, 500, 10, 18, 8, 30, 2, 4, 6, 22, 0, 0, 2, 2, 2, 2, 2, 2, 3, 3, 2)),
+                D(303, 2, 2, 800, 10, 18, 8, 30, 2, 4, 6, 22, 0, 0, 2, 2, 2, 2, 2, 2, 3, 3, 2)),
             Make(AgriXinyang, "agri", "Agricultural eco city · Xinyang", "Farms, forestry and low-rise homes across a green, low-density landscape.",
-                D(404, 1, 1, 500, 22, 8, 0, 6, 2, 0, 38, 22, 0, 2, 2, 1, 1, 1, 2, 1, 3, 2, 2)),
+                D(404, 1, 1, 800, 22, 8, 0, 6, 2, 0, 38, 22, 0, 2, 2, 1, 1, 1, 2, 1, 3, 2, 2)),
             Make(TransitZhengzhou, "transit", "Transport hub city · Zhengzhou", "Dense roads and shops, a large rail-like logistics industry and strong public safety.",
-                D(505, 3, 3, 500, 4, 18, 14, 26, 12, 12, 8, 2, 2, 2, 2, 2, 2, 3, 2, 2, 1, 3, 3)),
+                D(505, 3, 3, 800, 4, 18, 14, 26, 12, 12, 8, 2, 2, 2, 2, 2, 2, 3, 2, 2, 1, 3, 3)),
             Make(WaterWuhan, "water", "Water city · Wuhan", "A dense river-city mix of flats, shops and offices with ample water, sewage and education.",
-                D(606, 2, 2, 500, 4, 20, 18, 24, 8, 12, 6, 6, 0, 2, 3, 2, 2, 2, 2, 2, 2, 3, 2)),
+                D(606, 2, 2, 800, 4, 20, 18, 24, 8, 12, 6, 6, 0, 2, 3, 2, 2, 2, 2, 2, 2, 3, 2)),
             Make(PortShanghai, "port", "Port city · Shanghai", "A very dense core of shops, offices and high-rises with a working industrial waterfront.",
-                D(707, 3, 3, 500, 2, 12, 24, 28, 12, 18, 0, 2, 0, 2, 3, 3, 2, 2, 3, 2, 2, 3, 3)),
+                D(707, 3, 3, 800, 2, 12, 24, 28, 12, 18, 0, 2, 0, 2, 3, 3, 2, 2, 3, 2, 2, 3, 3)),
         };
 
         public static CityTemplate Find(string id)

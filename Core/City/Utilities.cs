@@ -76,6 +76,8 @@ namespace Placemaker.Core.City
     public sealed class CityUtilities
     {
         public List<CityUtilityBuilding> Buildings = new List<CityUtilityBuilding>();
+        /// <summary>Blocks of a demand region where not a single water facility could be sited (no groundwater, no shoreline).</summary>
+        public readonly HashSet<int> WaterlessBlocks = new HashSet<int>();
         /// <summary>Connected service regions of the street network (without highways); empty when nothing is planned.</summary>
         public List<CityServiceRegion> Regions = new List<CityServiceRegion>();
         public float WaterDemand, SewageDemand, PowerDemand;
@@ -661,6 +663,20 @@ namespace Placemaker.Core.City
                     reg.Water = count; reg.WaterCapacity = (int)Math.Round(cap);
                     totalWaterCap += cap;
                     waterMissing += cap + 1e-3f < wDem || count < wNeed ? math.max(1, wNeed - count) : 0;
+                    if (count == 0 && wNeed > 0)
+                    {
+                        for (int k = 0; k < blocks.Count; k++)
+                        {
+                            var b = blocks[k];
+                            int cL = b.Col < n ? vEdge[b.Col * n + b.Row] : -1;
+                            int cR = vEdge[(b.Col + 1) * n + b.Row];
+                            int cB = hEdge[b.Row * n + b.Col];
+                            int cT = hEdge[(b.Row + 1) * n + b.Col];
+                            if ((cL >= 0 && compOfEdge[cL] == comp) || (cR >= 0 && compOfEdge[cR] == comp)
+                                || (cB >= 0 && compOfEdge[cB] == comp) || (cT >= 0 && compOfEdge[cT] == comp))
+                                u.WaterlessBlocks.Add(k);
+                        }
+                    }
                 }
                 {
                     float cap = 0f; int count = 0;

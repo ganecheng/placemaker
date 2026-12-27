@@ -269,14 +269,18 @@ namespace Placemaker.Core.City
             // (flat ground: the first fitting spot wins; slopes: the flattest up to UtilityMaxGrade × long side)
             CityServiceBuilding TryPlace(CityServiceSpec spec, int comp, float2 at)
             {
-                var placedBuilding = TryPlaceFrom(reserved, spec, comp, at);
+                // A facility only serves blocks within its coverage range, so look for a spot that is actually
+                // in range: an isolated block may be far from every reserved block, but it can still host a
+                // facility on its own frontage.
+                float range = spec.Range > 0f ? spec.Range : math.max(100f, settings.ServiceFallbackRange);
+                var placedBuilding = TryPlaceFrom(reserved, spec, comp, at, range);
                 // If the reserved blocks of this component are full, any block of the component can host the
                 // facility (services are direct-spawned; the map stays playable instead of leaving a gap).
-                if (placedBuilding == null) placedBuilding = TryPlaceFrom(blocks, spec, comp, at);
+                if (placedBuilding == null) placedBuilding = TryPlaceFrom(blocks, spec, comp, at, range);
                 return placedBuilding;
             }
 
-            CityServiceBuilding TryPlaceFrom(List<CityBlock> source, CityServiceSpec spec, int comp, float2 at)
+            CityServiceBuilding TryPlaceFrom(List<CityBlock> source, CityServiceSpec spec, int comp, float2 at, float maxDist = float.MaxValue)
             {
                 if (spec == null || string.IsNullOrEmpty(spec.Prefab) || source.Count == 0) return null;
                 if (comp < 0) return null;
@@ -293,6 +297,7 @@ namespace Placemaker.Core.City
                 });
                 foreach (var b in order)
                 {
+                    if (math.distance(b.Center, at) > maxDist + 1e-3f) break;
                     if (b.Index >= 0 && b.Index < roadBlocked.Length && roadBlocked[b.Index]) continue;
                     CityServiceBuilding best = null;
                     float bestFlat = float.MaxValue, bestDist = float.MaxValue;

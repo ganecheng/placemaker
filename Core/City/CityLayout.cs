@@ -127,6 +127,8 @@ namespace Placemaker.Core.City
         public int ZoningCells;
         public int ZoningQuads;
         public int ReservedBlocks;
+        /// <summary>Blocks left unzoned because their street region has no reachable water source (no groundwater, no shoreline).</summary>
+        public int UndevelopedBlocks;
         // V4 utilities: placed building counts / effective capacities / estimated demand (same units) / shortfall.
         public int UtilityWater, UtilitySewage, UtilityPower;
         public int UtilityWaterCapacity, UtilitySewageCapacity, UtilityPowerCapacity;
@@ -1706,6 +1708,16 @@ namespace Placemaker.Core.City
 
             // ── 8. utilities: water, sewage and power buildings on reserved blocks (V4) ──
             Placemaker.Core.City.Utilities.Apply(layout);
+            // A disconnected street pocket with no groundwater and no shoreline cannot be supplied with water
+            // (e.g. cut off by a cliff or existing roads). When the rest of the city does have water, leave
+            // such pockets unzoned instead of reporting city-wide water/service warnings for them.
+            if (layout.Utilities.WaterlessBlocks.Count > 0 && layout.Utilities.WaterCapacity > 0)
+            {
+                var skip = new HashSet<int>(layout.Utilities.WaterlessBlocks);
+                Placemaker.Core.City.LandUse.Apply(layout, skip);
+                Placemaker.Core.City.Utilities.Apply(layout);
+                stats.UndevelopedBlocks = skip.Count;
+            }
 
             // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──
             Placemaker.Core.City.Services.Apply(layout);

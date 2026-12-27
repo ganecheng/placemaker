@@ -18,7 +18,7 @@ const DEFAULT_DESIGN: DesignState = {
     descKey: "",
     modified: false,
     seed: 1,
-    edgeMarginM: 500,
+    edgeMarginM: 800,
     roads: 2,
     density: 2,
     residentialLow: 10,

@@ -32,6 +32,13 @@ namespace Placemaker.Tests
             };
         }
 
+        private static CityLayoutSettings V9Settings()
+        {
+            var s = CityLayoutSettings.ForDesign(new CityDesign());
+            s.EdgeMarginM = 500f; // V9 underpass expectations use the layout they were calibrated on
+            return s;
+        }
+
         private static CitySite FlatWholeMap()
         {
             var site = CitySite.Create(new float2(-7168f), new float2(7168f), 112f);
@@ -123,7 +130,7 @@ namespace Placemaker.Tests
         public void WholeMapHighwayIsCrossedByUnderpassesOnly()
         {
             var site = FlatWholeMap();
-            var layout = CityLayout.Plan(site, CityScope.WholeMap(), CityLayoutSettings.ForDesign(new CityDesign()));
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), V9Settings());
             var st = layout.Stats;
             Assert.True(st.Tunnels > 0, $"tunnels {st.Tunnels} unmet {st.TunnelUnmet} note {layout.HighwayNote}");
             Assert.Equal(0, st.TunnelUnmet);
@@ -180,7 +187,7 @@ namespace Placemaker.Tests
         public void ChunkPlanEmitsTunnelPiecesWithTheTunnelUpgrade()
         {
             var site = FlatWholeMap();
-            var layout = CityLayout.Plan(site, CityScope.WholeMap(), CityLayoutSettings.ForDesign(new CityDesign()));
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), V9Settings());
             var plans = CityChunkPlans.Build(layout);
             var profileEdges = layout.Roads.Where(e => e.TunnelProfile != null).ToList();
             Assert.NotEmpty(profileEdges);
