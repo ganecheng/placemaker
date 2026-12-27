@@ -883,6 +883,30 @@
     border-bottom-width: 0;
 }
 
+.svcBlock {
+    display: flex;
+    flex-direction: column;
+}
+
+.partList {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0 0 3rem 16rem;
+    margin-top: -2rem;
+}
+
+.partItem {
+    font-size: 10rem;
+    color: $c-text-dim;
+    white-space: nowrap;
+    margin-right: 8rem;
+    margin-bottom: 3rem;
+}
+
+.partBad {
+    color: $c-warning;
+}
+
 .countName {
     flex: 1 1 auto;
     min-width: 0;

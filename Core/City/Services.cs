@@ -32,9 +32,11 @@ namespace Placemaker.Core.City
     public sealed class CityServiceSpec
     {
         public CityServiceKind Kind;
-        /// <summary>Sub-kind for education ("elementary" / "high"); empty otherwise.</summary>
+        /// <summary>Sub-kind for education ("elementary" / "high" / "college"); empty otherwise.</summary>
         public string Role = "";
         public string Prefab = "";
+        /// <summary>Design level that activates this prefab tier (0 = every level; 1..3 = basic / standard / premium).</summary>
+        public int Tier;
         /// <summary>Lot size in 4 m cells (resolved from the real BuildingData before planning).</summary>
         public int LotX, LotY;
         /// <summary>Coverage / facility capacity in the same units as the kind's demand.</summary>
@@ -44,14 +46,27 @@ namespace Placemaker.Core.City
 
         public static CityServiceSpec[] Defaults() => new[]
         {
-            new CityServiceSpec { Kind = CityServiceKind.Fire, Prefab = "FireHouse02", LotX = 3, LotY = 4, Capacity = 25000, Range = 5000f },
-            new CityServiceSpec { Kind = CityServiceKind.Police, Prefab = "PoliceStation02", LotX = 5, LotY = 5, Capacity = 20000, Range = 5000f },
-            new CityServiceSpec { Kind = CityServiceKind.Health, Prefab = "MedicalClinic02", LotX = 5, LotY = 5, Capacity = 7500, Range = 2500f },
+            new CityServiceSpec { Kind = CityServiceKind.Fire, Tier = 1, Prefab = "FireHouse02", LotX = 3, LotY = 4, Capacity = 25000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Fire, Tier = 2, Prefab = "FireHouse01", LotX = 5, LotY = 5, Capacity = 25000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Fire, Tier = 3, Prefab = "FireStation01", LotX = 14, LotY = 18, Capacity = 100000, Range = 10000f },
+            new CityServiceSpec { Kind = CityServiceKind.Police, Tier = 1, Prefab = "PoliceStation02", LotX = 5, LotY = 5, Capacity = 20000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Police, Tier = 2, Prefab = "PoliceStation01", LotX = 12, LotY = 7, Capacity = 25000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Police, Tier = 3, Prefab = "PoliceHeadquarters01", LotX = 18, LotY = 20, Capacity = 100000, Range = 10000f },
+            new CityServiceSpec { Kind = CityServiceKind.Health, Tier = 1, Prefab = "MedicalClinic02", LotX = 5, LotY = 5, Capacity = 7500, Range = 2500f },
+            new CityServiceSpec { Kind = CityServiceKind.Health, Tier = 2, Prefab = "MedicalClinic01", LotX = 11, LotY = 6, Capacity = 15000, Range = 5000f },
+            new CityServiceSpec { Kind = CityServiceKind.Health, Tier = 3, Prefab = "Hospital01", LotX = 23, LotY = 10, Capacity = 50000, Range = 7500f },
             new CityServiceSpec { Kind = CityServiceKind.Education, Role = "elementary", Prefab = "ElementarySchool02", LotX = 9, LotY = 6, Capacity = 7500, Range = 1500f },
             new CityServiceSpec { Kind = CityServiceKind.Education, Role = "high", Prefab = "HighSchool02", LotX = 12, LotY = 8, Capacity = 15000, Range = 3500f },
-            new CityServiceSpec { Kind = CityServiceKind.Garbage, Prefab = "Landfill01", LotX = 17, LotY = 15, Capacity = 500000, Range = 0f },
-            new CityServiceSpec { Kind = CityServiceKind.Deathcare, Prefab = "Crematorium01", LotX = 8, LotY = 10, Capacity = 100, Range = 0f },
-            new CityServiceSpec { Kind = CityServiceKind.Park, Prefab = "BasketballCourt01", LotX = 3, LotY = 4, Capacity = 1500, Range = 3500f },
+            new CityServiceSpec { Kind = CityServiceKind.Education, Role = "college", Tier = 3, Prefab = "College01", LotX = 22, LotY = 16, Capacity = 30000, Range = 6000f },
+            new CityServiceSpec { Kind = CityServiceKind.Garbage, Tier = 1, Prefab = "Landfill01", LotX = 17, LotY = 15, Capacity = 500000, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Garbage, Tier = 2, Prefab = "RecyclingCenter01", LotX = 22, LotY = 18, Capacity = 300000, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Garbage, Tier = 3, Prefab = "IncinerationPlant01", LotX = 25, LotY = 27, Capacity = 800000, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Deathcare, Tier = 1, Prefab = "Crematorium01", LotX = 8, LotY = 10, Capacity = 100, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Deathcare, Tier = 2, Prefab = "Cemetery02", LotX = 14, LotY = 6, Capacity = 500, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Deathcare, Tier = 3, Prefab = "Cemetery01", LotX = 16, LotY = 25, Capacity = 1500, Range = 0f },
+            new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 1, Prefab = "BasketballCourt01", LotX = 3, LotY = 4, Capacity = 1500, Range = 3500f },
+            new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 2, Prefab = "BicyclePark01", LotX = 4, LotY = 4, Capacity = 1000, Range = 2500f },
+            new CityServiceSpec { Kind = CityServiceKind.Park, Tier = 3, Prefab = "BotanicalGarden01", LotX = 12, LotY = 16, Capacity = 9000, Range = 5000f },
         };
     }
 
@@ -77,6 +92,7 @@ namespace Placemaker.Core.City
         public CityServiceKind Kind;
         public string Role = "";
         public string Prefab = "";
+        public float Range;
         public float Demand;
         /// <summary>(V6) demand units within the coverage range of a placed building of this line (same service region).</summary>
         public float Covered;
@@ -108,7 +124,9 @@ namespace Placemaker.Core.City
                 case CityServiceKind.Garbage: return residents + jobs;
                 case CityServiceKind.Health: return residents;
                 case CityServiceKind.Park: return residents * 0.20f;
-                case CityServiceKind.Education: return spec.Role == "high" ? residents * 0.10f : residents * 0.20f;
+                case CityServiceKind.Education:
+                    return spec.Role == "college" ? residents * 0.05f
+                        : spec.Role == "high" ? residents * 0.10f : residents * 0.20f;
                 case CityServiceKind.Deathcare: return residents * 0.005f;
                 default: return 0f;
             }
@@ -126,6 +144,62 @@ namespace Placemaker.Core.City
                 case CityServiceKind.Deathcare: return "deathcare";
                 default: return "park";
             }
+        }
+
+        public static int ServiceLevel(CityDesign design, CityServiceKind kind)
+        {
+            if (design == null) return 0;
+            switch (kind)
+            {
+                case CityServiceKind.Fire: return design.Fire;
+                case CityServiceKind.Police: return design.Police;
+                case CityServiceKind.Health: return design.Healthcare;
+                case CityServiceKind.Education: return design.Education;
+                case CityServiceKind.Garbage: return design.Garbage;
+                case CityServiceKind.Deathcare: return design.Deathcare;
+                default: return design.Parks;
+            }
+        }
+
+        /// <summary>
+        /// The service prefabs active for the design's service levels. Specs with Tier 0 (elementary / high
+        /// school) are always included; for grouped specs with tiers (fire house / station, clinic / hospital,
+        /// landfill / recycling / incineration, …) the highest tier not above the design level is chosen.
+        /// </summary>
+        public static CityServiceSpec[] ActiveSpecs(CityServiceSpec[] all, CityDesign design)
+        {
+            all = all ?? CityServiceSpec.Defaults();
+            design = (design ?? new CityDesign()).Sanitize();
+            var result = new List<CityServiceSpec>();
+            var groups = new Dictionary<string, List<CityServiceSpec>>(StringComparer.Ordinal);
+            var groupOrder = new List<string>();
+            foreach (var spec in all)
+            {
+                if (spec == null) continue;
+                string key = ((int)spec.Kind) + "|" + (spec.Role ?? "");
+                if (!groups.TryGetValue(key, out var list))
+                {
+                    list = new List<CityServiceSpec>();
+                    groups[key] = list;
+                    groupOrder.Add(key);
+                }
+                list.Add(spec);
+            }
+            foreach (var key in groupOrder)
+            {
+                var list = groups[key];
+                bool tiered = false;
+                foreach (var spec in list) if (spec.Tier > 0) { tiered = true; break; }
+                if (!tiered) { result.AddRange(list); continue; }
+                int level = ServiceLevel(design, list[0].Kind);
+                int bestTier = 0;
+                foreach (var spec in list)
+                    if (spec.Tier > 0 && spec.Tier <= level && spec.Tier > bestTier) bestTier = spec.Tier;
+                if (bestTier <= 0) continue;
+                foreach (var spec in list)
+                    if (spec.Tier == bestTier) result.Add(spec);
+            }
+            return result.ToArray();
         }
 
         /// <summary>Place the city's service buildings and pick the amenity blocks. Call after Utilities.Apply/land use.</summary>
@@ -267,7 +341,7 @@ namespace Placemaker.Core.City
 
             // a service building on a block side of service region `comp`, nearest `at` first
             // (flat ground: the first fitting spot wins; slopes: the flattest up to UtilityMaxGrade × long side)
-            CityServiceBuilding TryPlace(CityServiceSpec spec, int comp, float2 at)
+            CityServiceBuilding TryPlaceSingle(CityServiceSpec spec, int comp, float2 at)
             {
                 // A facility only serves blocks within its coverage range, so look for a spot that is actually
                 // in range: an isolated block may be far from every reserved block, but it can still host a
@@ -278,6 +352,19 @@ namespace Placemaker.Core.City
                 // facility (services are direct-spawned; the map stays playable instead of leaving a gap).
                 if (placedBuilding == null) placedBuilding = TryPlaceFrom(blocks, spec, comp, at, range);
                 return placedBuilding;
+            }
+
+            CityServiceBuilding TryPlace(CityServiceSpec spec, List<CityServiceSpec> fallbacks, int comp, float2 at)
+            {
+                var pl = TryPlaceSingle(spec, comp, at);
+                if (pl != null) return pl;
+                if (fallbacks != null)
+                    for (int i = 0; i < fallbacks.Count; i++)
+                    {
+                        pl = TryPlaceSingle(fallbacks[i], comp, at);
+                        if (pl != null) return pl;
+                    }
+                return null;
             }
 
             CityServiceBuilding TryPlaceFrom(List<CityBlock> source, CityServiceSpec spec, int comp, float2 at, float maxDist = float.MaxValue)
@@ -298,7 +385,8 @@ namespace Placemaker.Core.City
                 foreach (var b in order)
                 {
                     if (math.distance(b.Center, at) > maxDist + 1e-3f) break;
-                    if (b.Index >= 0 && b.Index < roadBlocked.Length && roadBlocked[b.Index]) continue;
+                    // A block crossed by a non-grid road is not skipped as a whole: the exact lot-vs-road test
+                    // below places the building on one of its free frontages when there is room.
                     CityServiceBuilding best = null;
                     float bestFlat = float.MaxValue, bestDist = float.MaxValue;
                     float x0 = gMin.x + b.Col * S2.x, z0 = gMin.y + b.Row * S2.y, x1 = x0 + S2.x, z1 = z0 + S2.y;
@@ -404,8 +492,26 @@ namespace Placemaker.Core.City
             // ── V6 coverage: whole map = towns (one town = one walkable district); smaller scopes = the scope ──
             //    Every demand block is covered by a facility of its own service region within the prefab range
             //    (distance-free services use ServiceFallbackRange); capacity is topped up near overloaded blocks.
-            var specs = settings.Services ?? CityServiceSpec.Defaults();
             var design = settings.Design ?? new CityDesign();
+            var allSpecs = settings.Services ?? CityServiceSpec.Defaults();
+            var specs = ActiveSpecs(allSpecs, design);
+            var fallbacks = new List<CityServiceSpec>[specs.Length];
+            for (int si = 0; si < specs.Length; si++)
+            {
+                var sp = specs[si];
+                if (sp.Tier <= 0) continue;
+                var lower = new List<CityServiceSpec>();
+                foreach (var cand in allSpecs)
+                {
+                    if (cand == null || cand.Kind != sp.Kind || (cand.Role ?? "") != (sp.Role ?? "")) continue;
+                    if (cand.Tier <= 0 || cand.Tier >= sp.Tier) continue;
+                    if (cand.Prefab == sp.Prefab) continue;
+                    lower.Add(cand);
+                }
+                if (lower.Count == 0) continue;
+                lower.Sort((a, b) => b.Tier.CompareTo(a.Tier));
+                fallbacks[si] = lower;
+            }
             var order = new List<int>();
             for (int k = 0; k < specs.Length; k++)
                 if (specs[k] != null) order.Add(k);
@@ -418,7 +524,7 @@ namespace Placemaker.Core.City
             for (int oi = 0; oi < order.Count; oi++)
             {
                 int si = order[oi];
-                lines[si] = new CityServiceLine { Kind = specs[si].Kind, Role = specs[si].Role ?? "", Prefab = specs[si].Prefab };
+                lines[si] = new CityServiceLine { Kind = specs[si].Kind, Role = specs[si].Role ?? "", Prefab = specs[si].Prefab, Range = specs[si].Range };
             }
             var demand = new float[blocks.Count];
             var cover = new int[blocks.Count];
@@ -448,11 +554,12 @@ namespace Placemaker.Core.City
                     overHandled[k] = false;
                 }
                 if (totalDemand <= 0f) continue;
-                float range = spec.Range > 0f ? spec.Range : math.max(100f, settings.ServiceFallbackRange);
+                float baseRange = spec.Range > 0f ? spec.Range : math.max(100f, settings.ServiceFallbackRange);
                 var facs = new List<CityServiceBuilding>();
                 var facComp = new List<int>();
                 var facPos = new List<float2>();
                 var facCap = new List<int>();
+                var facRange = new List<float>();
                 int failedFacilities = 0;
                 void AddFacility(CityServiceBuilding pl, int comp)
                 {
@@ -460,13 +567,15 @@ namespace Placemaker.Core.City
                     facComp.Add(comp);
                     facPos.Add(new float2((pl.Min.x + pl.Max.x) * 0.5f, (pl.Min.y + pl.Max.y) * 0.5f));
                     facCap.Add(pl.Capacity);
+                    facRange.Add(pl.Range > 0f ? pl.Range : baseRange);
                 }
                 void CoverAround(int fi)
                 {
                     var fp = facPos[fi];
                     int fc = facComp[fi];
+                    float fr = facRange[fi];
                     for (int k = 0; k < blocks.Count; k++)
-                        if (demand[k] > 0f && cover[k] < 0 && (sharedNetwork || blockComp[k] == fc) && math.distance(blocks[k].Center, fp) <= range + 1e-3f)
+                        if (demand[k] > 0f && cover[k] < 0 && (sharedNetwork || blockComp[k] == fc) && math.distance(blocks[k].Center, fp) <= fr + 1e-3f)
                             cover[k] = fi;
                 }
                 // 1. coverage: pick the largest still-uncovered block, place a facility on the nearest free
@@ -481,7 +590,7 @@ namespace Placemaker.Core.City
                         if (pick < 0 || demand[k] > pickDem + 1e-4f) { pick = k; pickDem = demand[k]; }
                     }
                     if (pick < 0) break;
-                    var pl = TryPlace(spec, blockComp[pick], blocks[pick].Center);
+                    var pl = TryPlace(spec, fallbacks[si], blockComp[pick], blocks[pick].Center);
                     if (pl == null) { failed[pick] = true; failedFacilities++; continue; }
                     AddFacility(pl, blockComp[pick]);
                     int fi = facs.Count - 1;
@@ -505,7 +614,7 @@ namespace Placemaker.Core.City
                         {
                             if (!sharedNetwork && facComp[f] != blockComp[k]) continue;
                             float d = math.distance(blocks[k].Center, facPos[f]);
-                            if (d > range + 1e-3f) continue;
+                            if (d > facRange[f] + 1e-3f) continue;
                             if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
                         }
                         assign[k] = bestF;
@@ -526,7 +635,7 @@ namespace Placemaker.Core.City
                         if (pick < 0 || d > far + 1e-4f) { pick = k; far = d; }
                     }
                     if (pick < 0) break;
-                    var pl = TryPlace(spec, blockComp[pick], blocks[pick].Center);
+                    var pl = TryPlace(spec, fallbacks[si], blockComp[pick], blocks[pick].Center);
                     if (pl == null) { failedFacilities++; overHandled[pick] = true; continue; }
                     AddFacility(pl, blockComp[pick]);
                 }
@@ -542,7 +651,7 @@ namespace Placemaker.Core.City
                     {
                         if (!sharedNetwork && facComp[f] != blockComp[k]) continue;
                         float d = math.distance(blocks[k].Center, facPos[f]);
-                        if (d > range + 1e-3f) continue;
+                        if (d > facRange[f] + 1e-3f) continue;
                         if (bestF < 0 || d < bestD - 1e-4f) { bestF = f; bestD = d; }
                     }
                     if (bestF < 0) continue;

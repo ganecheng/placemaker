@@ -62,6 +62,8 @@ namespace Placemaker.Core.City
         public bool[] Reserved = Array.Empty<bool>();
         public List<CityZoneQuad> Quads = new List<CityZoneQuad>();
         public int ReservedBlocks;
+        /// <summary>Blocks left unzoned (no water source, no facility frontage, or explicitly skipped).</summary>
+        public int UndevelopedBlocks;
 
         public bool IsReserved(int block) => block >= 0 && block < Reserved.Length && Reserved[block];
     }
@@ -262,10 +264,33 @@ namespace Placemaker.Core.City
             var element = new string[blocks.Count];
             var available = new List<int>(blocks.Count);
             var roadBlocked = CityObstacles.BlockedBlocksByNonGridRoads(layout);
+            var undeveloped = new HashSet<int>();
+            if (skipBlocks != null) foreach (int k in skipBlocks) undeveloped.Add(k);
+            // A stray block with only one grid frontage and no other block nearby cannot rely on a shared
+            // reserved block for its services (the facility has to sit on the block itself); leave it out
+            // instead of creating unserviceable demand. The same applies to a component with no clear block.
+            for (int k = 0; k < blocks.Count; k++)
+            {
+                if (undeveloped.Contains(k)) continue;
+                var b = blocks[k];
+                int sides = 0;
+                if (b.Col < n && vChunk[b.Col * n + b.Row] >= 0) sides++;
+                if (vChunk[(b.Col + 1) * n + b.Row] >= 0) sides++;
+                if (hChunk[b.Row * n + b.Col] >= 0) sides++;
+                if (hChunk[(b.Row + 1) * n + b.Col] >= 0) sides++;
+                if (sides > 1) continue;
+                bool nearby = false;
+                for (int j = 0; j < blocks.Count && !nearby; j++)
+                {
+                    if (j == k) continue;
+                    if (math.distancesq(blocks[j].Center, b.Center) <= 600f * 600f) nearby = true;
+                }
+                if (!nearby) undeveloped.Add(k);
+            }
             var componentGroups = new Dictionary<int, List<int>>();
             for (int k = 0; k < blocks.Count; k++)
             {
-                if (skipBlocks != null && skipBlocks.Contains(k)) continue;
+                if (undeveloped.Contains(k)) continue;
                 int key = blocks[k].Component >= 0 ? blocks[k].Component : 0;
                 if (!componentGroups.TryGetValue(key, out var list)) componentGroups[key] = list = new List<int>();
                 list.Add(k);
@@ -277,7 +302,13 @@ namespace Placemaker.Core.City
                 bool anyClear = false;
                 foreach (int k in group)
                     if (k >= roadBlocked.Length || !roadBlocked[k]) { candidates.Add(k); anyClear = true; }
-                if (!anyClear) candidates.AddRange(group);
+                if (!anyClear)
+                {
+                    // No block of this component has a road-free frontage for a facility: leave the whole
+                    // component unzoned rather than creating demand that cannot be served.
+                    foreach (int k in group) undeveloped.Add(k);
+                    continue;
+                }
                 int desired = Math.Min(candidates.Count, Math.Max(2, (int)Math.Ceiling(group.Count / (double)reserveMod)));
                 int selected = 0;
                 foreach (int k in candidates)
@@ -311,7 +342,7 @@ namespace Placemaker.Core.City
             for (int k = 0; k < blocks.Count; k++)
             {
                 if (reserved[k]) lu.ReservedBlocks++;
-                else if (skipBlocks == null || !skipBlocks.Contains(k)) available.Add(k);
+                else if (!undeveloped.Contains(k)) available.Add(k);
             }
 
             // effective weights: all-zero design falls back to the default mix
@@ -413,9 +444,8 @@ namespace Placemaker.Core.City
 
             // Any unassigned block (should not happen) becomes low-density housing; reserved blocks stay blank.
             foreach (int k in remaining) element[k] = CityElementIds.ResidentialLow;
-            if (skipBlocks != null)
-                foreach (int k in skipBlocks)
-                    if (k >= 0 && k < element.Length) element[k] = "";
+            foreach (int k in undeveloped)
+                if (k >= 0 && k < element.Length) element[k] = "";
             for (int k = 0; k < element.Length; k++) if (element[k] == null) element[k] = "";
 
             var family = new CityBlockFamily[blocks.Count];
@@ -586,9 +616,11 @@ namespace Placemaker.Core.City
             }
 
             lu.Quads = quads;
+            lu.UndevelopedBlocks = undeveloped.Count;
             stats.ZoningCells = total;
             stats.ZoningQuads = quads.Count;
             stats.ReservedBlocks = lu.ReservedBlocks;
+            stats.UndevelopedBlocks = undeveloped.Count;
             stats.ZoneKindCells = elementCells;
         }
     }

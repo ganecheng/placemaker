@@ -1,7 +1,7 @@
 // Placemaker — contract between the whole-city designer panel and C# (Game/UI/PlacemakerUISystem,
-// Game/City/CityDirectorSystem, Core/City/CityUi). Protocol 40: three steps — design, preview, build.
+// Game/City/CityDirectorSystem, Core/City/CityUi). Protocol 41: three steps — design, preview, build.
 
-export const PROTOCOL = 40;
+export const PROTOCOL = 41;
 
 export interface TemplateInfo {
     id: string;
@@ -65,8 +65,11 @@ export interface PlanningView {
 export interface PlanSummary {
     areaKm2: number;
     blocks: number;
-    chunks: number;
     reservedBlocks: number;
+    /** Blocks left unzoned because their street pocket has no reachable water source. */
+    undevelopedBlocks: number;
+    marginM: number;
+    chunks: number;
     roadKm: number;
     highwayKm: number;
     arterialKm: number;
@@ -101,6 +104,16 @@ export interface PlanLand {
     share: number;
 }
 
+export interface PlanServicePart {
+    role: string;
+    prefab: string;
+    count: number;
+    need: number;
+    unmet: number;
+    capacity: number;
+    range: number;
+}
+
 export interface PlanService {
     id: string;
     level: number;
@@ -111,6 +124,7 @@ export interface PlanService {
     need: number;
     unmet: number;
     inRange: boolean;
+    parts: PlanServicePart[];
 }
 
 export interface PlanUtility {

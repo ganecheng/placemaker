@@ -59,6 +59,41 @@ const TRAIT_BADGE: Record<string, (t: TFunc) => string> = {
     custom: (t) => t("Placemaker.UI.Trait.custom", "Custom"),
 };
 
+const FACILITY_LABELS: Record<string, [string, string]> = {
+    FireHouse02: ["Placemaker.UI.Facility.FireHouse02", "Fire house"],
+    FireHouse01: ["Placemaker.UI.Facility.FireHouse01", "Fire hall"],
+    FireStation01: ["Placemaker.UI.Facility.FireStation01", "Fire station"],
+    PoliceStation02: ["Placemaker.UI.Facility.PoliceStation02", "Police station"],
+    PoliceStation01: ["Placemaker.UI.Facility.PoliceStation01", "Police district"],
+    PoliceHeadquarters01: ["Placemaker.UI.Facility.PoliceHeadquarters01", "Police headquarters"],
+    MedicalClinic02: ["Placemaker.UI.Facility.MedicalClinic02", "Clinic"],
+    MedicalClinic01: ["Placemaker.UI.Facility.MedicalClinic01", "Medical centre"],
+    Hospital01: ["Placemaker.UI.Facility.Hospital01", "Hospital"],
+    ElementarySchool02: ["Placemaker.UI.Facility.ElementarySchool02", "Elementary school"],
+    HighSchool02: ["Placemaker.UI.Facility.HighSchool02", "High school"],
+    College01: ["Placemaker.UI.Facility.College01", "College"],
+    Landfill01: ["Placemaker.UI.Facility.Landfill01", "Landfill"],
+    RecyclingCenter01: ["Placemaker.UI.Facility.RecyclingCenter01", "Recycling centre"],
+    IncinerationPlant01: ["Placemaker.UI.Facility.IncinerationPlant01", "Incineration plant"],
+    Crematorium01: ["Placemaker.UI.Facility.Crematorium01", "Crematorium"],
+    Cemetery02: ["Placemaker.UI.Facility.Cemetery02", "Cemetery"],
+    Cemetery01: ["Placemaker.UI.Facility.Cemetery01", "Large cemetery"],
+    BasketballCourt01: ["Placemaker.UI.Facility.BasketballCourt01", "Basketball court"],
+    BicyclePark01: ["Placemaker.UI.Facility.BicyclePark01", "Bicycle park"],
+    BotanicalGarden01: ["Placemaker.UI.Facility.BotanicalGarden01", "Botanical garden"],
+    GroundwaterPumpingStation01: ["Placemaker.UI.Facility.GroundwaterPumpingStation01", "Groundwater pumping station"],
+    WaterPumpingStation01: ["Placemaker.UI.Facility.WaterPumpingStation01", "Water pumping station"],
+    DesalinationPlant01: ["Placemaker.UI.Facility.DesalinationPlant01", "Desalination plant"],
+    SewageOutlet01: ["Placemaker.UI.Facility.SewageOutlet01", "Sewage outlet"],
+    WastewaterTreatmentPlant01: ["Placemaker.UI.Facility.WastewaterTreatmentPlant01", "Wastewater treatment plant"],
+    SmallCoalPowerPlant01: ["Placemaker.UI.Facility.SmallCoalPowerPlant01", "Coal power plant"],
+};
+
+function facilityLabel(t: TFunc, prefab: string): string {
+    const entry = FACILITY_LABELS[prefab];
+    return entry ? t(entry[0], entry[1]) : prefab;
+}
+
 const STAGES: Record<string, { label: (t: TFunc) => string; short: (t: TFunc) => string }> = {
     roads: { label: (t) => t("Placemaker.UI.StageEl.roads", "Roads"), short: (t) => t("Placemaker.UI.Unit.roads", "road items") },
     water: { label: (t) => t("Placemaker.UI.StageEl.water", "Water supply"), short: (t) => t("Placemaker.UI.Unit.buildings", "buildings") },
@@ -333,7 +368,7 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
             <section className={s.section}>
                 <div className={s.sectionHead}>
                     <div className={s.sectionTitle}>{t("Placemaker.UI.Design.Services", "City services")}</div>
-                    <div className={s.sectionNote}>{t("Placemaker.UI.Design.ServicesNote", "How much of each public service the city plans; higher levels add more facilities.")}</div>
+                    <div className={s.sectionNote}>{t("Placemaker.UI.Design.ServicesNote", "How much of each public service the city plans; higher levels use larger, more advanced facilities (clinics to hospitals, landfill to recycling and incineration, schools to college) and cover more demand.")}</div>
                 </div>
                 {SERVICES.map((el) => {
                     const v = Number(d[el.id] as number) || 0;
@@ -353,7 +388,7 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
             <section className={s.section}>
                 <div className={s.sectionHead}>
                     <div className={s.sectionTitle}>{t("Placemaker.UI.Design.Utilities", "Water, sewage & electricity")}</div>
-                    <div className={s.sectionNote}>{t("Placemaker.UI.Design.UtilitiesNote", "Capacity reserved over demand: lean, standard (+25 %) or ample (+50 %).")}</div>
+                    <div className={s.sectionNote}>{t("Placemaker.UI.Design.UtilitiesNote", "Capacity reserved over demand: lean, standard (+25 %) or ample (+50 %); ample water uses desalination and wastewater treatment plants where a shoreline fits, with standard pumps as fallback.")}</div>
                 </div>
                 {UTILITIES.map((el) => {
                     const v = Number(d[el.id] as number) || 2;
@@ -472,16 +507,32 @@ const UtilityRow = ({ t, id, u, color }: { t: TFunc; id: string; u: PlanUtility;
 };
 
 const ServiceRow = ({ t, svc }: { t: TFunc; svc: PlanService }) => (
-    <div className={s.countRow} data-testid={`plan-svc-${svc.id}`}>
-        <div className={classNames(s.elSwatch, { [s.swatchMuted]: svc.count === 0 })} />
-        <div className={s.countName}>{elementLabel(t, svc.id)}</div>
-        <div className={s.countVal}>{svc.level === 0 ? t("Placemaker.UI.Preview.Off", "off") : fmtInt(svc.count)}</div>
-        <div className={classNames(s.countSub, { [s.badText]: svc.level > 0 && (svc.unmet > 0 || !svc.inRange) })}>
-            {svc.level === 0
-                ? t("Placemaker.UI.Preview.NotPlanned", "not planned")
-                : t("Placemaker.UI.Preview.CapDemand", "capacity {0} / demand {1}", [fmtCap(svc.capacity), fmtCap(svc.demand)]) +
-                  (svc.unmet > 0 || !svc.inRange ? " · " + t("Placemaker.UI.Preview.Unmet", "{0} not covered", [fmtInt(Math.max(1, svc.unmet))]) : "")}
+    <div className={s.svcBlock}>
+        <div className={s.countRow} data-testid={`plan-svc-${svc.id}`}>
+            <div className={classNames(s.elSwatch, { [s.swatchMuted]: svc.count === 0 })} />
+            <div className={s.countName}>{elementLabel(t, svc.id)}</div>
+            <div className={s.countVal}>{svc.level === 0 ? t("Placemaker.UI.Preview.Off", "off") : fmtInt(svc.count)}</div>
+            <div className={classNames(s.countSub, { [s.badText]: svc.level > 0 && (svc.unmet > 0 || !svc.inRange) })}>
+                {svc.level === 0
+                    ? t("Placemaker.UI.Preview.NotPlanned", "not planned")
+                    : t("Placemaker.UI.Preview.CapDemand", "capacity {0} / demand {1}", [fmtCap(svc.capacity), fmtCap(svc.demand)]) +
+                      (svc.unmet > 0 || !svc.inRange ? " · " + t("Placemaker.UI.Preview.Unmet", "{0} not covered", [fmtInt(Math.max(1, svc.unmet))]) : "")}
+            </div>
         </div>
+        {svc.level > 0 && svc.parts && svc.parts.length > 0 ? (
+            <div className={s.partList} data-testid={`plan-svc-parts-${svc.id}`}>
+                {svc.parts.map((p, i) => (
+                    <span
+                        key={p.prefab + ":" + p.role + ":" + i}
+                        className={classNames(s.partItem, { [s.partBad]: p.unmet > 0 })}
+                        title={t("Placemaker.UI.Preview.PartTip", "capacity {0} · range {1} m", [fmtCap(p.capacity), fmtInt(p.range)])}
+                    >
+                        {facilityLabel(t, p.prefab)} ×{fmtInt(p.count)}
+                        {p.unmet > 0 ? " (" + t("Placemaker.UI.Preview.PartShort", "short {0}", [fmtInt(p.unmet)]) + ")" : ""}
+                    </span>
+                ))}
+            </div>
+        ) : null}
     </div>
 );
 
@@ -582,6 +633,24 @@ const PreviewStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     <div className={s.kv}><div className={s.kvLabel}>{t("Placemaker.UI.Preview.Local", "Local")}</div><div className={s.kvVal}>{fmtKm(sm.localKm)} km</div></div>
                 </div>
                 <div className={s.miniRows}>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.ResidentsJobs", "Planned residents / jobs")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.residents)} / {fmtInt(sm.jobs)}</div>
+                    </div>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Components", "Separate street districts")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.components)}</div>
+                    </div>
+                    <div className={s.miniRow}>
+                        <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Margin", "Edge margin")}</div>
+                        <div className={s.miniVal}>{fmtInt(sm.marginM)} m</div>
+                    </div>
+                    {sm.undevelopedBlocks > 0 ? (
+                        <div className={s.miniRow} data-testid="plan-undeveloped">
+                            <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Undeveloped", "Undeveloped blocks (no water source)")}</div>
+                            <div className={classNames(s.miniVal, s.badText)}>{fmtInt(sm.undevelopedBlocks)}</div>
+                        </div>
+                    ) : null}
                     <div className={s.miniRow}>
                         <div className={s.miniLabel}>{t("Placemaker.UI.Preview.Gates", "Map gates connected")}</div>
                         <div className={classNames(s.miniVal, { [s.badText]: !sm.connected && sm.gates > 0 })}>{fmtInt(sm.gatesAttached)} / {fmtInt(sm.gates)}</div>

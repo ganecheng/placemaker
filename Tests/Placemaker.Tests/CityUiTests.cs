@@ -101,6 +101,8 @@ namespace Placemaker.Tests
             Assert.Equal(layout.Stats.Blocks, summary["blocks"].AsNumber());
             Assert.Equal(layout.Stats.ZoningQuads, summary["zoningQuads"].AsNumber());
             Assert.Equal(layout.Stats.ReservedBlocks, summary["reservedBlocks"].AsNumber());
+            Assert.Equal(layout.Stats.UndevelopedBlocks, summary["undevelopedBlocks"].AsNumber());
+            Assert.Equal(layout.Stats.EdgeMarginM, summary["marginM"].AsNumber(), 2);
             Assert.True(summary["roadKm"].AsNumber() >= 0);
             Assert.Equal(layout.Stats.Tunnels, summary["tunnels"].AsNumber());
 
@@ -120,6 +122,13 @@ namespace Placemaker.Tests
                 Assert.True(svc["level"].AsNumber() >= 0);
                 Assert.True(svc["count"].AsNumber() >= 0);
                 Assert.True(svc["demand"].AsNumber() >= svc["covered"].AsNumber() - 1);
+                Assert.True(svc["parts"].IsArray);
+                foreach (var part in svc["parts"].Items)
+                {
+                    Assert.False(string.IsNullOrEmpty(part["prefab"].AsString()));
+                    Assert.True(part["count"].AsNumber() >= 0);
+                    Assert.True(part["capacity"].AsNumber() >= 0);
+                }
             }
             foreach (var key in new[] { "water", "sewage", "power" })
             {

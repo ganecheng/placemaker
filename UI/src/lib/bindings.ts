@@ -140,6 +140,7 @@ function normalizePlan(v: unknown): PlanView | null {
     const sm = v.summary as Record<string, any>;
     const summary = {
         areaKm2: num(sm.areaKm2), blocks: num(sm.blocks), chunks: num(sm.chunks), reservedBlocks: num(sm.reservedBlocks),
+        undevelopedBlocks: num(sm.undevelopedBlocks), marginM: num(sm.marginM),
         roadKm: num(sm.roadKm), highwayKm: num(sm.highwayKm), arterialKm: num(sm.arterialKm),
         collectorKm: num(sm.collectorKm), localKm: num(sm.localKm), roadItems: num(sm.roadItems),
         zoneCells: num(sm.zoneCells), zoningQuads: num(sm.zoningQuads), gates: num(sm.gates),
@@ -157,6 +158,10 @@ function normalizePlan(v: unknown): PlanView | null {
         .map((s): PlanService => ({
             id: text(s.id), level: num(s.level), count: num(s.count), demand: num(s.demand), covered: num(s.covered),
             capacity: num(s.capacity), need: num(s.need), unmet: num(s.unmet), inRange: s.inRange === true,
+            parts: arr<any>(s.parts).filter(isObj).map((p) => ({
+                role: text(p.role), prefab: text(p.prefab), count: num(p.count), need: num(p.need),
+                unmet: num(p.unmet), capacity: num(p.capacity), range: num(p.range),
+            })),
         }));
     const u = isObj(v.utilities) ? v.utilities : {};
     const warnings = arr<any>(v.warnings).filter(isObj).map((w): PlanWarning => ({

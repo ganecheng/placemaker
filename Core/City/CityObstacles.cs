@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Unity.Mathematics;
 
 namespace Placemaker.Core.City
@@ -116,26 +117,143 @@ namespace Placemaker.Core.City
             return false;
         }
 
+        /// <summary>Spatial grid over a layout's roads, cached per layout (planning reads the same roads many times).</summary>
+        private sealed class RoadIndex
+        {
+            private const float GridCell = 128f, Pad = 44f, SampleStep = 24f;
+            private readonly IReadOnlyList<CityRoadEdge> _roads;
+            private readonly List<int>[] _cells;
+            private readonly float _ox, _oz;
+            private readonly int _nx, _nz;
+            private readonly int[] _seen;
+            private int _stamp;
+
+            public RoadIndex(CityLayout layout)
+            {
+                _roads = layout.Roads ?? new List<CityRoadEdge>();
+                if (_roads.Count == 0)
+                {
+                    _cells = new List<int>[0]; _seen = new int[0]; _nx = _nz = 0;
+                    return;
+                }
+                float2 mn = new float2(float.MaxValue), mx = new float2(float.MinValue);
+                for (int i = 0; i < _roads.Count; i++)
+                {
+                    var e = _roads[i];
+                    mn = math.min(mn, math.min(e.A.xz, e.D.xz));
+                    mx = math.max(mx, math.max(e.A.xz, e.D.xz));
+                }
+                _ox = mn.x - Pad - 1f; _oz = mn.y - Pad - 1f;
+                _nx = math.max(1, (int)math.ceil((mx.x - mn.x + 2f * Pad + 2f) / GridCell) + 1);
+                _nz = math.max(1, (int)math.ceil((mx.y - mn.y + 2f * Pad + 2f) / GridCell) + 1);
+                _cells = new List<int>[_nx * _nz];
+                _seen = new int[_roads.Count];
+                for (int i = 0; i < _roads.Count; i++)
+                {
+                    var e = _roads[i];
+                    float2 a = e.A.xz, d = e.D.xz;
+                    float len = math.distance(a, d);
+                    int steps = math.max(1, (int)math.ceil(len / SampleStep));
+                    for (int s = 0; s <= steps; s++)
+                    {
+                        float2 p = math.lerp(a, d, s / (float)steps);
+                        int x0 = math.clamp((int)math.floor((p.x - Pad - _ox) / GridCell), 0, _nx - 1);
+                        int x1 = math.clamp((int)math.floor((p.x + Pad - _ox) / GridCell), 0, _nx - 1);
+                        int z0 = math.clamp((int)math.floor((p.y - Pad - _oz) / GridCell), 0, _nz - 1);
+                        int z1 = math.clamp((int)math.floor((p.y + Pad - _oz) / GridCell), 0, _nz - 1);
+                        for (int z = z0; z <= z1; z++)
+                            for (int x = x0; x <= x1; x++)
+                                (_cells[z * _nx + x] ?? (_cells[z * _nx + x] = new List<int>())).Add(i);
+                    }
+                }
+            }
+
+            private int NextStamp()
+            {
+                if (++_stamp == int.MaxValue) { Array.Clear(_seen, 0, _seen.Length); _stamp = 1; }
+                return _stamp;
+            }
+
+            private void CellRange(float2 min, float2 max, out int x0, out int x1, out int z0, out int z1)
+            {
+                x0 = math.clamp((int)math.floor((min.x - _ox) / GridCell), 0, _nx - 1);
+                x1 = math.clamp((int)math.floor((max.x - _ox) / GridCell), 0, _nx - 1);
+                z0 = math.clamp((int)math.floor((min.y - _oz) / GridCell), 0, _nz - 1);
+                z1 = math.clamp((int)math.floor((max.y - _oz) / GridCell), 0, _nz - 1);
+            }
+
+            public bool Overlaps(float2 min, float2 max, float gap)
+            {
+                if (_roads.Count == 0) return false;
+                int stamp = NextStamp();
+                CellRange(min, max, out int x0, out int x1, out int z0, out int z1);
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        var list = _cells[z * _nx + x];
+                        if (list == null) continue;
+                        for (int q = 0; q < list.Count; q++)
+                        {
+                            int i = list[q];
+                            if (_seen[i] == stamp) continue;
+                            _seen[i] = stamp;
+                            var e = _roads[i];
+                            if (Out.SegmentRectDistance(e.A.xz, e.D.xz, min, max) < math.max(e.Width * 0.5f, 2f) + gap) return true;
+                        }
+                    }
+                return false;
+            }
+
+            public void Query(float2 min, float2 max, float gap, List<int> hits)
+            {
+                hits.Clear();
+                if (_roads.Count == 0) return;
+                int stamp = NextStamp();
+                CellRange(min, max, out int x0, out int x1, out int z0, out int z1);
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        var list = _cells[z * _nx + x];
+                        if (list == null) continue;
+                        for (int q = 0; q < list.Count; q++)
+                        {
+                            int i = list[q];
+                            if (_seen[i] == stamp) continue;
+                            _seen[i] = stamp;
+                            var e = _roads[i];
+                            if (Out.SegmentRectDistance(e.A.xz, e.D.xz, min, max) < math.max(e.Width * 0.5f, 2f) + gap) hits.Add(i);
+                        }
+                    }
+            }
+        }
+
+        private static readonly ConditionalWeakTable<CityLayout, RoadIndex> RoadIndexes = new ConditionalWeakTable<CityLayout, RoadIndex>();
+
+        private static RoadIndex IndexOf(CityLayout layout) => RoadIndexes.GetValue(layout, l => new RoadIndex(l));
+
+        /// <summary>Fast road-overlap test for a layout (uses the cached spatial road index).</summary>
+        public static bool OverlapsRoad(CityLayout layout, float2 min, float2 max, float gap)
+        {
+            if (layout?.Roads == null || layout.Roads.Count == 0) return false;
+            return IndexOf(layout).Overlaps(min, max, gap);
+        }
+
         /// <summary>Per block: the planned roads close enough to touch a building lot inside it.</summary>
         public static List<CityRoadEdge>[] RoadsNearBlocks(CityLayout layout)
         {
             if (layout?.Blocks == null) return Array.Empty<List<CityRoadEdge>>();
             var result = new List<CityRoadEdge>[layout.Blocks.Count];
             for (int i = 0; i < result.Length; i++) result[i] = new List<CityRoadEdge>();
-            if (layout.Roads == null) return result;
-            foreach (var e in layout.Roads)
+            if (layout.Roads == null || layout.Roads.Count == 0) return result;
+            var idx = IndexOf(layout);
+            var hits = new List<int>();
+            foreach (var b in layout.Blocks)
             {
-                float2 a = e.A.xz, d = e.D.xz;
-                float r = math.max(e.Width * 0.5f, 2f) + 2f;
-                float2 emin = math.min(a, d) - new float2(r), emax = math.max(a, d) + new float2(r);
-                for (int i = 0; i < layout.Blocks.Count; i++)
-                {
-                    var b = layout.Blocks[i];
-                    float2 hs = b.Size * 0.5f;
-                    if (emin.x > b.Center.x + hs.x || emax.x < b.Center.x - hs.x
-                        || emin.y > b.Center.y + hs.y || emax.y < b.Center.y - hs.y) continue;
-                    if (Out.SegmentRectDistance(a, d, b.Center - hs, b.Center + hs) < r + 0.5f) result[i].Add(e);
-                }
+                float2 hs = b.Size * 0.5f;
+                idx.Query(b.Center - hs, b.Center + hs, 2.5f, hits);
+                if (hits.Count == 0) continue;
+                hits.Sort();
+                foreach (int i in hits) result[b.Index].Add(layout.Roads[i]);
             }
             return result;
         }
@@ -145,18 +263,16 @@ namespace Placemaker.Core.City
         {
             if (layout?.Blocks == null) return Array.Empty<bool>();
             var blocked = new bool[layout.Blocks.Count];
-            if (layout.Roads == null) return blocked;
-            foreach (var e in layout.Roads)
+            if (layout.Roads == null || layout.Roads.Count == 0) return blocked;
+            var idx = IndexOf(layout);
+            var hits = new List<int>();
+            foreach (var b in layout.Blocks)
             {
-                if (e.GridKind >= 0) continue;
-                float r = math.max(e.Width * 0.5f, 2f) + 1f;
-                float2 a = e.A.xz, d = e.D.xz;
-                for (int i = 0; i < layout.Blocks.Count; i++)
+                float2 hs = b.Size * 0.5f;
+                idx.Query(b.Center - hs, b.Center + hs, 1f, hits);
+                for (int q = 0; q < hits.Count; q++)
                 {
-                    if (blocked[i]) continue;
-                    var b = layout.Blocks[i];
-                    float2 hs = b.Size * 0.5f;
-                    if (Out.SegmentRectDistance(a, d, b.Center - hs, b.Center + hs) < r) blocked[i] = true;
+                    if (layout.Roads[hits[q]].GridKind < 0) { blocked[b.Index] = true; break; }
                 }
             }
             return blocked;

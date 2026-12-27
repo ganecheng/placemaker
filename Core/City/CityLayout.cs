@@ -179,6 +179,12 @@ namespace Placemaker.Core.City
         public CityUtilitySpec UtilityWaterSurface = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "WaterPumpingStation01", LotX = 4, LotY = 6, Capacity = 100000, Shoreline = true };
         public CityUtilitySpec UtilitySewage = new CityUtilitySpec { Kind = CityUtilityKind.Sewage, Prefab = "SewageOutlet01", LotX = 2, LotY = 2, Capacity = 100000, Shoreline = true };
         public CityUtilitySpec UtilityPower = new CityUtilitySpec { Kind = CityUtilityKind.Power, Prefab = "SmallCoalPowerPlant01", LotX = 14, LotY = 16, Capacity = 200000 };
+        /// <summary>Water level 3 surface source: desalination plant (used first, standard surface pumps remain the fallback).</summary>
+        public CityUtilitySpec UtilityWaterSurfacePremium = new CityUtilitySpec { Kind = CityUtilityKind.Water, Prefab = "DesalinationPlant01", LotX = 11, LotY = 21, Capacity = 1000000, Shoreline = true };
+        /// <summary>Water level 3 sewage treatment: wastewater treatment plant (standard outlets remain the fallback).</summary>
+        public CityUtilitySpec UtilitySewagePremium = new CityUtilitySpec { Kind = CityUtilityKind.Sewage, Prefab = "WastewaterTreatmentPlant01", LotX = 12, LotY = 10, Capacity = 500000, Shoreline = true };
+        /// <summary>Preferred distance (m) between a sewage outlet and any surface water intake of the same network.</summary>
+        public float SewageWaterSpacing = 600f;
         public float UtilityGroundwaterMin = 500f;
         /// <summary>Groundwater amount (GroundWater.m_Amount) at which a groundwater pump gives its full capacity (game: 4000).</summary>
         public float UtilityGroundwaterFull = 4000f;
@@ -312,6 +318,14 @@ namespace Placemaker.Core.City
             if (CollectorEvery > 0 && k % CollectorEvery == 0) return CityRoadClass.Collector;
             return CityRoadClass.Local;
         }
+
+        public CityUtilitySpec ActiveWaterSurface(CityDesign design) =>
+            design != null && design.Water >= 3 && UtilityWaterSurfacePremium != null && UtilityWaterSurfacePremium.Capacity > 0
+                ? UtilityWaterSurfacePremium : UtilityWaterSurface;
+
+        public CityUtilitySpec ActiveSewage(CityDesign design) =>
+            design != null && design.Water >= 3 && UtilitySewagePremium != null && UtilitySewagePremium.Capacity > 0
+                ? UtilitySewagePremium : UtilitySewage;
 
         public string[] FallbacksOf(CityRoadClass c)
         {
@@ -1716,7 +1730,6 @@ namespace Placemaker.Core.City
                 var skip = new HashSet<int>(layout.Utilities.WaterlessBlocks);
                 Placemaker.Core.City.LandUse.Apply(layout, skip);
                 Placemaker.Core.City.Utilities.Apply(layout);
-                stats.UndevelopedBlocks = skip.Count;
             }
 
             // ── 9. services on reserved blocks and the amenity blocks handed to recipes (V5) ──

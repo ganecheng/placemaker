@@ -773,7 +773,8 @@ namespace Placemaker.Game.City
         private void ResolveUtilitySpecs(CityLayoutSettings settings)
         {
             if (settings == null) return;
-            foreach (var spec in new[] { settings.UtilityWater, settings.UtilityWaterSurface, settings.UtilitySewage, settings.UtilityPower })
+            foreach (var spec in new[] { settings.UtilityWater, settings.UtilityWaterSurface, settings.UtilitySewage, settings.UtilityPower,
+                                         settings.UtilityWaterSurfacePremium, settings.UtilitySewagePremium })
             {
                 if (spec == null || string.IsNullOrEmpty(spec.Prefab)) continue;
                 var prefab = AppBuild.Assets?.Resolve(new AssetRef(spec.Prefab), AssetCategories.Building) ?? Entity.Null;

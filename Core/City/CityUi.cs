@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Placemaker.Core.Common;
 
 namespace Placemaker.Core.City
@@ -41,7 +42,7 @@ namespace Placemaker.Core.City
 
     public static class CityUi
     {
-        public const int Protocol = 40;
+        public const int Protocol = 41;
 
         public static string StateJson(CityUiInput input) => BuildState(input).Write(false);
 
@@ -123,8 +124,10 @@ namespace Placemaker.Core.City
             var summary = JsonValue.Obj()
                 .Set("areaKm2", Round((layout?.Scope?.SizeMeters ?? 0) * (layout?.Scope?.SizeMeters ?? 0) / 1e6, 1))
                 .Set("blocks", st.Blocks)
-                .Set("chunks", st.Chunks)
                 .Set("reservedBlocks", st.ReservedBlocks)
+                .Set("undevelopedBlocks", st.UndevelopedBlocks)
+                .Set("marginM", st.EdgeMarginM)
+                .Set("chunks", st.Chunks)
                 .Set("roadKm", Round(st.TotalKm, 1))
                 .Set("highwayKm", Round(st.HighwayKm, 1))
                 .Set("arterialKm", Round(st.ArterialKm, 1))
@@ -182,6 +185,17 @@ namespace Placemaker.Core.City
                     a.inRange &= line.InRange;
                     agg[id] = a;
                 }
+            // building breakdown by actual prefab (a higher tier falls back to a smaller building when a lot doesn't fit)
+            var partsByService = new Dictionary<string, Dictionary<string, (string role, int count, int capacity, float range)>>(StringComparer.Ordinal);
+            if (layout?.Services?.Buildings != null)
+                foreach (var b in layout.Services.Buildings)
+                {
+                    string id = ServiceElementId(b.Kind);
+                    if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(b.Prefab)) continue;
+                    if (!partsByService.TryGetValue(id, out var m)) partsByService[id] = m = new Dictionary<string, (string, int, int, float)>(StringComparer.Ordinal);
+                    if (!m.TryGetValue(b.Prefab, out var p)) p = (b.Role ?? "", 0, 0, b.Range);
+                    m[b.Prefab] = (p.role, p.count + 1, p.capacity + b.Capacity, Math.Max(p.range, b.Range));
+                }
             var services = JsonValue.Arr();
             var warnings = JsonValue.Arr();
             foreach (var id in CityElementIds.ServiceOrder)
@@ -189,6 +203,19 @@ namespace Placemaker.Core.City
                 agg.TryGetValue(id, out var a);
                 int level = CityDesign.Get(design, id);
                 bool ok = a.inRange && a.unmet <= 0;
+                var partsJson = JsonValue.Arr();
+                if (partsByService.TryGetValue(id, out var pm))
+                {
+                    foreach (var kv in pm.OrderByDescending(x => x.Value.count).ThenBy(x => x.Key, StringComparer.Ordinal))
+                        partsJson.Add(JsonValue.Obj()
+                            .Set("role", kv.Value.role ?? "")
+                            .Set("prefab", kv.Key)
+                            .Set("count", kv.Value.count)
+                            .Set("need", kv.Value.count)
+                            .Set("unmet", 0)
+                            .Set("capacity", kv.Value.capacity)
+                            .Set("range", Round(kv.Value.range, 0)));
+                }
                 services.Add(JsonValue.Obj()
                     .Set("id", id)
                     .Set("level", level)
@@ -198,7 +225,8 @@ namespace Placemaker.Core.City
                     .Set("capacity", Round(a.capacity, 0))
                     .Set("need", a.need)
                     .Set("unmet", a.unmet)
-                    .Set("inRange", ok));
+                    .Set("inRange", ok)
+                    .Set("parts", partsJson));
                 if (level > 0 && (a.unmet > 0 || !a.inRange))
                     warnings.Add(JsonValue.Obj().Set("id", "service").Set("element", id).Set("value", Math.Max(1, a.unmet)));
             }

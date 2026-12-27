@@ -153,12 +153,16 @@ namespace Placemaker.Tests
             var l3 = Plan(high);
             Assert.DoesNotContain(l0.Services.Buildings, b => b.Kind == CityServiceKind.Education);
             Assert.DoesNotContain(l0.Services.Buildings, b => b.Kind == CityServiceKind.Park);
-            double Demand(CityLayout layout, CityServiceKind kind) =>
-                layout.Services.Lines.Where(l => l.Kind == kind).Sum(l => (double)l.Demand);
-            double e1 = Demand(l1, CityServiceKind.Education), e3 = Demand(l3, CityServiceKind.Education);
+            double Demand(CityLayout layout, CityServiceKind kind, Func<CityServiceLine, bool> filter = null) =>
+                layout.Services.Lines.Where(l => l.Kind == kind && (filter == null || filter(l))).Sum(l => (double)l.Demand);
+            bool BaseEducation(CityServiceLine l) => l.Role != "college";
+            double e1 = Demand(l1, CityServiceKind.Education, BaseEducation), e3 = Demand(l3, CityServiceKind.Education, BaseEducation);
             Assert.True(e1 > 0, "education demand should exist with residents");
             Assert.True(e3 > e1, $"{e3} should exceed {e1}");
             Assert.Equal(1.6 / 1.0, e3 / e1, 2);
+            // premium education adds higher education (college); lower levels do not
+            Assert.DoesNotContain(l1.Services.Lines, l => l.Role == "college");
+            Assert.Contains(l3.Services.Lines, l => l.Role == "college" && l.Prefab == "College01");
             double p1 = Demand(l1, CityServiceKind.Park), p3 = Demand(l3, CityServiceKind.Park);
             if (p1 > 0) Assert.Equal(1.6 / 1.0, p3 / p1, 2);
             // utilities keep planning and utility levels never remove facilities
