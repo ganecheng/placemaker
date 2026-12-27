@@ -24,23 +24,27 @@ namespace Placemaker.Tests
         [Fact]
         public void RiverGapEdgeTunnelsAcrossRejectedNodesAndStaysConnected()
         {
-            // river column covering the interior grid line x = 0 (nodes on that line are rejected as wet)
-            var site = CitySite.Create(new float2(-350f), new float2(350f), 8f);
+            // river band covering the interior grid line x = 0 on the whole map (nodes on that line are rejected as
+            // wet); 16 grid cells leave long land edges on both sides for the 20 m deep ramps.
+            var site = CitySite.Create(new float2(-7168f), new float2(7168f), 28f);
             for (int j = 0; j < site.NZ; j++)
                 for (int i = 0; i < site.NX; i++)
                 {
                     site.SetHeight(i, j, 100f);
                     float x = site.Min.x + i * site.Cell;
-                    if (x >= -20f && x <= 20f) site.SetWater(i, j, 6f);
+                    if (x >= -40f && x <= 40f) site.SetWater(i, j, 6f);
                 }
-            var layout = CityLayout.Plan(site, CityScope.Tile(float2.zero), GridSettings(new CityDesign()));
+            var cfg = GridSettings(new CityDesign());
+            cfg.LocalCells = 16;
+            cfg.ChunkCells = 16;
+            var layout = CityLayout.Plan(site, CityScope.WholeMap(), cfg);
             var st = layout.Stats;
             Assert.True(st.Tunnels > 0, $"tunnels {st.Tunnels} skipped {st.TunnelSkipped} unmet {st.TunnelUnmet} note {layout.HighwayNote}");
             Assert.Equal(0, st.TunnelUnmet);
             Assert.True(st.ValidationOverlaps == 0, "overlaps " + st.ValidationOverlaps + " " + st.ValidationNote);
             Assert.True(st.ValidationInvalidShapes == 0, "invalid " + st.ValidationInvalidShapes + " " + st.ValidationNote);
 
-            // the horizontal lines bridge the wet line (x = -145 -> 145) with one gap edge, tunneled under the river
+            // the horizontal lines bridge the wet line (x = -895 -> 895) with one gap edge, tunneled under the river
             var gaps = layout.Roads.Where(e => e.GapEdge).ToList();
             Assert.NotEmpty(gaps);
             Assert.All(gaps, e =>
@@ -50,7 +54,7 @@ namespace Placemaker.Tests
                 Assert.Contains(e.TunnelProfile, pc => pc.Tunnel && pc.MinCover > 0f);
                 Assert.True(e.LengthM >= 200f, "gap length " + e.LengthM);
             });
-            Assert.Contains(gaps, e => e.GridKind == 1 && Math.Min(e.StartXZ.x, e.EndXZ.x) <= -144f && Math.Max(e.StartXZ.x, e.EndXZ.x) >= 144f);
+            Assert.Contains(gaps, e => e.GridKind == 1 && Math.Min(e.StartXZ.x, e.EndXZ.x) <= -894f && Math.Max(e.StartXZ.x, e.EndXZ.x) >= 894f);
 
             // the street grid on both sides of the river stays one connected piece
             Assert.True(st.Connected, "connected");
@@ -84,8 +88,9 @@ namespace Placemaker.Tests
             Assert.True(st.ValidationOverlaps == 0, "overlaps " + st.ValidationOverlaps + " " + st.ValidationNote);
             Assert.True(st.ValidationInvalidShapes == 0, "invalid " + st.ValidationInvalidShapes + " " + st.ValidationNote);
 
-            // (V12) at least dozens of highway access ramps (V11 capped at 48)
-            Assert.True(st.HighwayRamps >= 60, "highway ramps " + st.HighwayRamps);
+            // (V13) ramps only attach to T/corner grid nodes (degree 2-3) so junctions stay clean; the flat
+            // synthetic WholeMap still yields dozens (the real Plains map gets >100)
+            Assert.True(st.HighwayRamps >= 30, "highway ramps " + st.HighwayRamps + " " + layout.HighwayNote);
             Assert.Contains("highway ramp", layout.HighwayNote);
 
             // no dead-end stubs: every grid node of the kept street network has at least two incident edges
@@ -99,7 +104,7 @@ namespace Placemaker.Tests
             var stubs = layout.Roads.Where(e =>
                 e.Class != CityRoadClass.Highway && e.GridKind >= 0 && !e.MarginLink
                 && ((e.StartNode >= 0 && deg[e.StartNode] <= 1) || (e.EndNode >= 0 && deg[e.EndNode] <= 1))).ToList();
-            Assert.True(stubs.Count == 0, "dead-end grid stubs: " + string.Join("; ", stubs.Take(6).Select(e => $"{e.Class} ({e.StartXZ.x:F0},{e.StartXZ.y:F0})->({e.EndXZ.x:F0},{e.EndXZ.y:F0})")));
+            Assert.True(stubs.Count == 0, "dead-end grid stubs: " + string.Join("; ", stubs.Take(8).Select(e => $"{e.Class} ({e.StartXZ.x:F0},{e.StartXZ.y:F0})->({e.EndXZ.x:F0},{e.EndXZ.y:F0}) [prof={e.TunnelProfile != null} gap={e.GapEdge} gk={e.GridKind} gi={e.GridI} gj={e.GridJ} n={e.StartNode}/{e.EndNode} d={deg.GetValueOrDefault(e.StartNode)}/{deg.GetValueOrDefault(e.EndNode)}]")));
         }
     }
 }

@@ -107,7 +107,11 @@ namespace Placemaker.Core.Build
             if (!IsFinite(curve)) return result;
             if (s.MaxDepth <= 0) s.MaxDepth = 8;
             bool follow = s.FollowTerrain && heightAt != null;
-            if (follow) curve = PinEnds(curve, heightAt, true, true);
+            // (V13) Keep the PLANNED node heights at the two ends: every edge meeting at a grid node gets the
+            // same y no matter which chunk builds first. Pinning ends to the live terrain (which earlier chunks
+            // have already reshaped) made the two halves of an intersection disagree by up to a metre and
+            // produced warped junction / ramp-weld patches. Interior control points and terrain splits still
+            // follow the live ground.
             // Length first, then terrain: every piece CS2 gets is fitted to the ground it crosses.
             var pieces = new List<Cubic>();
             if (s.MaxLength > 0.5f) SplitByLength(curve, s.MaxLength, heightAt, follow, pieces);

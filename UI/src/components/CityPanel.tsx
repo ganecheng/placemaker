@@ -398,14 +398,17 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     const w = Math.max(0, Number(d[el.id] as number) || 0);
                     return (
                         <div key={el.id} className={s.elRow} data-testid={`el-${el.id}`}>
-                            <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
-                            <div className={s.elName}>{el.label(t)}</div>
-                            <div className={s.elShare}>{Math.round((w / landSum) * 100)}%</div>
+                            <div className={s.elTop}>
+                                <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
+                                <div className={s.elName}>
+                                    {el.label(t)}
+                                    <span className={s.elShare}>{Math.round((w / landSum) * 100)}%</span>
+                                </div>
+                                <Stepper value={w} min={0} max={40} step={1} testId={`step-${el.id}`} onChange={(v) => set(el.id, v)} />
+                            </div>
                             <div className={s.elSlider}>
                                 <Slider value={w} min={0} max={40} step={1} color={el.color} testId={`slider-${el.id}`} onChange={(v) => set(el.id, v)} />
                             </div>
-                            <div className={s.elNum}>{w}</div>
-                            <Stepper value={w} min={0} max={40} step={1} testId={`step-${el.id}`} onChange={(v) => set(el.id, v)} />
                         </div>
                     );
                 })}
@@ -420,9 +423,11 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     const v = Number(d[el.id] as number) || 0;
                     return (
                         <div key={el.id} className={s.svcRow} data-testid={`svc-${el.id}`}>
-                            <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
-                            <div className={s.elName}>{el.label(t)}</div>
-                            <LevelBar value={v} max={3} color={el.color} />
+                            <div className={s.elTop}>
+                                <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
+                                <div className={s.elName}>{el.label(t)}</div>
+                                <LevelBar value={v} max={3} color={el.color} />
+                            </div>
                             <div className={s.svcSeg}>
                                 <Segmented value={v} labels={SERVICE_LEVELS} testId={`svc-select-${el.id}`} onChange={(nv) => set(el.id, nv)} />
                             </div>
@@ -440,9 +445,11 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     const v = Number(d[el.id] as number) || 2;
                     return (
                         <div key={el.id} className={s.svcRow} data-testid={`util-${el.id}`}>
-                            <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
-                            <div className={s.elName}>{el.label(t)}</div>
-                            <LevelBar value={v} max={3} color={el.color} />
+                            <div className={s.elTop}>
+                                <div className={s.elSwatch} style={{ backgroundColor: el.color }} />
+                                <div className={s.elName}>{el.label(t)}</div>
+                                <LevelBar value={v} max={3} color={el.color} />
+                            </div>
                             <div className={s.svcSeg}>
                                 <Segmented value={v} labels={UTILITY_LEVELS} testId={`util-${el.id}-select`} onChange={(nv) => set(el.id, nv)} />
                             </div>
@@ -457,23 +464,33 @@ const DesignStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                 </div>
                 <div className={s.optRow}>
                     <div className={s.elName}>{t("Placemaker.UI.Design.Roads", "Road density")}</div>
-                    <Segmented value={d.roads} labels={ROAD_LEVELS} testId="roads-select" onChange={(v) => set("roads", v)} />
+                    <div className={s.optControl}>
+                        <Segmented value={d.roads} labels={ROAD_LEVELS} testId="roads-select" onChange={(v) => set("roads", v)} />
+                    </div>
                 </div>
                 <div className={s.optRow}>
                     <div className={s.elName}>{t("Placemaker.UI.Design.Density", "City density")}</div>
-                    <Segmented value={d.density} labels={DENSITY_LEVELS} testId="density-select" onChange={(v) => set("density", v)} />
+                    <div className={s.optControl}>
+                        <Segmented value={d.density} labels={DENSITY_LEVELS} testId="density-select" onChange={(v) => set("density", v)} />
+                    </div>
                 </div>
                 <div className={s.optRow}>
                     <div className={s.elName}>{t("Placemaker.UI.Design.Seed", "Layout seed")}</div>
-                    <Stepper value={d.seed} min={0} max={999999} step={1} testId="step-seed" wide onChange={(v) => set("seed", v)} />
+                    <div className={s.optControl}>
+                        <Stepper value={d.seed} min={0} max={999999} step={1} testId="step-seed" wide onChange={(v) => set("seed", v)} />
+                    </div>
                 </div>
                 <div className={s.optRow}>
                     <div className={s.elName}>{t("Placemaker.UI.Design.Margin", "Border margin (m)")}</div>
-                    <Stepper value={d.edgeMarginM} min={0} max={2000} step={100} testId="step-margin" wide onChange={(v) => set("edgeMarginM", v)} />
+                    <div className={s.optControl}>
+                        <Stepper value={d.edgeMarginM} min={0} max={2000} step={100} testId="step-margin" wide onChange={(v) => set("edgeMarginM", v)} />
+                    </div>
                 </div>
                 <div className={s.optRow}>
                     <div className={s.elName}>{t("Placemaker.UI.Design.Terraform", "Flatten facility lots")}</div>
-                    <Segmented value={d.terraform} labels={TERRAFORM_LEVELS} testId="terraform-select" onChange={(v) => set("terraform", v)} />
+                    <div className={s.optControl}>
+                        <Segmented value={d.terraform} labels={TERRAFORM_LEVELS} testId="terraform-select" onChange={(v) => set("terraform", v)} />
+                    </div>
                 </div>
             </section>
 
@@ -545,9 +562,11 @@ const UtilityRow = ({ t, id, u, color }: { t: TFunc; id: string; u: PlanUtility;
     }
     return (
         <div className={s.countRow} data-testid={`plan-util-${id}`}>
-            <div className={s.elSwatch} style={{ backgroundColor: color }} />
-            <div className={s.countName}>{label}</div>
-            <div className={s.countVal}>{fmtInt(u.count)}</div>
+            <div className={s.countTop}>
+                <div className={s.elSwatch} style={{ backgroundColor: color }} />
+                <div className={s.countName}>{label}</div>
+                <div className={s.countVal}>{fmtInt(u.count)}</div>
+            </div>
             <div className={classNames(s.countSub, { [s.badText]: u.missing > 0 })}>
                 {t("Placemaker.UI.Preview.CapDemand", "capacity {0} / demand {1}", [fmtCap(u.capacity), fmtCap(u.demand)])}
                 {u.missing > 0 ? " · " + t("Placemaker.UI.Preview.Missing", "short by {0}", [fmtInt(u.missing)]) : ""}
@@ -561,9 +580,11 @@ const ServiceRow = ({ t, svc }: { t: TFunc; svc: PlanService }) => {
     return (
         <div className={s.svcBlock}>
             <div className={s.countRow} data-testid={`plan-svc-${svc.id}`}>
-                <div className={classNames(s.elSwatch, { [s.swatchMuted]: svc.count === 0 })} />
-                <div className={s.countName}>{elementLabel(t, svc.id)}</div>
-                <div className={s.countVal}>{svc.level === 0 ? t("Placemaker.UI.Preview.Off", "off") : fmtInt(svc.count)}</div>
+                <div className={s.countTop}>
+                    <div className={classNames(s.elSwatch, { [s.swatchMuted]: svc.count === 0 })} />
+                    <div className={s.countName}>{elementLabel(t, svc.id)}</div>
+                    <div className={s.countVal}>{svc.level === 0 ? t("Placemaker.UI.Preview.Off", "off") : fmtInt(svc.count)}</div>
+                </div>
                 <div className={classNames(s.countSub, { [s.badText]: svc.level > 0 && (svc.unmet > 0 || !svc.inRange) })}>
                     {svc.level === 0
                         ? t("Placemaker.UI.Preview.NotPlanned", "not planned")
@@ -681,9 +702,11 @@ const PreviewStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     const weight = row ? row.weight : 0;
                     return (
                         <div key={el.id} className={s.countRow} data-testid={`plan-land-${el.id}`}>
-                            <div className={classNames(s.elSwatch, { [s.swatchMuted]: cells === 0 })} style={{ backgroundColor: el.color }} />
-                            <div className={s.countName}>{el.label(t)}</div>
-                            <div className={s.countVal}>{fmtInt(cells)}</div>
+                            <div className={s.countTop}>
+                                <div className={classNames(s.elSwatch, { [s.swatchMuted]: cells === 0 })} style={{ backgroundColor: el.color }} />
+                                <div className={s.countName}>{el.label(t)}</div>
+                                <div className={s.countVal}>{fmtInt(cells)}</div>
+                            </div>
                             <div className={s.countSub}>
                                 {t("Placemaker.UI.Preview.LandRow", "{0}% of cells · weight {1}", [fmtOne(share * 100), fmtInt(weight)])}
                             </div>
@@ -844,8 +867,10 @@ const BuildStep = ({ state, t }: { state: CityState; t: TFunc }) => {
             <div className={classNames(s.buildHead, { [s.buildDone]: b.outcome === "done", [s.buildFail]: b.outcome === "failed" || b.failed > 0, [s.buildCancel]: b.outcome === "cancelled" })} data-testid="build-head" data-outcome={b.outcome || "running"}>
                 <div className={s.buildTitleRow}>
                     {active ? <div className={s.spinnerSmall} /> : null}
-                    <div className={s.buildTitle}>{title}</div>
-                    <div className={s.buildPercent} data-testid="city-percent">{pctFloor(b.percent)}</div>
+                    <div className={s.buildTitle}>
+                        {title}
+                        <span className={s.buildPercent} data-testid="city-percent">{pctFloor(b.percent)}</span>
+                    </div>
                 </div>
                 <div className={s.buildSub}>{sub}</div>
                 {active && cur ? (
@@ -884,8 +909,8 @@ const BuildStep = ({ state, t }: { state: CityState; t: TFunc }) => {
             </div>
 
             <div className={s.buildMeta}>
-                <div>{t("Placemaker.UI.Build.Elapsed", "Elapsed {0}", [fmtSeconds(b.elapsedSeconds)])}</div>
-                <div>
+                <div className={s.buildMetaL}>{t("Placemaker.UI.Build.Elapsed", "Elapsed {0}", [fmtSeconds(b.elapsedSeconds)])}</div>
+                <div className={s.buildMetaR}>
                     {active && b.etaSeconds != null
                         ? t("Placemaker.UI.Build.Eta", "About {0} left", [fmtSeconds(b.etaSeconds)])
                         : b.skipped > 0
@@ -909,12 +934,12 @@ const BuildStep = ({ state, t }: { state: CityState; t: TFunc }) => {
                     return (
                         <div key={st.id} className={classNames(s.stageRow, { [s.stageRunning]: st.status === "running", [s.stageSkipped]: notPlanned || st.status === "skipped" })} data-testid={`build-stage-${st.id}`} data-status={notPlanned ? "notPlanned" : st.status}>
                             <div className={s.stageTop}>
-                                <div className={s.stageName}>{label}</div>
-                                <div className={s.stageNums}>
+                                <span className={s.stageName}>{label}</span>
+                                <span className={s.stageNums}>
                                     {notPlanned ? "—" : t("Placemaker.UI.Build.StageNums", "{0} / {1}", [fmtInt(st.built), fmtInt(st.planned)])}
                                     {" "}{notPlanned ? "" : unit}
-                                </div>
-                                <div className={s.stageStatus}>{statusLabel}</div>
+                                </span>
+                                <span className={s.stageStatus}>{statusLabel}</span>
                             </div>
                             <div className={s.stageTrack}>
                                 <div className={s.stageFill} style={{ width: pct(processed) }} />

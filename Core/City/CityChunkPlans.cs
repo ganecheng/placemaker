@@ -36,7 +36,6 @@ namespace Placemaker.Core.City
     public static class CityChunkPlans
     {
         public const string CategoryId = "roads";
-        private static readonly string[] TunnelUpgrades = { "Tunnel" };
 
         public static List<CityChunkPlan> Build(CityLayout layout, CancellationToken cancel = default, Action<double> progress = null)
         {
@@ -184,8 +183,10 @@ namespace Placemaker.Core.City
                             Role = role,
                             Asset = new AssetRef(e.Asset, settings.FallbacksOf(e.Class)),
                             FollowTerrain = !pc.Tunnel,
+                            // (V13) No forced "Tunnel" upgrade: the negative elevations below the ground feed the game's
+                            // own elevation classifier (ground → lowered approach ramp → tunnel portal → deep tunnel).
                             Tunnel = pc.Tunnel,
-                            Upgrades = pc.Tunnel ? TunnelUpgrades : Array.Empty<string>(),
+                            Upgrades = Array.Empty<string>(),
                             StartAttach = p == 0 ? e.StartAttach : -1,
                             EndAttach = p == prof.Length - 1 ? e.EndAttach : -1,
                         });

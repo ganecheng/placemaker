@@ -140,9 +140,9 @@ namespace Placemaker.Core.City
                 totalTunnel += tunnelLen;
 
                 if (sL - cursor > 0.5f) list.Add(new CityTunnelPiece { T0 = cursor / len, T1 = sL / len, Tunnel = false });
-                list.Add(new CityTunnelPiece { T0 = sL / len, T1 = a0 / len, Tunnel = true, Y0 = terrain.At(sL), Y1 = yDeep });
+                AddRamp(list, terrain, sL, a0, yDeep, len);
                 list.Add(new CityTunnelPiece { T0 = a0 / len, T1 = a1 / len, Tunnel = true, Deep = true, MinCover = coverUse, Y0 = yDeep, Y1 = yDeep });
-                list.Add(new CityTunnelPiece { T0 = a1 / len, T1 = sR / len, Tunnel = true, Y0 = yDeep, Y1 = terrain.At(sR) });
+                AddRamp(list, terrain, sR, a1, yDeep, len);
                 // minimum cover over the covered highway corridor
                 for (float s = a0; s <= a1 + 0.25f; s += 2f) totalCover = math.min(totalCover, terrain.At(math.min(s, a1)) - yDeep);
                 cursor = sR;
@@ -156,6 +156,55 @@ namespace Placemaker.Core.City
             pieces = list.ToArray();
             coverMin = totalCover;
             return true;
+        }
+
+        /// <summary>
+        /// (V13) Road depth below the local ground (m) where the ramp splits into the open lowered approach and the
+        /// tunnel-composition section. CS2 classifies a road edge as Tunnel only when both ends are ≥ 8 m below the
+        /// ground and a sample is ≥ 12 m below; splitting at 10 m lets the game pick its own LowTransition portal
+        /// mouth between a true lowered ramp and a true tunnel piece (forcing the Tunnel upgrade on the whole ramp
+        /// put the portal rings at ground level and broke them).
+        /// </summary>
+        private const float PortalRelief = 10f;
+
+        /// <summary>Adds the ramp from the ground station sGround down to the deep station sDeep (station order free).</summary>
+        private static void AddRamp(List<CityTunnelPiece> list, CityEdgeTerrain terrain, float sGround, float sDeep, float yDeep, float len)
+        {
+            float yGround = terrain.At(sGround);
+            float span = sDeep - sGround;
+            if (Math.Abs(span) < 1f)
+            {
+                list.Add(new CityTunnelPiece { T0 = Math.Min(sGround, sDeep) / len, T1 = Math.Max(sGround, sDeep) / len, Tunnel = true, Y0 = yGround, Y1 = yDeep });
+                return;
+            }
+            float yAt(float s) => yGround + (yDeep - yGround) * ((s - sGround) / span);
+            float sPortal = float.NaN;
+            int steps = Math.Max(2, (int)(Math.Abs(span) / 2f));
+            for (int i = 1; i < steps; i++)
+            {
+                float s = sGround + span * (i / (float)steps);
+                if (terrain.At(s) - yAt(s) >= PortalRelief) { sPortal = s; break; }
+            }
+            if (!float.IsNaN(sPortal) && Math.Abs(sPortal - sGround) > 4f && Math.Abs(sDeep - sPortal) > 4f)
+            {
+                float yP = yAt(sPortal);
+                if (span > 0)
+                {
+                    list.Add(new CityTunnelPiece { T0 = sGround / len, T1 = sPortal / len, Tunnel = true, Y0 = yGround, Y1 = yP });
+                    list.Add(new CityTunnelPiece { T0 = sPortal / len, T1 = sDeep / len, Tunnel = true, Y0 = yP, Y1 = yDeep });
+                }
+                else
+                {
+                    // up-ramp: stations increase from the deep end (sDeep) to the ground end (sGround)
+                    list.Add(new CityTunnelPiece { T0 = sDeep / len, T1 = sPortal / len, Tunnel = true, Y0 = yDeep, Y1 = yP });
+                    list.Add(new CityTunnelPiece { T0 = sPortal / len, T1 = sGround / len, Tunnel = true, Y0 = yP, Y1 = yGround });
+                }
+                return;
+            }
+            if (span > 0)
+                list.Add(new CityTunnelPiece { T0 = sGround / len, T1 = sDeep / len, Tunnel = true, Y0 = yGround, Y1 = yDeep });
+            else
+                list.Add(new CityTunnelPiece { T0 = sDeep / len, T1 = sGround / len, Tunnel = true, Y0 = yDeep, Y1 = yGround });
         }
 
         /// <summary>

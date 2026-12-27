@@ -104,7 +104,7 @@ namespace Placemaker.Tests
                 Assert.Equal(0f, p[0].T0, 3);
                 Assert.Equal(1f, p[p.Length - 1].T1, 3);
                 for (int k = 1; k < p.Length; k++) Assert.True(p[k].T0 >= p[k - 1].T1 - 1e-4f && p[k].T1 > p[k].T0);
-                Assert.All(p.Where(x => x.Deep), x => Assert.True(x.MinCover > 0f && x.MinCover <= 13f));
+                Assert.All(p.Where(x => x.Deep), x => Assert.True(x.MinCover > 0f && x.MinCover <= 21f));
             });
             Assert.Contains(tunnels.SelectMany(e => e.TunnelProfile), x => x.Deep);
             Assert.True(tunnels.Any(e =>

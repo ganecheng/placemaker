@@ -68,8 +68,8 @@ namespace Placemaker.Tests
         public void UnderpassProfileOnAFlatEdgeIsOrderedAndRespectsTheConstants()
         {
             var st = CityLayoutSettings.ForDesign(new CityDesign());
-            // (V12) 12 m cover at an 11 % grade needs ~110 m of ramp on each side of the crossing corridor.
-            const float len = 320f;
+            // (V13) 20 m depth at an 11 % grade needs ~182 m of ramp on each side of the crossing corridor.
+            const float len = 440f;
             var terrain = FlatEdge(len);
             var cr = TwoCarriageways(len * 0.5f, 1f);
             bool ok = CityUnderpass.TryBuild(st.WidthOf(CityRoadClass.Local), terrain, cr, st, out var pieces, out string why, out float coverMin);
@@ -193,7 +193,7 @@ namespace Placemaker.Tests
         }
 
         [Fact]
-        public void ChunkPlanEmitsTunnelPiecesWithTheTunnelUpgrade()
+        public void ChunkPlanEmitsPlannedTunnelProfiles()
         {
             var site = FlatWholeMap();
             var layout = CityLayout.Plan(site, CityScope.WholeMap(), V9Settings());
@@ -213,7 +213,9 @@ namespace Placemaker.Tests
                     if (!n.Tunnel) continue;
                     tunnelNets++;
                     Assert.False(n.FollowTerrain);
-                    Assert.Contains("Tunnel", n.Upgrades ?? Array.Empty<string>());
+                    // (V13) no forced Tunnel upgrade: the negative planned heights let the game's elevation
+                    // classifier pick the lowered ramp / tunnel portal / tunnel compositions itself
+                    Assert.Empty(n.Upgrades ?? Array.Empty<string>());
                 }
             }
             int expected = profileEdges.Sum(e => e.TunnelProfile.Count(p => p.Tunnel));
